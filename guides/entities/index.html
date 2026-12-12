@@ -6883,11 +6883,11 @@ default.</p>
 </tr>
 <tr>
 <td><code>default_equalities_sol_params</code></td>
-<td><code>(timeconst, dampratio, dmin, dmax, width, mid, power)</code> for all of the entity's equality constraints (loop closures, joint couplings)</td>
+<td><code>(timeconst, dampratio, dmin, dmax, width, mid, power)</code> — or the 2-tuple shorthand <code>(timeconst, dampratio)</code> using MuJoCo/Genesis's default impedance <code>(0.9, 0.95, 0.001, 0.5, 2.0)</code> — for all of the entity's equality constraints (loop closures, joint couplings)</td>
 </tr>
 <tr>
 <td><code>default_geoms_sol_params</code></td>
-<td>the same seven numbers for the collision geoms of links matching each pattern</td>
+<td>the same 7-tuple or 2-tuple shorthand for the collision geoms of links matching each pattern (exact name, glob such as <code>"*"</code>, or regex such as <code>".*"</code>)</td>
 </tr>
 </tbody>
 </table>
