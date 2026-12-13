@@ -4914,17 +4914,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;pre_export
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6393,17 +6382,6 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;reset
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;pre_export
       
     </span>
   </a>
@@ -8551,35 +8529,6 @@ the key is missing.</p>
 <div class="doc doc-object doc-function">
 
 
-<h5 id="eden.utils.file_handler.episode_data.EpisodeData.pre_export" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">pre_export</span>
-
-
-<a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export" class="headerlink" title="Permanent link">&para;</a></h5>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">pre_export</span><span class="p">()</span>
-</span></code></pre></div>
-
-    <div class="doc doc-contents ">
-
-        <p>Stack lists into tensors in-place. Destructive — do not call add() after this.</p>
-
-
-            <details class="mkdocstrings-source">
-              <summary>Source code in <code>eden/utils/file_handler/episode_data.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__codelineno-0-163">163</a></span>
-<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__codelineno-0-164">164</a></span>
-<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__codelineno-0-165">165</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__span-0-163"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__codelineno-0-163" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__codelineno-0-163"></a><span class="k">def</span><span class="w"> </span><span class="nf">pre_export</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__span-0-164"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__codelineno-0-164" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__codelineno-0-164"></a><span class="w">    </span><span class="sd">"""Stack lists into tensors in-place. Destructive — do not call add() after this."""</span>
-</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__span-0-165"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__codelineno-0-165" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export--source--__codelineno-0-165"></a>    <span class="n">_stack_recursive</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">data</span><span class="p">,</span> <span class="n">in_place</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-</span></code></pre></div></td></tr></table></div>
-            </details>
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
 <h5 id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">pre_export_copy</span>
 
@@ -8595,21 +8544,21 @@ the key is missing.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>eden/utils/file_handler/episode_data.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-167">167</a></span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-163">163</a></span>
+<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-164">164</a></span>
+<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-165">165</a></span>
+<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-166">166</a></span>
+<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-167">167</a></span>
 <span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-168">168</a></span>
 <span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-169">169</a></span>
-<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-170">170</a></span>
-<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-171">171</a></span>
-<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-172">172</a></span>
-<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-173">173</a></span>
-<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-174">174</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-167"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-167" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-167"></a><span class="k">def</span><span class="w"> </span><span class="nf">pre_export_copy</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-168"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-168" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-168"></a><span class="w">    </span><span class="sd">"""Return a new EpisodeData with lists stacked into tensors."""</span>
-</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-169"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-169" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-169"></a>    <span class="n">exported</span> <span class="o">=</span> <span class="n">EpisodeData</span><span class="p">()</span>
-</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-170"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-170" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-170"></a>    <span class="n">exported</span><span class="o">.</span><span class="n">seed</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">seed</span>
-</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-171"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-171" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-171"></a>    <span class="n">exported</span><span class="o">.</span><span class="n">env_id</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">env_id</span>
-</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-172"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-172" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-172"></a>    <span class="n">exported</span><span class="o">.</span><span class="n">success</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">success</span>
-</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-173"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-173" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-173"></a>    <span class="n">exported</span><span class="o">.</span><span class="n">data</span> <span class="o">=</span> <span class="n">_stack_recursive</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">data</span><span class="p">,</span> <span class="n">in_place</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-174"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-174" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-174"></a>    <span class="k">return</span> <span class="n">exported</span>
+<span class="normal"><a href="#eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-170">170</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-163"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-163" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-163"></a><span class="k">def</span><span class="w"> </span><span class="nf">pre_export_copy</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-164"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-164" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-164"></a><span class="w">    </span><span class="sd">"""Return a new EpisodeData with lists stacked into tensors."""</span>
+</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-165"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-165" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-165"></a>    <span class="n">exported</span> <span class="o">=</span> <span class="n">EpisodeData</span><span class="p">()</span>
+</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-166"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-166" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-166"></a>    <span class="n">exported</span><span class="o">.</span><span class="n">seed</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">seed</span>
+</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-167"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-167" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-167"></a>    <span class="n">exported</span><span class="o">.</span><span class="n">env_id</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">env_id</span>
+</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-168"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-168" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-168"></a>    <span class="n">exported</span><span class="o">.</span><span class="n">success</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">success</span>
+</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-169"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-169" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-169"></a>    <span class="n">exported</span><span class="o">.</span><span class="n">data</span> <span class="o">=</span> <span class="n">_stack_recursive</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+</span><span id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__span-0-170"><a id="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-170" name="eden.utils.file_handler.episode_data.EpisodeData.pre_export_copy--source--__codelineno-0-170"></a>    <span class="k">return</span> <span class="n">exported</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>
