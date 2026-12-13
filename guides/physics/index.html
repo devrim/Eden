@@ -5705,8 +5705,8 @@ integrator. Read <code>entity.get_dofs_armature()</code> on the built entity to 
 <tbody>
 <tr>
 <td><code>use_gjk_collision</code></td>
-<td><code>True</code></td>
-<td>Use GJK for convex collision; <code>False</code> uses MPR+GJK.</td>
+<td><code>None</code></td>
+<td>Use GJK for convex collision instead of MPR. <code>None</code> delegates to Genesis: MPR when <code>requires_grad=False</code>, GJK when <code>requires_grad=True</code>.</td>
 </tr>
 <tr>
 <td><code>max_collision_pairs</code></td>

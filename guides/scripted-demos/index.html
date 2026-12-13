@@ -5348,8 +5348,7 @@ write a demonstrator for a new task.</p>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>eden<span class="w"> </span>datagen<span class="w"> </span>--task<span class="w"> </span>robosuite_lift<span class="w"> </span>--p_mistake<span class="w"> </span><span class="m">0</span>.0<span class="w">                          </span><span class="c1"># no deliberate mistakes</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>eden<span class="w"> </span>datagen<span class="w"> </span>--task<span class="w"> </span>robosuite_pick_place<span class="w"> </span>--camera_only<span class="w">                      </span><span class="c1"># sees through the task camera</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>eden<span class="w"> </span>datagen<span class="w"> </span>--task<span class="w"> </span>robosuite_door<span class="w"> </span>--latch<span class="w"> </span>no_latch<span class="w">                         </span><span class="c1"># a task variant flag</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>eden<span class="w"> </span>datagen<span class="w"> </span>--task<span class="w"> </span>simpler_put_carrot_on_plate<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">    </span>--override<span class="w"> </span><span class="s1">'env_options: {use_gjk_collision: false}'</span><span class="w">                    </span><span class="c1"># SIMPLER: see below</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>eden<span class="w"> </span>datagen<span class="w"> </span>--task<span class="w"> </span>simpler_put_carrot_on_plate<span class="w">                             </span><span class="c1"># SIMPLER: see below</span>
 </span></code></pre></div>
 <table>
 <thead>
@@ -5888,10 +5887,10 @@ carry the full reasoning.</p>
 </ul>
 <h3 id="simpler">SIMPLER<a class="headerlink" href="#simpler" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Run with MPR collision</strong>: <code>--override 'env_options: {use_gjk_collision: false}'</code>. Genesis's GJK narrowphase
-  can report a non-finite contact between thin convex geoms (the WidowX's finger pads are thin boxes), which a
-  long scripted rollout eventually hits. The generator stops with this fix in its message; catching the error and
-  resetting does not help, because every env's solver state is invalid after it.</li>
+<li><strong>Keep MPR collision (the default)</strong>: do not override <code>use_gjk_collision: true</code> on SIMPLER. Genesis's GJK
+  narrowphase can report a non-finite contact between thin convex geoms (the WidowX's finger pads are thin boxes),
+  which a long scripted rollout eventually hits. If GJK is forced on, the generator stops with a fix in its message;
+  catching the error and resetting does not help, because every env's solver state is invalid after it.</li>
 <li>Every SIMPLER task enables torsional friction with a 2 cm contact patch on the fingers: without it, a spoon
   pinched at its thin handle spins about the line between the pads.</li>
 <li><code>RoutineDemonstrator</code> keeps commanding a move's target through the waits and gripper motions that follow it,
