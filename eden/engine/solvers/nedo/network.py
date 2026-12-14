@@ -370,7 +370,7 @@ def _layer_norm(sizes: qd.template(), x: qd.template(), y: qd.template(), gain: 
             y[i, b, c] = (x[i, b, c] - mean) * rstd * gain[c] + bias[c]
 
 
-@qd.kernel
+@qd.kernel(graph=True)
 def _kernel_forward(
     sizes: qd.template(),
     weights: NetworkWeights,

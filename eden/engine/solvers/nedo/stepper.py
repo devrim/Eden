@@ -720,7 +720,13 @@ def kernel_nedo_iteration_commit_with_self_contact(
         self_contact_sizes, topology, pairs, pos_before, scratch.update, truncation.ts_bits, gamma[None]
     )
     func_apply_incremental_truncation(
-        truncation_sizes, truncation, pos_before, scratch.update, pos, max_displacement[None]
+        truncation_sizes,
+        truncation,
+        pos_before,
+        scratch.update,
+        pos,
+        max_displacement[None],
+        qd.static(next_force and self_contact_sizes.surface_only),
     )
     func_nedo_applied(sizes, pos, pos_before, applied)
     func_nedo_commit(optimizer_sizes, graph, history, scratch, particles_info, applied, True, max_log_scale[None])
@@ -984,6 +990,7 @@ class NedoLearnedStepper(NedoStepper):
                 rest_shape_contact_exclusion_radius=options.rest_shape_contact_exclusion_radius,
                 contact_penalty=options.contact_penalty,
                 force_storage=options.self_contact_force_storage,
+                surface_only=standalone and model.tet_count > 0,
             )
         self.truncation = Truncation(
             solver.n_particles, n_envs, self.self_contact, options.dat_conservative_bound_relaxation
@@ -1197,7 +1204,7 @@ class NedoLearnedStepper(NedoStepper):
                     launch(kernel_nedo_p4_refresh_pass, *self._p4_refresh[0]),
                     launch(kernel_nedo_p4_refresh_pass, *self._p4_refresh[1]),
                 )
-                self._launch_p6_restart = launch(kernel_nedo_p6_restart, *self._p6_restart)
+            self._launch_p6_restart = launch(kernel_nedo_p6_restart, *self._p6_restart)
             self._launch_commit = {
                 next_force: launch(
                     kernel_nedo_iteration_commit_with_self_contact,
@@ -1234,7 +1241,15 @@ class NedoLearnedStepper(NedoStepper):
                 self._network()
                 self._launch_update()
                 with without_fast_math():
-                    self._launch_commit[k + 1 < self._iterations]()
+                    next_force = k + 1 < self._iterations
+                    self._launch_commit[next_force]()
+                    if (
+                        next_force
+                        and self.self_contact is not None
+                        and self.self_contact.sizes.surface_only
+                        and self.truncation.state.refresh_a.to_numpy().any()
+                    ):
+                        self._launch_p6_restart()
 
         # P9, then P10
         if rigid is not None:

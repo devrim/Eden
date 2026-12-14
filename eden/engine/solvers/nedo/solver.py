@@ -88,13 +88,14 @@ from eden.engine.solvers.nedo.data import (
     NedoInfo,
     NedoParticles,
     NedoRigidInfo,
+    NedoSkin,
     NedoState,
 )
 from eden.engine.solvers.nedo.entity import NedoClothEntity, NedoEntity, NedoRigidEntity, NedoSolidEntity
 from eden.engine.solvers.nedo.model import NedoModel, build_model
 from eden.engine.solvers.nedo.options import NedoOptions
 from eden.engine.solvers.nedo.rigid_model import NedoRigidModel
-from eden.engine.solvers.nedo.specs import NedoClothSpec, NedoRigidSpec, NedoSolidSpec
+from eden.engine.solvers.nedo.specs import NedoClothSpec, NedoMesh, NedoRigidSpec, NedoSolidSpec
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity import RigidEntity
@@ -216,6 +217,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         self.nedo_state: NedoState | None = None
         self.nedo_info: NedoInfo | None = None
         self.render_verts: qd.Tensor | None = None
+        self.render_skins: dict[int, NedoSkin] = {}
+        self.render_body: tuple[np.ndarray, qd.Tensor] | None = None
         self._model: NedoModel | None = None
         self._collider_entities: list[RigidEntity] = []
         self._n_colliders = 0
@@ -445,6 +448,16 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             from eden.engine.solvers.nedo.stepper import NedoLearnedStepper
 
             self._stepper = NedoLearnedStepper()
+        for entity in self._entities:
+            if isinstance(entity, NedoEntity) and isinstance(entity.morph, NedoMesh) and entity.morph.skin is not None:
+                skin = entity.morph.skin
+                data = NedoSkin(
+                    sizes={"skin_vertices": len(skin["skin_tets"]), "envs": self.n_envs_}, env_first={"vertices": False}
+                )
+                data.corners.from_numpy(np.ascontiguousarray(skin["skin_tets"], dtype=np.int32) + entity.particle_start)
+                data.weights.from_numpy(np.ascontiguousarray(skin["skin_weights"], dtype=np.float32))
+                self.register_struct(f"render_skin_{entity.idx}", data)
+                self.render_skins[entity.idx] = data
         self._stepper.build(self)
         self._is_built = True
         # The arrays are tracked once they exist (see `ChangeLog.register_arrays`)
@@ -1254,6 +1267,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         """
         if self._n_particles:
             kernel_nedo_render_verts(self._kernel_sizes, self.render_verts, self.nedo_state.particles.pos)
+            for skin in self.render_skins.values():
+                kernel_nedo_render_skin(skin, self.nedo_state.particles.pos)
         if self._render_vgeoms:
             kernel_nedo_render_vgeoms(
                 self._rigid_sizes,
@@ -1350,15 +1365,34 @@ class NedoScopedRenderContext(ScopedRenderContext[NedoSolver]):
                 )
             if isinstance(entity, NedoRigidEntity):
                 continue
+            skin = solver.render_skins.get(entity.idx)
             shapes.append(
                 DynamicMesh(
-                    entity.surface_faces,
+                    entity.surface_faces if skin is None else np.asarray(entity.morph.skin["faces"], dtype=gs.np_int),
                     entity.surface,
-                    verts,
+                    verts if skin is None else ArrayRef(skin.vertices),
                     None,
                     SegmentationKeys(entity.idx, entity.idx, MeshKey(entity.idx, 0)),
-                    verts_idx=np.arange(entity.particle_start, entity.particle_end, dtype=gs.np_int),
+                    verts_idx=np.arange(entity.particle_start, entity.particle_end, dtype=gs.np_int)
+                    if skin is None
+                    else None,
                     roles=ShapeRoles.of(entity.idx, is_looks=True, is_debug=False),
+                    invalidated_by={solver: (StateChange.GEOMETRY,)},
+                )
+            )
+        if solver.render_body is not None:
+            faces, positions = solver.render_body
+            # Recorded motion belongs to the unbatched deformable scene. Use a distinct mesh key
+            # without introducing a second physics entity or changing particle indices.
+            idx = solver.entities[0].idx
+            shapes.append(
+                DynamicMesh(
+                    faces,
+                    gs.surfaces.Default(color=(0.72, 0.75, 0.8), double_sided=True),
+                    ArrayRef(positions),
+                    None,
+                    SegmentationKeys(idx, idx, MeshKey(idx, 1)),
+                    roles=ShapeRoles.of(idx, is_looks=True, is_debug=False),
                     invalidated_by={solver: (StateChange.GEOMETRY,)},
                 )
             )
@@ -1693,3 +1727,12 @@ def kernel_nedo_render_verts(sizes: qd.template(), render_verts: qd.Tensor, pos:
     """Copy the particle positions to the render vertices, in Genesis' precision."""
     for i_p, i_b in qd.ndrange(sizes.particles, sizes.envs):
         render_verts[i_p, i_b] = qd.cast(pos[i_p, i_b], gs.qd_float)
+
+
+@qd.kernel
+def kernel_nedo_render_skin(skin: NedoSkin, pos: qd.Tensor):
+    for v, b in qd.ndrange(skin.vertices.shape[0], skin.vertices.shape[1]):
+        x = qd.Vector.zero(qd.f32, 3)
+        for j in qd.static(range(4)):
+            x += skin.weights[v][j] * pos[skin.corners[v][j], b]
+        skin.vertices[v, b] = x

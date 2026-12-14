@@ -3,7 +3,7 @@
 import argparse
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import permutations
 from pathlib import Path
 
@@ -48,12 +48,15 @@ class Example:
     def steps(self):
         return self.plan.get("steps", int(np.floor(self.duration / self.dt + 1e-7)))
 
-    def build(self, weights, **overrides):
+    def build(self, weights, *, camera=None, **overrides):
         ph, m, c = (self.plan[k] for k in ("physics", "material", "solver"))
         margin = ph["cloth_contact_radius"]
         ke = ph["cloth_contact_stiffness"]
-        # Dense garment folds at the 2 cm query radius exceed the default slot counts.
-        capacity = 320 if c["query_radius"] >= 0.02 and self.garment and "cloth_positions" in self.garment else 128
+        capacity = 384 if self.plan.get("scene", {}).get("type") == "squishy_ball" else 128
+        if c["query_radius"] >= 0.02 and self.garment and "cloth_positions" in self.garment:
+            # Deep folds in the recorded dances exceed 320 vertex candidates at a 2 cm radius.
+            # Joint motion also allocates a separate body contact workspace.
+            capacity = 1536 if "body_motion" in self.plan else 640
         opts = {
             "checkpoint": str(Path(weights).resolve()),
             "checkpoint_format": "standalone",
@@ -94,12 +97,15 @@ class Example:
                 self.collision_faces if self.collision_faces is not None else self.body_faces,
                 self.garment or {},
                 self.plan,
+                display_faces=self.body_faces,
             )
             scene.nedo_solver.set_stepper(motion)
         entity = scene.add_entity(
-            NedoMesh(mesh=self.mesh, initial_positions=self.start),
+            NedoMesh(mesh=self.mesh, initial_positions=self.start, skin=self.skin),
             material=NedoCloth() if isinstance(self.mesh, ClothMesh) else NedoElastic(),
         )
+        if camera is not None:
+            scene.add_camera(**camera)
         scene.build()
         return scene, entity, motion
 
@@ -328,7 +334,48 @@ def load_example(config, assets=None):
     return _cloth(plan, path)
 
 
-def rollout(example, weights, output, steps=None, **overrides):
+def _morton_order(example):
+    """Reindex the simulation only. Preserve the source order of pins, body and output vertices."""
+    mesh = example.mesh
+    if not mesh.active.all():
+        return example, None
+    x = mesh.positions
+    grid = ((x - x.min(0)) / np.maximum(np.ptp(x, axis=0), 1e-6) * 1023).clip(0, 1023).astype(np.uint32)
+    code = np.zeros(len(x), np.uint32)
+    for bit in range(10):
+        for axis in range(3):
+            code |= ((grid[:, axis] >> bit) & 1) << (3 * bit + axis)
+    order = np.argsort(code, kind="stable")
+    inverse = np.empty_like(order)
+    inverse[order] = np.arange(len(order))
+    fields = {key: getattr(mesh, key)[order] for key in ("positions", "radius", "active", "velocity")}
+    if mesh.masses is not None:
+        fields["masses"] = mesh.masses[order]
+    cloth = isinstance(mesh, ClothMesh)
+    cells = inverse[mesh.faces if cloth else mesh.tets]
+    elements = np.argsort(cells.min(1), kind="stable")
+    if cloth:
+        fields["faces"] = cells[elements]
+    else:
+        fields["tets"] = cells[elements]
+        fields["surface"] = inverse[mesh.surface]
+        for key in ("k_mu", "k_lambda", "k_damp"):
+            fields[key] = getattr(mesh, key)[elements]
+    garment = example.garment
+    if garment is not None:
+        garment = garment.copy()
+        for key in ("stitch_indices", "cloth_vertex_ids"):
+            if key in garment:
+                garment[key] = inverse[garment[key]]
+    skin = example.skin
+    if skin is not None:
+        skin = skin | {"skin_tets": inverse[skin["skin_tets"]]}
+    return replace(
+        example, mesh=replace(mesh, **fields), start=example.start[order], garment=garment, skin=skin
+    ), inverse
+
+
+def rollout(example, weights, output, steps=None, *, morton=False, **overrides):
     """Export saved frames, including frame zero, for the standalone render.py."""
     count = example.steps if steps is None else steps
     if not 0 <= count <= example.steps:
@@ -337,21 +384,26 @@ def rollout(example, weights, output, steps=None, **overrides):
     output.mkdir(exist_ok=True, parents=True)
     stride = example.plan["save_stride"]
     saved = np.unique(np.append(np.arange(0, count, stride, dtype=int), count))
-    scene, entity, motion = example.build(weights, **overrides)
+    simulation, inverse = _morton_order(example) if morton else (example, None)
+    scene, entity, motion = simulation.build(weights, **overrides)
     try:
         skin = example.skin
-        faces = entity.surface_faces if skin is None else skin["faces"]
+        faces = example.mesh.faces if isinstance(example.mesh, ClothMesh) else example.mesh.surface
+        if skin is not None:
+            faces = skin["faces"]
         body_faces = example.body_faces if example.body_faces is not None else np.empty((0, 3), dtype=int)
         positions = np.empty((len(saved), len(example.components), 3), dtype=np.float32)
         bodies = np.empty((len(saved), 0 if example.body_at is None else len(example.body_at(0)), 3), dtype=np.float32)
         for step in range(count + 1):
             if step:
-                example.advance(scene, motion, step)
+                simulation.advance(scene, motion, step)
             if step % stride and step != count:
                 continue
             scene.nedo_solver.check_errno()
             index = (step + stride - 1) // stride
             pos = entity.get_particles_pos().cpu().numpy()
+            if inverse is not None:
+                pos = pos[inverse]
             if skin is not None:
                 pos = np.einsum("ijk,ij->ik", pos[skin["skin_tets"]], skin["skin_weights"])
             positions[index] = pos
@@ -371,6 +423,7 @@ def rollout(example, weights, output, steps=None, **overrides):
             )
         result = {
             "steps": count,
+            "morton": inverse is not None,
             "total_steps": example.steps,
             "checkpoint": str(weights),
             "iterations": scene.nedo_solver.options.iterations,
@@ -400,11 +453,14 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--steps", type=int)
+    parser.add_argument(
+        "--morton", action="store_true", help="Spatially order unpinned meshes while preserving exported vertex order."
+    )
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
     args = parser.parse_args()
     eden.init(backend=gs.cpu if args.backend == "cpu" else gs.cuda)
     try:
-        rollout(load_example(args.config, args.assets), args.weights, args.output, args.steps)
+        rollout(load_example(args.config, args.assets), args.weights, args.output, args.steps, morton=args.morton)
     finally:
         gs.destroy()
 

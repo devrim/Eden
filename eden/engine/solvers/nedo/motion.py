@@ -205,7 +205,7 @@ class MotionStepper(NedoLearnedStepper):
     positions participate in scene state, including the lag allowed by joint DAT.
     """
 
-    def __init__(self, vertices, faces, garment, plan):
+    def __init__(self, vertices, faces, garment, plan, *, display_faces=None):
         super().__init__()
         self.vertices = np.ascontiguousarray(vertices, dtype=np.float32)
         self.faces = np.asarray(faces)
@@ -220,6 +220,16 @@ class MotionStepper(NedoLearnedStepper):
             or self.faces.max() >= len(vertices)
         ):
             raise ValueError(f"Expected nonempty body triangles with indices in [0, {len(vertices)}).")
+        self.display_faces = self.faces if display_faces is None else np.asarray(display_faces)
+        if (
+            self.display_faces.ndim != 2
+            or self.display_faces.shape[1] != 3
+            or self.display_faces.dtype.kind not in "iu"
+            or not len(self.display_faces)
+            or self.display_faces.min() < 0
+            or self.display_faces.max() >= len(vertices)
+        ):
+            raise ValueError(f"Expected display triangles indexing the {len(vertices)} body vertices.")
         self.plan = plan
         self.garment = garment
         self._shape_contacts = True
@@ -249,6 +259,7 @@ class MotionStepper(NedoLearnedStepper):
         self.body.pos.from_numpy(self.vertices[:, None, :].copy())
         self.set_target(self.vertices)
         solver.register_struct("motion_body", self.body)
+        solver.render_body = (np.asarray(self.display_faces, dtype=gs.np_int), self.body.pos)
         self.contact = AnimatedContact(self.vertices, self.faces, solver.n_particles, gs.device)
         physics = self.plan["physics"]
         self.radius = float(physics["body_contact_radius"])

@@ -458,6 +458,7 @@ class SelfContactSizes(Config):
     rev_scan_blocks: int
     span_cap: int = SPAN_CAP
     cross_split: int = 0
+    surface_only: bool = False
 
 
 class NedoSelfContactTopology(Data, kind=DataKind.CONSTANT):
@@ -796,6 +797,8 @@ def _vt_pair(
     allowed = True
     if qd.static(sizes.cross_split > 0):
         allowed = (v < sizes.cross_split) != (i0 < sizes.cross_split)
+    if qd.static(sizes.surface_only):
+        allowed = allowed and topology.particle_tris_offsets[v] != topology.particle_tris_offsets[v + 1]
     if allowed and v != i0 and v != i1 and v != i2:
         u1 = pos[i0, b]
         u2 = pos[i1, b]
@@ -2049,6 +2052,7 @@ class SelfContact:
         margin: ``self_contact_margin`` [m], the band of the load.
         gap: ``self_contact_gap`` [m]; detection queries ``margin + gap``.
         vt_capacity / ee_capacity: pairs kept per vertex / per edge.
+        surface_only: restrict vertex queries to vertices of the supplied triangles, excluding solid interiors.
         edge_parallel_epsilon: the last argument of :func:`func_closest_point_edge_edge`.
         rest_shape_contact_exclusion_radius: pairs closer than this in the rest shape are ignored; 0 disables it.
         contact_penalty: "cubic" or "quadratic".
@@ -2092,6 +2096,7 @@ class SelfContact:
         query_lanes: int | None = None,
         force_storage: str = "auto",
         cross_split: int = 0,
+        surface_only: bool = False,
     ):
         if broadphase not in BROADPHASES:
             raise ValueError(f"broadphase is {broadphase!r}; it must be one of {list(BROADPHASES)}.")
@@ -2150,6 +2155,7 @@ class SelfContact:
         }
         self.sizes = SelfContactSizes(
             cross_split=cross_split,
+            surface_only=surface_only,
             particles=topology.particle_count,
             tris=topology.tri_count,
             edges=topology.edge_count,

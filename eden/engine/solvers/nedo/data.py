@@ -30,6 +30,17 @@ import quadrants as qd
 from genesis.engine.state_change import StateChange
 from genesis.utils.data import ENVS, Data, DataKind, Size, field
 
+SKIN_VERTICES = Size("skin_vertices")
+
+
+class NedoSkin(Data, kind=DataKind.CONSTANT):
+    """Tetrahedral embedding of an independent visual surface."""
+
+    corners: qd.Tensor = field((qd.i32, 4), shape=(SKIN_VERTICES,))
+    weights: qd.Tensor = field((qd.f32, 4), shape=(SKIN_VERTICES,))
+    vertices: qd.Tensor = field((qd.f32, 3), shape=(SKIN_VERTICES, ENVS), labels="vertices", kind=DataKind.SCRATCH)
+
+
 #: The particles of every NeDO entity of the scene, one range per entity.
 PARTICLES = Size("particles")
 #: The rigid geoms the particles collide with, one collider per Genesis geom.

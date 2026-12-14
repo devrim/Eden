@@ -318,6 +318,21 @@ def test_detection_finds_the_pairs_within_the_query_radius():
         assert np.array_equal(pairs, pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))])
 
 
+def test_surface_queries_exclude_interior_particles():
+    model = _two_sheets()
+    interior = len(model.particle_q)
+    points = np.vstack((model.particle_q, model.particle_q[0]))
+    topology = SelfContactTopology.build(points, model.tri_indices, model.edge_indices)
+    pairs = []
+    for surface_only in (False, True):
+        contact = SelfContact(topology, 1, margin=0.005, gap=0.002, surface_only=surface_only)
+        contact.detect(_positions(points))
+        pairs.append(_pair_set(contact.pair_lists(0)["vt_pairs"]))
+    assert any(v == interior for v, _ in pairs[0])
+    assert pairs[1] == {(v, t) for v, t in pairs[0] if v != interior}
+    assert pairs[1]
+
+
 def test_rest_shape_exclusion_measures_the_rest_shape():
     near = _two_sheets(height=0.003)
     far = _two_sheets(height=0.05)
@@ -734,12 +749,12 @@ def test_capacity_below_one_and_unknown_penalty_raise():
 
 
 def _compile_only(kernel, *args) -> None:
-    """Compile ``kernel`` for ``args`` without launching it: the steps quadrants 1.4's Kernel.__call__ takes before
+    """Compile ``kernel`` for ``args`` without launching it: the steps quadrants 1.5's Kernel.__call__ takes before
     the launch (its config read, argument fusion and tensor unwrap, then ensure_compiled).
     """
     primal = kernel.__wrapped__._primal
     primal.raise_on_templated_floats = impl.current_cfg().raise_on_templated_floats
-    args = primal.fuse_args(is_func=False, is_pyfunc=False, py_args=args, kwargs={}, global_context=None)
+    args = primal.fuse_args(is_func=False, is_pyfunc=False, py_args=args, kwargs={}, kernel_compile_context=None)
     args = tuple(a._impl if type(a) in _TENSOR_WRAPPER_TYPES else a for a in args)
     primal.ensure_compiled(*args)
 

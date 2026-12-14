@@ -11,13 +11,13 @@ import trimesh
 import yaml
 
 import eden as en
-from eden.engine.solvers.nedo import ClothMesh, NedoMesh
+from eden.engine.solvers.nedo import ClothMesh, NedoElastic, NedoMesh, NedoOptions, SolidMesh, create_nedo_scene
 from eden.engine.solvers.nedo.checkpoint import expected_state_shapes, load_standalone_checkpoint
 from eden.engine.solvers.nedo.collision.animated import AnimatedContact
 from eden.engine.solvers.nedo.constraints import GarmentConstraints
 from eden.engine.solvers.nedo.model import build_model
 from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology
-from eden.engine.solvers.nedo.standalone import _align, _trajectory, load_example, rollout
+from eden.engine.solvers.nedo.standalone import Example, _align, _morton_order, _trajectory, load_example, rollout
 from tests.engine.solvers.nedo.test_network import run_quadrants, torch_forward
 from tests.engine.solvers.nedo.test_optimizer import vectors
 
@@ -115,6 +115,84 @@ def test_flat_bending_and_mesh_validation():
         NedoMesh(mesh=mesh, initial_positions=rest[:2])
 
 
+def test_solid_iterations_refresh_contact_reference(weights):
+    # Force two translations longer than the search budget. The second must be able to
+    # move beyond the first detection sphere after contacts are rebuilt.
+    data = torch.load(weights, weights_only=True)
+    for value in data["network"].values():
+        value.zero_()
+    data["network"]["direction_head.2.bias"][0] = 10
+    data["network"]["scale_head.2.bias"].fill_(10)
+    torch.save(data, weights)
+    mesh = SolidMesh(np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]), np.array([[0, 1, 2, 3]]))
+    options = NedoOptions(
+        checkpoint=str(weights),
+        checkpoint_format="standalone",
+        iterations=2,
+        enable_self_contact=True,
+        self_contact_margin=0.0001,
+        dat_init_max_passes=1,
+    )
+    scene = create_nedo_scene(
+        nedo_options=options, sim_options=gs.options.SimOptions(gravity=(0, 0, 0)), show_viewer=False
+    )
+    entity = scene.add_entity(NedoMesh(mesh=mesh), material=NedoElastic())
+    scene.build()
+    try:
+        scene.step(update_visualizer=False)
+        budget = 0.5 * options.self_contact_margin * options.dat_conservative_bound_relaxation
+        assert entity.get_particles_pos()[0, 0].item() == pytest.approx(2 * budget, abs=1e-7)
+    finally:
+        scene.destroy()
+
+
+def test_skin_offsets_and_reset(weights):
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
+    tets = np.array([[0, 1, 2, 3]])
+    mesh = SolidMesh(vertices, tets)
+    blend = np.array([[0.25] * 4, [0, 1, 0, 0], [0, 0, 1, 0]], dtype=np.float32)
+    skin = {"skin_tets": np.repeat(tets, 3, axis=0), "skin_weights": blend, "faces": np.array([[0, 1, 2]])}
+    with pytest.raises(gs.GenesisException, match="skin_weights"):
+        NedoMesh(mesh=mesh, skin=skin | {"skin_weights": blend * 0})
+    scene = create_nedo_scene(
+        nedo_options=NedoOptions(checkpoint=str(weights), checkpoint_format="standalone", iterations=1),
+        show_viewer=False,
+    )
+    scene.add_entity(NedoMesh(mesh=mesh), material=NedoElastic())
+    entity = scene.add_entity(NedoMesh(mesh=mesh, initial_positions=vertices + 2, skin=skin), material=NedoElastic())
+    scene.build()
+    try:
+        solver = scene.nedo_solver
+        skin_data = solver.render_skins[entity.idx]
+        for offset in (2, 3, 2):
+            if offset == 3:
+                entity.set_particles_pos(vertices + 3)
+            else:
+                scene.reset()
+            solver._update_render()
+            np.testing.assert_allclose(skin_data.vertices.to_numpy()[:, 0], blend @ (vertices + offset))
+    finally:
+        scene.destroy()
+
+
+def test_morton_order_preserves_links_and_skips_pins():
+    x = np.array([[2, 0, 0], [0, 0, 0], [1, 2, 0]], float)
+    faces = np.array([[0, 1, 2]])
+    mesh = ClothMesh(x, faces, density=1.0, velocity=x + 3)
+    data = {"stitch_indices": faces, "cloth_vertex_ids": np.array([1]), "body_vertex_ids": np.array([[7, 8, 9]])}
+    example = Example({}, mesh, x + 2, np.zeros(3), 1.0, garment=data)
+    ordered, inverse = _morton_order(example)
+    assert not np.array_equal(inverse, np.arange(3))
+    np.testing.assert_array_equal(ordered.start[inverse], example.start)
+    np.testing.assert_array_equal(ordered.mesh.velocity[inverse], mesh.velocity)
+    np.testing.assert_array_equal(ordered.mesh.positions[ordered.mesh.faces], x[faces])
+    np.testing.assert_array_equal(ordered.garment["stitch_indices"], inverse[faces])
+    np.testing.assert_array_equal(ordered.garment["cloth_vertex_ids"], inverse[[1]])
+    np.testing.assert_array_equal(ordered.garment["body_vertex_ids"], data["body_vertex_ids"])
+    example.mesh = ClothMesh(x, faces, density=1.0, active=np.array([False, True, True]))
+    assert _morton_order(example)[1] is None
+
+
 def test_export_and_reset(tmp_path, weights):
     base = {
         "solver": {"iterations": 1, "query_radius": 0.02, "filter_rings": 2, "edge_eps": 1e-5},
@@ -164,12 +242,21 @@ def test_export_and_reset(tmp_path, weights):
         scene.nedo_solver.check_errno()
         top = motion.body.pos.to_numpy()[box.vertices[:, 2] > 0, 0, 2]
         assert 0.5 < top.min() < entity.get_particles_pos()[0, 2].item() < 0.507
+        assert scene.nedo_solver.render_body[1] is motion.body.pos
         scene.reset()
         np.testing.assert_allclose(entity.get_particles_pos().numpy(), initial)
         np.testing.assert_allclose(motion.body.pos.to_numpy()[:, 0], box.vertices)
     finally:
         scene.destroy()
-    rollout(example, weights, tmp_path)
+    # Recorded bodies with prescribed motion need room for deep folds in the dance plans.
+    del example.plan["body_motion"]
+    scene, _, _ = example.build(weights)
+    try:
+        assert scene.nedo_solver.options.vertex_contact_buffer_size > 320
+    finally:
+        scene.destroy()
+    example.plan["body_motion"] = plan["body_motion"]
+    rollout(example, weights, tmp_path, morton=True)
     with np.load(tmp_path / "rollout.npz") as data:
         np.testing.assert_array_equal(data["saved_steps"], [0, 2, 3])
         np.testing.assert_allclose(data["times"], [0, 0.02, 0.03])

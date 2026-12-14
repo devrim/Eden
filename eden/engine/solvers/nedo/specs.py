@@ -27,6 +27,8 @@ class NedoMesh(Morph):
 
     mesh: Any
     initial_positions: Any = None
+    # Local tetrahedral indices and barycentric weights for each display vertex, plus display triangles.
+    skin: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _check_arrays(self):
@@ -38,6 +40,32 @@ class NedoMesh(Morph):
             gs.raise_exception(f"NedoMesh requires ClothMesh or SolidMesh, got {type(self.mesh).__name__}.")
         if not np.allclose(self.pos, 0) or not np.allclose(self.quat, (1, 0, 0, 0)):
             gs.raise_exception("NedoMesh takes world-space coordinates. Apply the transform to the input vertices.")
+        if self.skin is not None:
+            if not isinstance(self.mesh, SolidMesh) or not {"skin_tets", "skin_weights", "faces"} <= self.skin.keys():
+                gs.raise_exception("A render skin requires a SolidMesh and skin_tets, skin_weights and faces arrays.")
+            ids, weights, faces = (np.asarray(self.skin[key]) for key in ("skin_tets", "skin_weights", "faces"))
+            for name, indices, width, limit in (
+                ("skin_tets", ids, 4, len(self.mesh.positions)),
+                ("faces", faces, 3, len(ids)),
+            ):
+                if (
+                    indices.ndim != 2
+                    or indices.shape[1] != width
+                    or indices.dtype.kind not in "iu"
+                    or not len(indices)
+                    or indices.min() < 0
+                    or indices.max() >= limit
+                ):
+                    gs.raise_exception(
+                        f"Expected {name} rows of {width} indices in [0, {limit}), got shape {indices.shape}."
+                    )
+            if (
+                weights.shape != ids.shape
+                or weights.dtype.kind != "f"
+                or not np.isfinite(weights).all()
+                or not np.allclose(weights.sum(1), 1.0, atol=1e-5)
+            ):
+                gs.raise_exception(f"Expected finite skin_weights of shape {ids.shape} summing to one per vertex.")
         if self.initial_positions is not None:
             initial = np.asarray(self.initial_positions, dtype=np.float32)
             if initial.shape != self.mesh.positions.shape or not np.isfinite(initial).all():

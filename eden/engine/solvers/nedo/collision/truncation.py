@@ -547,12 +547,16 @@ def func_apply_incremental_truncation(
     delta: qd.template(),
     pos: qd.template(),
     max_displacement: qd.template(),
+    track_refresh: qd.template(),
 ):
     """Incremental DAT step from ``origin`` along ``delta * t``, clamped along the ray to stay inside the conservative
     ball ``|pos - ref_pos| <= max_displacement`` (matching ``zhojyu/nedo`` ``dat.py:_apply_truncation``). Keeps every
     vertex on its side of the ``origin`` separating planes and inside the detection ball, so the update is
     intersection-free without locking layers behind a stale ``ref_pos``.
     """
+    if qd.static(track_refresh):
+        for b in range(sizes.envs):
+            state.refresh_a[b] = 0
     for i, b in qd.ndrange(sizes.particles, sizes.envs):
         t = qd.bit_cast(state.ts_bits[i, b], qd.f32)
         direction = delta[i, b] * t
@@ -572,7 +576,13 @@ def func_apply_incremental_truncation(
             budget = qd.min(qd.max(root, qd.f32(0.0)), qd.f32(1.0))
         new_pos = origin[i, b] + direction * budget
         pos[i, b] = new_pos
-        state.displacement[i, b] = new_pos - state.ref_pos[i, b]
+        displacement = new_pos - state.ref_pos[i, b]
+        state.displacement[i, b] = displacement
+        if qd.static(track_refresh):
+            # A rounded position can lie just inside the radius even after clipping.
+            limit = max_displacement * qd.f32(0.999999)
+            if budget < 1.0 or displacement.norm_sqr() >= limit * limit:
+                qd.atomic_max(state.refresh_a[b], 1)
 
 
 @qd.func
@@ -636,7 +646,7 @@ def kernel_apply_incremental_truncation(
     pos: qd.Tensor,
     max_displacement: qd.f32,
 ):
-    func_apply_incremental_truncation(sizes, state, origin, delta, pos, max_displacement)
+    func_apply_incremental_truncation(sizes, state, origin, delta, pos, max_displacement, False)
 
 
 @ieee_kernel
