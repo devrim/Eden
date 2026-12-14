@@ -217,7 +217,8 @@ def test_morton_order_preserves_links_and_skips_pins():
     assert _morton_order(example)[1] is None
 
 
-def test_export_and_reset(tmp_path, weights):
+@pytest.fixture
+def recorded(tmp_path):
     base = {
         "solver": {"iterations": 1, "query_radius": 0.02, "filter_rings": 2, "edge_eps": 1e-5},
         "material": {"density": 0.2, "friction": 0.6, "tri_ke": 10, "tri_ka": 20, "edge_ke": 0.001},
@@ -258,7 +259,71 @@ def test_export_and_reset(tmp_path, weights):
         component_id=[0, 0, 0],
         cloth_velocities=np.zeros_like(rest),
     )
-    example = load_example(path)
+    return load_example(path), box, initial
+
+
+@pytest.mark.parametrize("regularization", ["none", "membrane", "laplacian"])
+def test_coupled_body(recorded, weights, regularization):
+    example, box, initial = recorded
+    del example.plan["body_motion"]
+    example.plan["deformable_body"] = {"regularization": regularization, "init_substeps": 2, "refresh_interval": 1}
+    example.plan["solver"].update(collision_backend="counting", iterations=2)
+    scene, entity, motion = example.build(weights)
+    try:
+        db = motion.deformable
+        assert db.joint.contacts.sizes.bilateral
+        assert db.joint.contacts.query_radius == pytest.approx(0.024)
+        assert not scene.nedo_solver.options.reuse_contacts
+        motion.set_target(box.vertices + [0, 0, 0.007])
+        scene.step(update_visualizer=False)
+        scene.nedo_solver.check_errno()
+        assert db.scratch.detections.to_numpy()[0] == 4
+        assert np.isfinite(db.scratch.force.to_numpy()).all()
+        assert np.linalg.norm(db.joint.data.force.to_numpy()) > 0
+        np.testing.assert_allclose(db.joint.data.force.to_numpy().sum(axis=0), 0, atol=1e-5)
+        assert not np.array_equal(motion.body.pos.to_numpy(), motion.body.target.to_numpy())
+        np.testing.assert_array_equal(motion.body.pos.to_numpy()[db.indices], db.surface.pos.to_numpy())
+        scene.reset()
+        np.testing.assert_allclose(entity.get_particles_pos().numpy(), initial)
+        for tensor in (db.surface.pos, db.surface.target):
+            np.testing.assert_allclose(tensor.to_numpy()[:, 0], box.vertices[db.indices])
+    finally:
+        scene.destroy()
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"regularization": "invalid"},
+        {"query_radius_scale": 0},
+        {"refresh_interval": -1},
+        {"init_substeps": 0},
+        {"target_stiffness": float("nan")},
+        {"self_contact": "false"},
+    ],
+)
+def test_invalid_body_config(setting):
+    from eden.engine.solvers.nedo.deformable_body import DeformableBodyConfig
+
+    with pytest.raises(ValueError):
+        DeformableBodyConfig(**setting)
+
+
+def test_contact_graph_matches_eager(recorded, weights, tmp_path):
+    example, _, _ = recorded
+    del example.plan["body_motion"]
+    config = example.plan["solver"]
+    config.update(iterations=3, collision_backend="counting", cuda_graph=False)
+    rollout(example, weights, tmp_path / "eager")
+    config.update(contact_graph=True, cuda_graph=True)
+    rollout(example, weights, tmp_path / "graph")
+    with np.load(tmp_path / "eager/rollout.npz") as a, np.load(tmp_path / "graph/rollout.npz") as b:
+        np.testing.assert_allclose(a["positions"], b["positions"], atol=1e-6)
+
+
+def test_export_and_reset(tmp_path, weights, recorded):
+    example, box, initial = recorded
+    plan = example.plan.copy()
     scene, entity, motion = example.build(weights)
     try:
         # The attempted sweep crosses the cloth but stays within the DAT displacement budget.

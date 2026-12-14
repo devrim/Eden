@@ -451,7 +451,8 @@ def test_overflow_keeps_the_lowest_partners_and_flags_the_environment(scene, ste
         np.testing.assert_array_equal(lists[f"{kind}_count"], run[prefix + f"selfc/{kind}_count_raw"].numpy())
 
 
-def test_overflow_sets_the_error_code_of_its_environment_only():
+@pytest.mark.parametrize("counting", [False, True])
+def test_overflow_sets_the_error_code_of_its_environment_only(counting):
     """Environment 0 holds the two sheets 3 mm apart, environment 1 the upper sheet 5 cm up: only 0 overflows. The
     codes are ORed into the errno the caller passes, which detection never clears.
     """
@@ -459,7 +460,7 @@ def test_overflow_sets_the_error_code_of_its_environment_only():
     topology = SelfContactTopology.from_model(model)
     lifted = model.particle_q.copy()
     lifted[9:, 2] += np.float32(0.05)
-    contact = SelfContact(topology, 2, margin=0.005, gap=0.002, vt_capacity=1, ee_capacity=1)
+    contact = SelfContact(topology, 2, margin=0.005, gap=0.002, vt_capacity=1, ee_capacity=1, counting=counting)
     errno = _array(qd.i32, (2,), np.array([64, 0], np.int32))
     vt_error = int(NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW)
     ee_error = int(NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW)
@@ -910,3 +911,40 @@ def test_per_slot_storage_past_the_tensor_limit_raises_at_build():
         ValueError, match=r"force_storage is 'slots'; it must be one of \['auto', 'per_slot', 'gather'\]"
     ):
         SelfContact(topology, 1, margin=0.005, gap=0.005, force_storage="slots")
+
+
+def test_counting_matches_grid_with_shared_pool():
+    model = _two_sheets()
+    topology = SelfContactTopology.from_model(model)
+    pos = _positions(model.particle_q, model.particle_q + 0.001)
+    outputs = []
+    for counting in (False, True):
+        contact = SelfContact(
+            topology,
+            2,
+            margin=0.005,
+            gap=0.002,
+            broadphase="grid",
+            force_storage="gather",
+            counting=counting,
+            vt_capacity=2 if counting else 32,
+            ee_capacity=4 if counting else 64,
+        )
+        contact.detect(pos)
+        out = _array(vec3, (model.particle_count, 2))
+        contact.force(pos, pos, out, dt=1 / 300, ke=1000, kd=0, mu=0.5, friction_epsilon=0.01)
+        outputs.append((out.to_numpy(), [contact.pair_lists(i) for i in range(2)]))
+    for env in range(2):
+        expected, actual = (x[1][env] for x in outputs)
+        assert not actual["overflow"]
+        for key in expected:
+            np.testing.assert_array_equal(expected[key], actual[key])
+    np.testing.assert_array_equal(outputs[0][0], outputs[1][0])
+
+    lifted = model.particle_q.copy()
+    lifted[9:, 2] += 0.05
+    contact.detect(_positions(lifted, lifted), active_envs=_array(qd.i32, (2,), np.array([0, 1], np.int32)))
+    for key, value in outputs[1][1][0].items():
+        np.testing.assert_array_equal(contact.pair_lists(0)[key], value)
+    assert not contact.pair_lists(1)["vt_pairs"].size
+    assert not contact.pair_lists(1)["ee_pairs"].size

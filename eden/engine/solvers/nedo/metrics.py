@@ -9,6 +9,7 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     NedoSelfContactPairs,
     NedoSelfContactTopology,
     func_closest_point_edge_edge,
+    func_partner,
     func_triangle_closest_point,
 )
 
@@ -46,7 +47,7 @@ def _pair_work(
         work = qd.Vector.zero(qd.f32, 2)
         if i < sizes.particles:
             for k in range(qd.min(pairs.vt_count[i, 0], sizes.vt_capacity)):
-                face = pairs.vt_tri[i, k, 0]
+                face = func_partner(pairs.vt_tri, pairs.vt_offset, sizes.vt_stride, sizes.counting, i, k, 0)
                 a, b, c = mesh.tri_indices[face, 0], mesh.tri_indices[face, 1], mesh.tri_indices[face, 2]
                 point, w = func_triangle_closest_point(x[a, 0], x[b, 0], x[c, 0], x[i, 0])
                 gap = x[i, 0] - point
@@ -55,7 +56,7 @@ def _pair_work(
         else:
             edge = i - sizes.particles
             for k in range(qd.min(pairs.ee_count[edge, 0], sizes.ee_capacity)):
-                other = pairs.ee_edge[edge, k, 0]
+                other = func_partner(pairs.ee_edge, pairs.ee_offset, sizes.ee_stride, sizes.counting, edge, k, 0)
                 if edge < other:
                     a, b = mesh.edge_vertices[edge, 0], mesh.edge_vertices[edge, 1]
                     c, d = mesh.edge_vertices[other, 0], mesh.edge_vertices[other, 1]
@@ -177,7 +178,22 @@ def measure(example, solver, motion, step, seconds, x, body):
                     sc, joint.data.projected, joint.data.previous, joint.k, motion.friction, eps, gs.device
                 )
                 energy["pair_contact"] = potential + work
-                error = np.linalg.norm(body - example.body_at(step * example.dt), axis=1) * 1000
+                target = example.body_at(step * example.dt)
+                error = np.linalg.norm(body - target, axis=1) * 1000
+                if motion.deformable is not None:
+                    db = motion.deformable
+                    error = error[db.indices]
+                    i, j = db.indices[db.edges].T
+                    lengths = np.linalg.norm(body[i] - body[j], axis=1)
+                    rest = np.linalg.norm(target[i] - target[j], axis=1)
+                    row.update(
+                        body_motion_max_mm=float(
+                            np.linalg.norm(target - motion.body.previous.to_numpy()[:, 0], axis=1).max() * 1000
+                        ),
+                        body_target_mean_mm=float(error.mean()),
+                        body_edge_max=float((lengths / np.maximum(rest, 1e-6)).max()),
+                        joint_detections=int(db.scratch.detections.to_numpy()[0]),
+                    )
                 row.update(
                     iterations=opts.iterations,
                     body_target_rms_mm=float(np.sqrt(np.mean(error**2))),
@@ -189,19 +205,28 @@ def measure(example, solver, motion, step, seconds, x, body):
             gap = x[:, 1]
             slip = np.linalg.norm((x - prev)[:, [0, 2]], axis=1)
         row["body_max_depth_mm"] = float(max(0, -gap.min()) * 1000)
-        ph = example.plan["physics"]
-        radius = ph["body_contact_radius"]
-        depth = np.maximum(radius - gap, 0)
-        load = ph["body_contact_stiffness"] * depth**2 / max(radius, 1e-12)
-        energy["body_contact"] = np.sum(load * depth) / 3
-        r = np.minimum(slip / eps, 1)
-        energy["body_friction"] = example.plan["material"]["friction"] * np.sum(
-            load * np.where(slip < eps, slip * r * (1 - r / 3), slip - eps / 3)
-        )
+        if motion is None or motion.deformable is None:
+            ph = example.plan["physics"]
+            radius = ph["body_contact_radius"]
+            depth = np.maximum(radius - gap, 0)
+            load = ph["body_contact_stiffness"] * depth**2 / max(radius, 1e-12)
+            energy["body_contact"] = np.sum(load * depth) / 3
+            r = np.minimum(slip / eps, 1)
+            energy["body_friction"] = example.plan["material"]["friction"] * np.sum(
+                load * np.where(slip < eps, slip * r * (1 - r / 3), slip - eps / 3)
+            )
     if sc is not None:
         for kind in ("vt", "ee"):
             counts = getattr(sc.pairs, kind + "_count").to_numpy()
             row[kind + "_max_candidates"] = int(counts.max(initial=0))
-            row[kind + "_dropped_last_query"] = int(np.maximum(counts - getattr(sc.sizes, kind + "_capacity"), 0).sum())
+            if sc.sizes.counting:
+                total = getattr(sc.pairs, kind + "_total").to_numpy()
+                capacity = getattr(sc.sizes, kind + "_stride") * (
+                    sc.sizes.particles if kind == "vt" else sc.sizes.edges
+                )
+                dropped = np.maximum(total - capacity, 0)
+            else:
+                dropped = np.maximum(counts - getattr(sc.sizes, kind + "_capacity"), 0)
+            row[kind + "_dropped_last_query"] = int(dropped.sum())
     row["energy"] = {k: float(v) for k, v in energy.items()}
     return row

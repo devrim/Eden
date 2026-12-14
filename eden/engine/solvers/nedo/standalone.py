@@ -1,4 +1,4 @@
-"""Run the example plans from https://github.com/zhojyu/nedo (8124a20) on Eden."""
+"""Run the example plans from https://github.com/zhojyu/nedo (7fdfb8c) on Eden."""
 
 import argparse
 import json
@@ -33,13 +33,15 @@ from eden.engine.solvers.nedo.solver import NedoErrorCode
 
 def _reuse_contacts(plan):
     """Moving garment attachments can pull panels far from a cached contact configuration."""
+    if plan.get("deformable_body") not in (None, False):
+        return False
     if plan.get("attachment_stiffness", 0) > 0 and "body_motion" not in plan:
         return False
     return plan["solver"].get("reuse_contacts", False)
 
 
 def _contact_capacities(config, mesh, default):
-    """Map row and aggregate reservations to Quadrants' single fixed-stride pair store."""
+    """Convert row and aggregate reservations to storage per vertex and edge."""
 
     def reserve(key):
         pair = config.get(key)
@@ -87,12 +89,33 @@ class Example:
     def build(self, weights, *, camera=None, compact=False, **overrides):
         ph, m, c = (self.plan[k] for k in ("physics", "material", "solver"))
         margin = ph["cloth_contact_radius"]
+        if c.get("contact_graph") and (
+            self.body_at is None or self.plan.get("scene", {}).get("type") == "squishy_ball"
+        ):
+            raise ValueError("Contact graph needs a recorded triangle body.")
+        query_radius = c["query_radius"]
+        if self.plan.get("deformable_body") not in (None, False):
+            from eden.engine.solvers.nedo.deformable_body import body_config
+
+            if self.body_at is None or self.plan.get("scene", {}).get("type") == "squishy_ball":
+                raise ValueError("Deformable body requires a recorded triangle surface.")
+            query_radius *= body_config(self.plan).query_radius_scale
         ke = ph["cloth_contact_stiffness"]
         capacity = 384 if self.plan.get("scene", {}).get("type") == "squishy_ball" else 128
         if c["query_radius"] >= 0.02 and self.garment and "cloth_positions" in self.garment:
             # Deep folds in the recorded dances exceed 320 vertex candidates at a 2 cm radius.
             # Joint motion also allocates a separate body contact workspace.
             capacity = 1536 if "body_motion" in self.plan else 640
+        backend = overrides.pop("collision_backend", c.get("collision_backend", "grid"))
+        if backend not in ("counting", "grid"):
+            raise ValueError(f"Unknown collision backend {backend!r}. Choose grid or counting.")
+        # Explicit row limits request deterministic truncation, which requires the grid layout.
+        if any(c.get(k) is not None for k in ("vt_buffer_size", "ee_buffer_size")) or any(
+            k in overrides for k in ("vertex_contact_buffer_size", "edge_contact_buffer_size")
+        ):
+            backend = "grid"
+        if backend == "counting":
+            capacity = min(capacity, 256)
         vt, ee = _contact_capacities(c, self.mesh, min(128, capacity) if compact else capacity)
         modes = {"adaptive": "inertia-adaptive", "gravity": "inertia-full", "inertial": "inertia-velocity-only"}
         mode = c.get("initialization", "adaptive")
@@ -102,6 +125,7 @@ class Example:
             raise ValueError("Joint body motion requires solver.dat=true.")
         opts = {
             "initialization": modes[mode],
+            "collision_backend": backend,
             "dat": c.get("dat", True),
             "reuse_contacts": _reuse_contacts(self.plan),
             "cuda_graph": c.get("cuda_graph", True),
@@ -115,7 +139,7 @@ class Example:
             "soft_contact_ke": ke or 1000,
             "soft_contact_mu": m.get("cloth_friction", m["friction"]),
             "self_contact_margin": margin,
-            "self_contact_gap": c["query_radius"] - margin,
+            "self_contact_gap": query_radius - margin,
             "edge_parallel_epsilon": c["edge_eps"],
             "topological_contact_filter_threshold": c["filter_rings"],
             "rest_shape_contact_exclusion_radius": c.get("rest_exclusion_radius", 0),
@@ -591,6 +615,9 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                         solver.options.edge_contact_buffer_size,
                     ],
                     "cuda_graph": solver.options.cuda_graph,
+                    "collision_backend": solver.options.collision_backend,
+                    "contact_graph": motion is not None and motion.contact_graph is not None,
+                    "deformable_body": example.plan.get("deformable_body", False),
                     "dat": solver.options.dat,
                     "reuse_contacts": solver.options.reuse_contacts,
                     "initialization": solver.options.initialization,
@@ -643,12 +670,38 @@ def main():
     parser.add_argument(
         "--morton", action="store_true", help="Spatially order unpinned meshes while preserving exported vertex order."
     )
+    parser.add_argument(
+        "--contact-graph",
+        action="store_true",
+        help="Replay the prescribed-body force and network proposal as a Quadrants graph.",
+    )
+    parser.add_argument("--deformable-body", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--body-target-stiffness", type=float)
+    parser.add_argument("--body-membrane-stiffness", type=float)
+    parser.add_argument("--body-regularization", choices=("membrane", "laplacian", "none"))
+    parser.add_argument("--body-query-radius-scale", type=float)
+    parser.add_argument("--collision-backend", choices=("grid", "counting"))
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
     args = parser.parse_args()
     eden.init(backend=gs.cpu if args.backend == "cpu" else gs.cuda)
     try:
+        example = load_example(args.config, args.assets)
+        if args.contact_graph:
+            example.plan["solver"]["contact_graph"] = True
+        settings = {
+            name.removeprefix("body_"): value
+            for name, value in vars(args).items()
+            if name.startswith("body_") and value is not None
+        }
+        if args.deformable_body is False:
+            if settings:
+                parser.error("Body parameters conflict with --no-deformable-body.")
+            example.plan["deformable_body"] = False
+        elif args.deformable_body or settings:
+            config = example.plan.get("deformable_body")
+            example.plan["deformable_body"] = (config if isinstance(config, dict) else {}) | settings
         rollout(
-            load_example(args.config, args.assets),
+            example,
             args.weights,
             args.output,
             args.steps,
@@ -657,6 +710,7 @@ def main():
             compact=args.compact,
             network_backend=args.network_backend,
             precision=args.precision,
+            **({"collision_backend": args.collision_backend} if args.collision_backend else {}),
             **({"reuse_contacts": args.reuse} if args.reuse is not None else {}),
         )
     finally:

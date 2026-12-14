@@ -1,10 +1,10 @@
 # Standalone NeDO inference in Eden
 
-The runner reads the 15 example plans from [zhojyu/nedo at 8124a20](https://github.com/zhojyu/nedo/tree/8124a20d8c7964363c15894e8ec17691702f2ab3) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants by default. The optional Triton network requires CUDA. Inference needs neither Warp nor training code. Existing Newton checkpoints keep the default one-scale deformable path.
+The runner reads the 15 example plans from [zhojyu/nedo at 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants by default. The optional Triton network requires CUDA. Inference needs neither Warp nor training code. Existing Newton checkpoints keep the default one-scale deformable path.
 
 ## Run one scene
 
-Use the Eden environment. Keep the standalone checkout for its config files, weights and optional renderer. Unpack the [example assets](https://github.com/zhojyu/nedo/tree/8124a20#readme) next to that checkout or pass the extracted directory via `--assets`. The procedural beams and sphere need no asset download.
+Use the Eden environment. Keep the standalone checkout for its config files, weights and optional renderer. Unpack the [example assets](https://github.com/zhojyu/nedo/tree/7fdfb8c#readme) next to that checkout or pass the extracted directory via `--assets`. The procedural beams and sphere need no asset download.
 
 From the Eden repository root, with both checkouts side by side, run
 
@@ -15,7 +15,7 @@ uv run python -m eden.engine.solvers.nedo.standalone \
     --output outputs/beam --backend cpu
 ```
 
-Add `--steps 1` to export the initial and first frames for a quick check. Omit the flag for the duration from the plan. `--backend cuda` selects the Quadrants GPU backend. Dense garment scenes and the 76,309-vertex ball require considerable memory. For the supplied plans, the runner reserves 128 vertex candidates by default, 384 for Squishy Ball, 640 for dense prescribed garments and 1,536 for the coupled Kick scene. Each edge gets twice the vertex capacity. The runner checks contact overflow and non-finite results. If a folded garment fills its contact lists, increase `vertex_contact_buffer_size` and `edge_contact_buffer_size` through the Python API.
+Add `--steps 1` to export the initial and first frames for a quick check. Omit the flag for the duration from the plan. `--backend cuda` selects the Quadrants GPU backend. Dense garment scenes and the 76,309-vertex ball require considerable memory. The runner checks for contact overflow and non-finite results.
 
 Each output directory receives `plan.yaml`, `rollout.npz`, `metrics.jsonl` and `result.json`. The archive contains saved step numbers and times, deformable and body positions, display faces, and component labels. The last interval may be shorter than the recording stride. Use the original rendering environment with `python render.py /absolute/path/to/outputs/beam` from the standalone checkout. This export handles the teapot surface skin and the full display mesh for bodies whose hands are excluded from contact. Genesis cameras also display the embedded teapot skin and animated bodies. The body uses a separate display mesh with the same entity segmentation ID as the deformable.
 
@@ -72,15 +72,37 @@ Pass `--morton` or `rollout(..., morton=True)` to spatially reorder unpinned mes
 
 - Leave the backend at Quadrants FP32 for reference comparisons. On CUDA with ndarray storage, `--network-backend triton` selects the fused network with TF32 products. Add `--precision fp32` to disable TF32. Mechanics and contact stay in Quadrants.
 - `solver.cuda_graph` controls replay of the particle step kernels and network. When false, the kernels use ordinary launches. With graphs enabled, `--multi-step` batches steps between export and diagnostic events for the two beams and two teapots. It uses a private scene without callbacks, changing targets or contacts. The CLI rejects unsupported scenes. Other plans use the normal scene loop.
+- `--contact-graph` (or `solver.contact_graph: true`) uses two Quadrants graphs per learned iteration for cloth with a prescribed triangle body. The first combines contact contributions with element forces, runs the network and computes the proposed displacement. The second applies DAT, refreshes contact pairs as needed and gathers self-contact forces. Frame upload, BVH refit, body-plane forces and garment constraints remain outside the graphs. It requires DAT, self-contact, ndarray storage, graph replay and the Quadrants network. Use Sphere or Two Layers to try it. Coupled motion uses separate launches.
 - The plan selects `solver.initialization` from `inertial`, `gravity` and `adaptive`. With `solver.dat: false`, self-contact forces can still run, but updates have no displacement bound. Joint body projection requires DAT.
-- With DAT, learned updates trigger a masked refresh when particles exhaust the search radius. The mask stays on the device. `solver.reuse_contacts` lets the solver keep valid pairs through initialization. Continuous unpinned rollouts without joint projection or Genesis colliders can also retain the snapshot across steps. Interactive advancement starts a new query each step so restored or edited state cannot reuse stale pairs. For garments attached to a prescribed moving body, Eden defaults to fresh queries even if the base plan requests reuse. In CUDA tests, reuse let the Basketball jacket slip and overflowed the edge buffer in Breakdancing. Kick uses its joint projector's refresh interval. Pass `--fresh-contacts` or `--reuse-contacts` to override the policy for a comparison. The Python equivalent is `rollout(..., reuse_contacts=False)` or `True`. The saved plan preserves the original YAML. Check `result.json` for the effective options.
-- Quadrants stores pairs in fixed rows. `grid_row_reserve` sets minimum row lengths and `graph_pair_reserve` sets minimum aggregate slot counts, rounded up per row. Explicit `vt_buffer_size` and `ee_buffer_size` take precedence. The two entries correspond to vertex-triangle and edge-edge contacts. `--compact` tries default rows of 128 and 256 before applying reservations. If a compact row overflows, the runner destroys the scene and replays from step zero with the usual capacities. If a continuous rollout with standard rows overflows, the runner retries once with fresh queries. This can change the trajectory. An overflow of an explicit limit is an error. Passing `reuse_contacts=True` directly to `rollout` prevents the fresh-query retry. Check `contact_retries`, `reuse_contacts`, `contact_rows` and `compact` in the result for the effective settings.
+- With DAT, learned updates trigger a masked refresh when particles exhaust the search radius. The mask stays on the device. `solver.reuse_contacts` lets the solver keep valid pairs through initialization. Continuous unpinned rollouts without joint projection or Genesis colliders can also retain the snapshot across steps. Interactive advancement starts a new query each step so restored or edited state cannot reuse stale pairs. For garments attached to a prescribed moving body, Eden defaults to fresh queries even if the base plan requests reuse. Coupled bodies start each step with a joint query and share the refresh mask with the cloth. For prescribed bodies pass `--fresh-contacts` or `--reuse-contacts` to override the policy for a comparison. The Python equivalent is `rollout(..., reuse_contacts=False)` or `True`. The saved plan includes body and contact graph overrides. Check `result.json` for the effective options.
+- `solver.collision_backend` selects `grid` or `counting`. The CLI accepts `--collision-backend`. Older plans without a setting keep the grid layout. Explicit vertex or edge row limits always select grid.
+- Counting uses two passes over the spatial hash. The first counts contacts and reserves a span per vertex or edge in an environment-wide pool. The second fills those spans and sorts each list before force gathering. Row sizes set the average storage budget. A dense row can use space left by sparse rows. This implementation uses full precision and does not implement upstream's distance buckets. Pool exhaustion raises a solver error.
+- Grid stores pairs in fixed rows. `grid_row_reserve` sets minimum row lengths and `graph_pair_reserve` sets minimum aggregate slot counts, rounded up per row. Explicit `vt_buffer_size` and `ee_buffer_size` take precedence. The two entries correspond to vertex-triangle and edge-edge contacts. `--compact` tries default rows of 128 and 256 before applying reservations. If a compact row overflows, the runner destroys the scene and replays from step zero with the usual capacities. If a continuous rollout with standard rows overflows, the runner retries once with fresh queries. This can change the trajectory. An overflow of an explicit limit is an error. Passing `reuse_contacts=True` directly to `rollout` prevents the fresh-query retry. Check `contact_retries`, `reuse_contacts`, `contact_rows` and `compact` in the result for the effective settings.
 
 ## Diagnostics and recovery
 
-Each `check_stride` and the final step produce a JSON line with elapsed time, edge stretch ratios and energy terms. Contact scenes also report candidate counts, dropped pairs at the last query and, when a body is present, penetration depth in millimetres. Kick includes body target errors. These diagnostics sample the accepted simulation mesh before skinning. They require host reads and affect elapsed time. They are estimates from Eden's contact geometry and force model.
+Each `check_stride` and the final step produce a JSON line with elapsed time, edge stretch ratios and energy terms. Contact scenes also report candidate counts, dropped pairs at the last query and, when a body is present, penetration depth in millimetres. Coupled scenes report body target errors, maximum relative edge stretch and joint detection counts. Pair energy excludes the prescribed plane potential in these scenes. These diagnostics sample the accepted simulation mesh before skinning. They require host reads and affect elapsed time. They are estimates from Eden's contact geometry and force model.
 
 If advancement or measurement raises after a frame was recorded, the runner exports the recorded prefix, marks the result `failed`, records the error and re-raises it. Check `status` and compare `steps` with `requested_steps` before using an archive. This recovery handles Python exceptions and keyboard interrupts. A process kill or device crash can leave only the flushed metrics. Partial archives are for inspection and do not contain the optimizer state for resuming.
+
+## Deformable bodies
+
+Basketball, Breakdancing and Kick in `7fdfb8c` use a deformable collision surface. The full display mesh follows the recording at vertices excluded from collision. The active vertices use a second optimizer with the cloth checkpoint, their own graph and independent history. Both meshes use the same contact snapshot and displacement budget. Attachments sample the accepted body. Only the accepted displacements enter the optimizer histories.
+
+Use `--no-deformable-body` to disable co-simulation or `--deformable-body` to enable it on a recorded mesh with cloth self-contact and DAT. The plan accepts the following defaults.
+
+```yaml
+deformable_body:
+  target_stiffness: 100.0
+  membrane_stiffness: 800.0
+  regularization: membrane
+  query_radius_scale: 1.2
+  init_substeps: 8
+  refresh_interval: null
+  self_contact: false
+```
+
+`--body-regularization` accepts `membrane`, `laplacian` or `none`. The membrane uses each target triangle as its rest shape. The Laplacian penalizes differences of neighboring offsets from the recording. Both use `--body-membrane-stiffness`. Target springs use `--body-target-stiffness`. The joint query radius is the cloth query radius times `--body-query-radius-scale`. Set `refresh_interval` to force additional queries and `self_contact` to include body-body pairs. Earlier plans with only `body_motion` keep the prescribed joint projection.
 
 ## Scope and tests
 

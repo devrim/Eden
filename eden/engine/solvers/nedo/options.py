@@ -99,6 +99,8 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         Self-contact pairs closer than this distance in m in the rest shape are ignored. Defaults to 0.
     dat_conservative_bound_relaxation : float, optional
         Scale in (0, 1) of the bound Divide and Truncate puts on a displacement. Defaults to 0.85.
+    collision_backend : str, optional
+        Use fixed grid rows or a counted pool of contacts with gather forces.
     dat : bool, optional
         Apply displacement-aware truncation. Standalone plans can disable this and still evaluate contact forces.
     reuse_contacts : bool, optional
@@ -193,6 +195,7 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
     initialization: Literal["inertia-adaptive", "inertia-full", "inertia-velocity-only"] = "inertia-adaptive"
     contact_penalty: Literal["cubic", "quadratic"] = "cubic"
     enable_self_contact: StrictBool = False
+    collision_backend: Literal["grid", "counting"] = "grid"
     dat: StrictBool = True
     reuse_contacts: StrictBool = False
     cuda_graph: StrictBool = True

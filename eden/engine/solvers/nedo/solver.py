@@ -416,7 +416,11 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                 ),
                 NedoErrorCode.NEDO_BODY_CONTACT_OVERFLOW: self._body_contact_overflow_message,
                 NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW: lambda: (
-                    "NeDO self-contact: a vertex found more vertex-triangle pairs within self_contact_margin + "
+                    f"NeDO self-contact exhausted the vertex-triangle pool in environments "
+                    f"{self._flagged_envs(NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW)}. "
+                    "Increase NedoOptions.vertex_contact_buffer_size to reserve more shared slots."
+                    if self._options.collision_backend == "counting"
+                    else "NeDO self-contact: a vertex found more vertex-triangle pairs within self_contact_margin + "
                     "self_contact_gap than NedoOptions.vertex_contact_buffer_size "
                     f"({self._options.vertex_contact_buffer_size}) holds, in environments "
                     f"{self._flagged_envs(NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW)}. The extra pairs were dropped, "
@@ -425,7 +429,11 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                     "self_contact_gap. Masking the error flag leaves the dropped pairs dropped."
                 ),
                 NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW: lambda: (
-                    "NeDO self-contact: an edge found more edge-edge pairs within self_contact_margin + "
+                    f"NeDO self-contact exhausted the edge-edge pool in environments "
+                    f"{self._flagged_envs(NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW)}. "
+                    "Increase NedoOptions.edge_contact_buffer_size to reserve more shared slots."
+                    if self._options.collision_backend == "counting"
+                    else "NeDO self-contact: an edge found more edge-edge pairs within self_contact_margin + "
                     "self_contact_gap than NedoOptions.edge_contact_buffer_size "
                     f"({self._options.edge_contact_buffer_size}) holds, in environments "
                     f"{self._flagged_envs(NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW)}. The extra pairs were dropped, "

@@ -1,4 +1,4 @@
-"""Replay of sampled triangle colliders, including the coupled high-kick projection."""
+"""Prescribed or co-simulated triangle bodies and their shared DAT projection."""
 
 import math
 
@@ -135,11 +135,11 @@ def _add_pressure(n: qd.template(), joint: JointScratch, out: qd.Tensor):
 class JointProjection:
     """Project the prescribed motion and cloth update against cross-surface VT and EE pairs.
 
-    The cloth's own DAT pass handles cloth-cloth pairs. Body-body pairs are excluded.
+    The cloth's own DAT pass handles cloth-cloth pairs. Body-body pairs are optional.
     Both pair sets share a reference and limit the same proposal before either mesh moves.
     """
 
-    def __init__(self, solver, vertices, faces, config):
+    def __init__(self, solver, vertices, faces, config, *, bilateral=False):
         self.n = solver.n_particles
         self.total = self.n + len(vertices)
         options = solver.options
@@ -152,7 +152,7 @@ class JointProjection:
             np.vstack((model.particle_q, vertices)),
             np.vstack((model.tri_indices, faces + self.n)),
             np.vstack((model.edge_indices, np.where(edges >= 0, edges + self.n, -1))),
-            threshold=1,
+            threshold=options.topological_contact_filter_threshold if config.get("self_contact") else 1,
         )
         self.contacts = SelfContact(
             topology,
@@ -162,6 +162,9 @@ class JointProjection:
             vt_capacity=options.vertex_contact_buffer_size,
             ee_capacity=options.edge_contact_buffer_size,
             cross_split=self.n,
+            counting=options.collision_backend == "counting",
+            bilateral=bilateral,
+            body_self_contact=config.get("self_contact", False),
             force_storage="gather",
             edge_parallel_epsilon=options.edge_parallel_epsilon,
         )
@@ -193,7 +196,8 @@ class JointProjection:
 
     def project(self, body, pos, update, initial, cloth, cloth_state, applied):
         with without_fast_math():
-            _propose(self.n, self.total, self.data, body, update, initial)
+            if update is not None:
+                _propose(self.n, self.total, self.data, body, update, initial)
             state = self.trunc.state
             for pairs, workspace in ((cloth, cloth_state), (self.contacts, state)):
                 kernel_planar_truncation_from(
@@ -229,7 +233,7 @@ class JointProjection:
 
 
 class MotionStepper(NedoLearnedStepper):
-    """One recorded scene with a shared, prescribed body and optional sewn garments.
+    """One recorded scene with a prescribed or deformable body and optional sewn garments.
 
     Set the next frame with set_target before scene.step. The target and actual
     positions participate in scene state, including the lag allowed by joint DAT.
@@ -264,6 +268,17 @@ class MotionStepper(NedoLearnedStepper):
         self.garment = garment
         self._shape_contacts = True
         self.joint = None
+        self.deformable = None
+        self.contact_graph = None
+
+    def _build_auxiliary_optimizer(self, solver, weights):
+        if self.plan.get("deformable_body") not in (None, False):
+            from eden.engine.solvers.nedo.deformable_body import DeformableBody
+
+            if self.self_contact is None or not self._dat:
+                raise ValueError("Deformable bodies require cloth contact and DAT.")
+            self.deformable = DeformableBody(self, solver, weights)
+            self.joint = self.deformable.joint
 
     def _contact_topology(self, model, threshold):
         if self.constraints.seam is None:
@@ -296,10 +311,15 @@ class MotionStepper(NedoLearnedStepper):
         self.stiffness = float(physics["body_contact_stiffness"])
         self.friction = float(self.plan["material"]["friction"])
         self.epsilon = solver.options.friction_epsilon
-        if "body_motion" in self.plan:
+        if self.deformable is None and "body_motion" in self.plan:
             if self.self_contact is None:
                 raise ValueError("Joint body motion requires self-contact.")
             self.joint = JointProjection(solver, self.vertices, self.faces, self.plan["body_motion"])
+
+        if self.plan["solver"].get("contact_graph", False):
+            from eden.engine.solvers.nedo.contact_graph import ContactGraph
+
+            self.contact_graph = ContactGraph(self, solver)
 
     def set_target(self, vertices):
         vertices = np.asarray(vertices, dtype=np.float32)
@@ -318,9 +338,17 @@ class MotionStepper(NedoLearnedStepper):
         self.constraints.apply(self._pos, self.body.pos, out)
 
     def step(self, solver):
-        _advance(self.body, len(self.vertices), self.joint is not None)
+        _advance(self.body, len(self.vertices), self.joint is not None and self.deformable is None)
+        if self.deformable is not None:
+            self.deformable.step(self, solver)
+            return
         if self.joint is None:
             self._query(self._pos)
+            if self.contact_graph is not None:
+                self._particles_start(solver)
+                self.contact_graph.run(self)
+                self._launch_end()
+                return
             super().step(solver)
             return
 

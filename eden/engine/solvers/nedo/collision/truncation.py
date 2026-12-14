@@ -45,6 +45,7 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     NedoSelfContactTopology,
     SelfContact,
     func_closest_point_edge_edge,
+    func_partner,
     func_triangle_closest_point,
     ieee_kernel,
     without_fast_math,
@@ -403,15 +404,13 @@ def func_planar_truncation_from(
     # Thread j of an environment holds edge-edge slot j and vertex-triangle slot j: the loop spans the larger slot
     # count, never more than ee_edge or vt_tri holds, so its i32 bound fits wherever those arrays do (the sum of
     # both counts passed i32 at cloth_sphere B=4096)
-    for j, b in qd.ndrange(
-        qd.static(max(sizes.edges * sizes.ee_capacity, sizes.particles * sizes.vt_capacity)), sizes.envs
-    ):
+    for j, b in qd.ndrange(qd.static(max(sizes.edges * sizes.ee_lanes, sizes.particles * sizes.vt_lanes)), sizes.envs):
         if _trunc_env_active(masked, active_envs, b):
-            if j < sizes.edges * sizes.ee_capacity:
-                e1 = j // sizes.ee_capacity
-                k = j % sizes.ee_capacity
-                if k < qd.min(pairs.ee_count[e1, b], sizes.ee_capacity):
-                    e2 = pairs.ee_edge[e1, k, b]
+            if j < sizes.edges * sizes.ee_lanes:
+                e1 = j // sizes.ee_lanes
+                k = j % sizes.ee_lanes
+                while k < qd.min(pairs.ee_count[e1, b], sizes.ee_capacity):
+                    e2 = func_partner(pairs.ee_edge, pairs.ee_offset, sizes.ee_stride, sizes.counting, e1, k, b)
                     i1 = topology.edge_vertices[e1, 0]
                     i2 = topology.edge_vertices[e1, 1]
                     j1 = topology.edge_vertices[e2, 0]
@@ -435,11 +434,12 @@ def func_planar_truncation_from(
                         _lower_t(ts_bits, i2, b, func_planar_t(x2, dx2, n, d, gamma, eps))
                         _lower_t(ts_bits, j1, b, func_planar_t(y1, dy1, -n, d, gamma, eps))
                         _lower_t(ts_bits, j2, b, func_planar_t(y2, dy2, -n, d, gamma, eps))
-            if j < sizes.particles * sizes.vt_capacity:
-                v = j // sizes.vt_capacity
-                k = j % sizes.vt_capacity
-                if k < qd.min(pairs.vt_count[v, b], sizes.vt_capacity):
-                    tri = pairs.vt_tri[v, k, b]
+                    k += sizes.ee_lanes
+            if j < sizes.particles * sizes.vt_lanes:
+                v = j // sizes.vt_lanes
+                k = j % sizes.vt_lanes
+                while k < qd.min(pairs.vt_count[v, b], sizes.vt_capacity):
+                    tri = func_partner(pairs.vt_tri, pairs.vt_offset, sizes.vt_stride, sizes.counting, v, k, b)
                     ta = topology.tri_indices[tri, 0]
                     tb = topology.tri_indices[tri, 1]
                     tc = topology.tri_indices[tri, 2]
@@ -462,6 +462,7 @@ def func_planar_truncation_from(
                         _lower_t(ts_bits, ta, b, func_planar_t(t1, d1, -n, d, gamma, eps))
                         _lower_t(ts_bits, tb, b, func_planar_t(t2, d2, -n, d, gamma, eps))
                         _lower_t(ts_bits, tc, b, func_planar_t(t3, d3, -n, d, gamma, eps))
+                    k += sizes.vt_lanes
 
 
 @qd.func

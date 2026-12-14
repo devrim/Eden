@@ -1094,6 +1094,7 @@ class NedoLearnedStepper(NedoStepper):
                 contact_penalty=options.contact_penalty,
                 force_storage=options.self_contact_force_storage,
                 surface_only=standalone and model.tet_count > 0,
+                counting=options.collision_backend == "counting",
             )
         self.truncation = Truncation(
             solver.n_particles,
@@ -1103,20 +1104,8 @@ class NedoLearnedStepper(NedoStepper):
         )
         self.scratch = NedoStepperScratch(sizes={"particles": solver.n_particles, "envs": n_envs}, env_first=False)
         self.sizes = StepperSizes(particles=solver.n_particles, envs=n_envs)
-        optimizer = self.optimizer
-        if backend == "triton":
-            scratch = optimizer.scratch
-            self._network = _TritonNetwork(
-                weights, optimizer.topology, optimizer.n_envs, precision, scratch.features, scratch.log_scale,
-                scratch.direction, scratch.new_log_scale,
-            )  # fmt: skip
-        else:
-            self._network = _QuadrantsNetwork(weights, optimizer.topology, optimizer.n_envs, optimizer)
-
-        if backend == "quadrants":
-            self._network.network.use_graph = options.cuda_graph
-        else:
-            self._network.use_graph = options.cuda_graph
+        self._network = self._make_network(options, weights, self.optimizer)
+        self._build_auxiliary_optimizer(solver, weights)
 
         solver.register_struct("stepper", self.scratch)
         solver.register_struct("force_elements", self.forces.elements)
@@ -1131,6 +1120,27 @@ class NedoLearnedStepper(NedoStepper):
         for name, struct in self._network.arrays().items():
             solver.register_struct(name, struct)
         self._bind(solver, options)
+
+    def _build_auxiliary_optimizer(self, solver, weights):
+        """Optional second surface using the same learned weights."""
+
+    def _make_network(self, options, weights, optimizer):
+        backend, precision = self._resolve_network(options)
+        if backend == "triton":
+            scratch = optimizer.scratch
+            network = _TritonNetwork(
+                weights, optimizer.topology, optimizer.n_envs, precision, scratch.features, scratch.log_scale,
+                scratch.direction, scratch.new_log_scale,
+            )  # fmt: skip
+        else:
+            network = _QuadrantsNetwork(weights, optimizer.topology, optimizer.n_envs, optimizer)
+
+        if backend == "quadrants":
+            network.network.use_graph = options.cuda_graph
+        else:
+            network.use_graph = options.cuda_graph
+
+        return network
 
     @staticmethod
     def _rigid_network_factory(backend: str, precision: str):
