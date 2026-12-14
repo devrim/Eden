@@ -31,6 +31,13 @@ from eden.engine.solvers.nedo.motion import MotionStepper
 from eden.engine.solvers.nedo.solver import NedoErrorCode
 
 
+def _reuse_contacts(plan):
+    """Moving garment attachments can pull panels far from a cached contact configuration."""
+    if plan.get("attachment_stiffness", 0) > 0 and "body_motion" not in plan:
+        return False
+    return plan["solver"].get("reuse_contacts", False)
+
+
 def _contact_capacities(config, mesh, default):
     """Map row and aggregate reservations to Quadrants' single fixed-stride pair store."""
 
@@ -96,7 +103,7 @@ class Example:
         opts = {
             "initialization": modes[mode],
             "dat": c.get("dat", True),
-            "reuse_contacts": c.get("reuse_contacts", False),
+            "reuse_contacts": _reuse_contacts(self.plan),
             "cuda_graph": c.get("cuda_graph", True),
             "checkpoint": str(Path(weights).resolve()),
             "checkpoint_format": "standalone",
@@ -415,22 +422,47 @@ def _morton_order(example):
     ), inverse
 
 
-class _RetryWithFullRows(Exception):
-    """A compact trial exceeded the implicit row size."""
+class _RetryContacts(Exception):
+    """Replay a failed private rollout without carrying its invalid state forward."""
+
+
+def _contact_retry(solver, config, overrides, compact, continuous):
+    """Only retry a latched pair overflow. Never relax an explicit capacity or caller override."""
+    overflow = False
+    for code, key, option in (
+        (NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW, "vt_buffer_size", "vertex_contact_buffer_size"),
+        (NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW, "ee_buffer_size", "edge_contact_buffer_size"),
+    ):
+        if solver._flagged_envs(code):
+            if config.get(key) is not None or option in overrides:
+                return None
+            overflow = True
+    if overflow:
+        if compact:
+            return "full_rows"
+        if continuous and "reuse_contacts" not in overrides:
+            return "fresh_contacts"
+    return None
 
 
 def rollout(example, weights, output, steps=None, *, morton=False, multi_step=False, compact=False, **overrides):
-    """Export saved frames. A compact trial can replay once from frame zero with the usual capacities."""
-    if compact:
+    """Export saved frames. Recover from implicit pair overflows by replaying from frame zero."""
+    retries = []
+    while True:
         try:
-            return _rollout(example, weights, output, steps, morton, multi_step, True, overrides)
-        except _RetryWithFullRows:
-            # Leave the exception scope to release the failed scene and its buffers before rebuilding.
-            pass
-    return _rollout(example, weights, output, steps, morton, multi_step, False, overrides)
+            return _rollout(example, weights, output, steps, morton, multi_step, compact, overrides, retries)
+        except _RetryContacts as exc:
+            # Leave this exception scope before allocating another scene.
+            action, step = exc.args
+            retries.append({"action": action, "step": step})
+            if action == "full_rows":
+                compact = False
+            else:
+                overrides["reuse_contacts"] = False
+            gs.logger.warning(f"Contact overflow at step {step}. Replaying from step zero with {action}.")
 
 
-def _rollout(example, weights, output, steps, morton, multi_step, compact, overrides):
+def _rollout(example, weights, output, steps, morton, multi_step, compact, overrides, retries):
     count = example.steps if steps is None else steps
     if not 0 <= count <= example.steps:
         raise ValueError(f"Expected steps in [0, {example.steps}], got {count}.")
@@ -526,14 +558,10 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                         print(json.dumps(row, allow_nan=False), file=log, flush=True)
         except (Exception, KeyboardInterrupt) as exc:
             failure = f"{type(exc).__name__}: {exc}"
-            if compact and isinstance(exc, gs.GenesisException):
-                config = example.plan["solver"]
-                for code, key, option in (
-                    (NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW, "vt_buffer_size", "vertex_contact_buffer_size"),
-                    (NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW, "ee_buffer_size", "edge_contact_buffer_size"),
-                ):
-                    if config.get(key) is None and option not in overrides and solver._flagged_envs(code):
-                        raise _RetryWithFullRows from exc
+            if isinstance(exc, gs.GenesisException):
+                retry = _contact_retry(solver, example.plan["solver"], overrides, compact, continuous)
+                if retry:
+                    raise _RetryContacts(retry, step) from exc
             raise
         finally:
             if recorded:
@@ -557,6 +585,7 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                     "network_backend": scene.nedo_solver.stepper.network_backend,
                     "precision": scene.nedo_solver.stepper.precision,
                     "compact": compact,
+                    "contact_retries": retries,
                     "contact_rows": [
                         solver.options.vertex_contact_buffer_size,
                         solver.options.edge_contact_buffer_size,
@@ -600,9 +629,14 @@ def main():
         "--multi-step", action="store_true", help="Batch autonomous contact-free solids between samples."
     )
     parser.add_argument("--compact", action="store_true", help="Try smaller pair buffers and replay on overflow.")
-    parser.add_argument(
-        "--fresh-contacts", action="store_true", help="Override solver.reuse_contacts and rebuild at every step."
+    contacts = parser.add_mutually_exclusive_group()
+    contacts.add_argument(
+        "--fresh-contacts", dest="reuse", action="store_false", help="Rebuild the contact list every step."
     )
+    contacts.add_argument(
+        "--reuse-contacts", dest="reuse", action="store_true", help="Force reuse even for moving attachments."
+    )
+    parser.set_defaults(reuse=None)
     parser.add_argument("--steps", type=int)
     parser.add_argument("--network-backend", choices=("quadrants", "triton"), default="quadrants")
     parser.add_argument("--precision", choices=("auto", "fp32", "tf32"), default="auto")
@@ -623,7 +657,7 @@ def main():
             compact=args.compact,
             network_backend=args.network_backend,
             precision=args.precision,
-            **({"reuse_contacts": False} if args.fresh_contacts else {}),
+            **({"reuse_contacts": args.reuse} if args.reuse is not None else {}),
         )
     finally:
         gs.destroy()

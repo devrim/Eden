@@ -26,11 +26,13 @@ from eden.engine.solvers.nedo.collision.animated import AnimatedContact
 from eden.engine.solvers.nedo.constraints import GarmentConstraints
 from eden.engine.solvers.nedo.model import build_model
 from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology
+from eden.engine.solvers.nedo.solver import NedoErrorCode
 from eden.engine.solvers.nedo.standalone import (
     Example,
     _align,
     _contact_capacities,
     _morton_order,
+    _reuse_contacts,
     _trajectory,
     load_example,
     rollout,
@@ -307,6 +309,14 @@ def test_export_and_reset(tmp_path, weights):
         assert np.isfinite(data["positions"]).all()
 
 
+def test_moving_attachment_contact_policy():
+    plan = {"solver": {"reuse_contacts": True}}
+    assert _reuse_contacts(plan)
+    assert _reuse_contacts(plan | {"attachment_stiffness": 0})
+    assert not _reuse_contacts(plan | {"attachment_stiffness": 1000})
+    assert not _reuse_contacts({"solver": {"reuse_contacts": False}})
+
+
 def test_contact_reserves():
     mesh = ClothMesh(np.eye(3), np.array([[0, 1, 2]]), density=1)
     config = {"grid_row_reserve": [16, 32], "graph_pair_reserve": [50, 90]}
@@ -410,3 +420,26 @@ def test_reuse_refreshes_moving_layers(tmp_path, weights):
         np.testing.assert_allclose(result["positions"][:, 0, 2], [0, 0.004, 0.008, 0.012], atol=1e-7)
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     assert [row["vt_max_candidates"] for row in rows] == [0, 0, 1]
+
+    # Force a latched overflow during reuse, including a compact first attempt.
+    # The successful export must contain only frames from the final, fresh run.
+    advance = example.advance
+
+    def overflow_on_reuse(scene, motion, step):
+        advance(scene, motion, step)
+        solver = scene.nedo_solver
+        if step == 2 and solver.options.reuse_contacts:
+            solver.flag_errno(NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW)
+
+    example.advance = overflow_on_reuse
+    rollout(example, weights, tmp_path, compact=True)
+    result = json.loads((tmp_path / "result.json").read_text())
+    assert result["contact_retries"] == [
+        {"action": "full_rows", "step": 2},
+        {"action": "fresh_contacts", "step": 2},
+    ]
+    assert result["status"] == "complete" and not result["reuse_contacts"]
+    assert len((tmp_path / "metrics.jsonl").read_text().splitlines()) == 3
+    with pytest.raises(gs.GenesisException, match="edge-edge"):
+        rollout(example, weights, tmp_path, edge_contact_buffer_size=256)
+    assert json.loads((tmp_path / "result.json").read_text())["contact_retries"] == []
