@@ -71,6 +71,7 @@ collider contact forces folded in (spec 12.2; task S3.8 folds them).
 """
 
 import dataclasses
+import math
 from typing import TYPE_CHECKING, Any
 
 import genesis as gs
@@ -690,6 +691,7 @@ def kernel_nedo_iteration_commit_with_self_contact(
     edge_parallel_epsilon: qd.Tensor,
     pos_prev: qd.Tensor,
     self_contact_force: qd.Tensor,
+    max_log_scale: qd.Tensor,
     sizes: qd.template(),
     truncation_sizes: qd.template(),
     optimizer_sizes: qd.template(),
@@ -704,7 +706,8 @@ def kernel_nedo_iteration_commit_with_self_contact(
     applied: qd.Tensor,
 ):
     """Incremental planar truncation from ``pos_before`` along ``scratch.update`` (clamped to the detection ball around
-    ``truncation.ref_pos``), applied change and optimizer commit, and unless this is the last iteration
+    ``truncation.ref_pos``), applied change and optimizer commit (clamping ``log_scale`` to ``max_log_scale`` =
+    ``log(max_displacement)`` to prevent runaway scale feedback), and unless this is the last iteration
     (``next_force``) the self-contact force of the next one at the new iterate; without fast math.
     """
     func_planar_truncation_from(
@@ -714,7 +717,7 @@ def kernel_nedo_iteration_commit_with_self_contact(
         truncation_sizes, truncation, pos_before, scratch.update, pos, max_displacement[None]
     )
     func_nedo_applied(sizes, pos, pos_before, applied)
-    func_nedo_commit(optimizer_sizes, graph, history, scratch, particles_info, applied)
+    func_nedo_commit(optimizer_sizes, graph, history, scratch, particles_info, applied, True, max_log_scale[None])
     if qd.static(next_force):
         func_self_contact_force(
             self_contact_sizes, topology, pairs, pos, pos_prev, self_contact_force, contact_penalty, dt[None],
@@ -1131,9 +1134,10 @@ class NedoLearnedStepper(NedoStepper):
                 sc.sizes, sc.topology_data, sc.pairs, *force_law, *detection, truncation.sizes, truncation.state, pos,
                 pos_prev, forces.buffers.self_contact,
             )  # fmt: skip
+            max_log_scale = _constant(math.log(truncation.max_displacement))
             self._self_contact_commit = {
                 next_force: (sc.sizes, next_force, sc.topology_data, sc.pairs, relaxation, *force_law,
-                             pos_prev, forces.buffers.self_contact)
+                             pos_prev, forces.buffers.self_contact, max_log_scale)
                 for next_force in (True, False)
             }  # fmt: skip
 

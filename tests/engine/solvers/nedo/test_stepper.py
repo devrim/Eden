@@ -369,3 +369,28 @@ def test_multipass_p4_dat_tracks_fast_cloth_and_preserves_batch_independence():
         alone_pos, alone_vel = run([env])
         torch.testing.assert_close(batch_pos[env], alone_pos[0], rtol=0.0, atol=0.0)
         torch.testing.assert_close(batch_vel[env], alone_vel[0], rtol=0.0, atol=0.0)
+
+
+def test_commit_clamps_log_scale_to_dat_max_displacement_when_given():
+    """Guardrail matching original NeDO: ``optimizer.commit(..., max_log_scale=...)`` caps runaway ``new_log_scale``
+    at ``log(max_displacement)`` while leaving smaller values untouched.
+    """
+    scene, solver = _cloths_on_box(n_envs=2)
+    try:
+        stepper = solver.stepper
+        opt = stepper.optimizer
+        cap = float(np.float32(np.log(stepper.truncation.max_displacement)))
+        # Seed finite scratch arrays and set env 0 above cap, env 1 below cap
+        opt.scratch.gradient.fill(0.0)
+        opt.scratch.proposed.fill(0.0)
+        stepper.scratch.applied.fill(0.0)
+        nls = opt.scratch.new_log_scale.to_numpy()
+        nls[:, 0, :] = cap + 2.0
+        nls[:, 1, :] = cap - 2.0
+        opt.scratch.new_log_scale.from_numpy(nls)
+        opt.commit(solver.nedo_info.particles, stepper.scratch.applied, max_log_scale=cap)
+        committed = opt.history.log_scale.to_numpy()
+        np.testing.assert_array_equal(committed[:, :, 0], np.float32(cap))
+        np.testing.assert_array_equal(committed[:, :, 1], np.float32(cap - 2.0))
+    finally:
+        scene.destroy()

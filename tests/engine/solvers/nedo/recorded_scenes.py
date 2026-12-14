@@ -470,7 +470,11 @@ def step_module_by_module(solver) -> None:
         else:
             truncation.truncate(pos)
         _kernel_applied(stepper.sizes, pos, scratch.pos_before, scratch.applied)
-        optimizer.commit(particles_info, scratch.applied)
+        optimizer.commit(
+            particles_info,
+            scratch.applied,
+            max_log_scale=math.log(truncation.max_displacement) if self_contact is not None else None,
+        )
     optimizer.update_adaptive_scale(info.dt, particles_info, info.gravity, pos_prev, pos, particles.vel)
     _kernel_finalize(stepper.sizes, info.dt, particles, solver.nedo_state.errno, stepper._non_finite_code)
 

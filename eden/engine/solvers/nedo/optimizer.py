@@ -806,6 +806,8 @@ def func_nedo_commit(
     scratch: NedoOptimizerScratch,
     particles_info: NedoParticlesInfo,
     applied: qd.template(),
+    clamp_log_scale: qd.template() = False,
+    max_log_scale: qd.template() = None,
 ):
     """Store the gradient and the applied update of this iteration and take the new log step scale; a group with a
     value that is not finite gets the start history (``PR/OK:386-484``). Two top-level block loops (one CUDA graph in
@@ -878,7 +880,10 @@ def func_nedo_commit(
                 if flag != 0:
                     history.log_scale[i_g, i_s, i_b] = graph.initial_log_scale[None]
                 else:
-                    history.log_scale[i_g, i_s, i_b] = scratch.new_log_scale[i_g, i_b, i_s]
+                    val = scratch.new_log_scale[i_g, i_b, i_s]
+                    if qd.static(clamp_log_scale):
+                        val = qd.min(val, max_log_scale)
+                    history.log_scale[i_g, i_s, i_b] = val
 
 
 @qd.kernel(graph=True)
@@ -891,6 +896,19 @@ def kernel_nedo_commit(
     applied: qd.Tensor,
 ):
     func_nedo_commit(sizes, graph, history, scratch, particles_info, applied)
+
+
+@qd.kernel(graph=True)
+def kernel_nedo_commit_clamped(
+    sizes: qd.template(),
+    graph: NedoOptimizerGraph,
+    history: NedoOptimizerHistory,
+    scratch: NedoOptimizerScratch,
+    particles_info: NedoParticlesInfo,
+    applied: qd.Tensor,
+    max_log_scale: qd.f32,
+):
+    func_nedo_commit(sizes, graph, history, scratch, particles_info, applied, True, max_log_scale)
 
 
 @qd.func
@@ -1265,11 +1283,21 @@ class NedoOptimizer:
         kernel_nedo_evaluate_update(self.sizes, self.graph, self.scratch, particles_info)
         return self.scratch.update
 
-    def commit(self, particles_info: NedoParticlesInfo, applied: qd.Tensor) -> None:
-        """Store the history from ``applied`` (N, B), the position change of the iteration after truncation. One
-        call, two loops.
+    def commit(
+        self, particles_info: NedoParticlesInfo, applied: qd.Tensor, max_log_scale: float | None = None
+    ) -> None:
+        """Store the history from ``applied`` (N, B), the position change of the iteration after truncation. When
+        ``max_log_scale`` is given (e.g. ``log(max_displacement)`` under self-contact DAT), clamps the committed
+        ``log_scale`` to at most that bound to prevent runaway scale feedback (matching ``zhojyu/nedo``). One call,
+        two loops.
         """
-        kernel_nedo_commit(self.sizes, self.graph, self.history, self.scratch, particles_info, applied)
+        if max_log_scale is None:
+            kernel_nedo_commit(self.sizes, self.graph, self.history, self.scratch, particles_info, applied)
+        else:
+            kernel_nedo_commit_clamped(
+                self.sizes, self.graph, self.history, self.scratch, particles_info, applied,
+                float(np.float32(max_log_scale)),
+            )  # fmt: skip
 
     def update_adaptive_scale(
         self,
