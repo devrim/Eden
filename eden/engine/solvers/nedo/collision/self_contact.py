@@ -1121,6 +1121,15 @@ def _query_cells(lower, upper, reach, inv_cell, span_cap: qd.template()):
 
 
 @qd.func
+def _env_active(masked: qd.template(), active_envs: qd.template(), b):
+    """Whether environment ``b`` runs in this pass (always True when ``masked`` is False)."""
+    active = True
+    if qd.static(masked):
+        active = active_envs[b] != 0
+    return active
+
+
+@qd.func
 def func_block_scan(
     n: qd.template(),
     blocks: qd.template(),
@@ -1129,29 +1138,34 @@ def func_block_scan(
     counts: qd.template(),
     offsets: qd.template(),
     block_sums: qd.template(),
+    masked: qd.template() = False,
+    active_envs: qd.template() = None,
 ):
     """Exclusive prefix sum per environment of ``counts[:n, b]`` into ``offsets[:n + 1, b]``, in blocks of ``block``
     entries (one thread per block, then one per environment over the block sums), and ``counts`` set to zero for the
     placement that follows. Integer sums, so the order of the threads does not matter.
     """
     for k, b in qd.ndrange(blocks, envs):
-        s = 0
-        for i in range(k * block, qd.min((k + 1) * block, n)):
-            s += counts[i, b]
-        block_sums[k, b] = s
-    for b in range(envs):
-        s = 0
-        for k in range(blocks):
-            c = block_sums[k, b]
+        if _env_active(masked, active_envs, b):
+            s = 0
+            for i in range(k * block, qd.min((k + 1) * block, n)):
+                s += counts[i, b]
             block_sums[k, b] = s
-            s += c
-        offsets[n, b] = s
+    for b in range(envs):
+        if _env_active(masked, active_envs, b):
+            s = 0
+            for k in range(blocks):
+                c = block_sums[k, b]
+                block_sums[k, b] = s
+                s += c
+            offsets[n, b] = s
     for k, b in qd.ndrange(blocks, envs):
-        s = block_sums[k, b]
-        for i in range(k * block, qd.min((k + 1) * block, n)):
-            offsets[i, b] = s
-            s += counts[i, b]
-            counts[i, b] = 0
+        if _env_active(masked, active_envs, b):
+            s = block_sums[k, b]
+            for i in range(k * block, qd.min((k + 1) * block, n)):
+                offsets[i, b] = s
+                s += counts[i, b]
+                counts[i, b] = 0
 
 
 @qd.func
@@ -1179,7 +1193,12 @@ def _block_exclusive_scan(counts: qd.template(), offsets: qd.template(), n: qd.t
 
 
 @qd.func
-def func_scan_buckets(sizes: qd.template(), pairs: NedoSelfContactPairs):
+def func_scan_buckets(
+    sizes: qd.template(),
+    pairs: NedoSelfContactPairs,
+    masked: qd.template() = False,
+    active_envs: qd.template() = None,
+):
     """The bucket starts of the triangles and of the edges, one GPU block per array and environment (one launch)."""
     qd.loop_config(block_dim=SCAN_THREADS)
     for i in range(2 * sizes.envs * SCAN_THREADS):
@@ -1187,20 +1206,26 @@ def func_scan_buckets(sizes: qd.template(), pairs: NedoSelfContactPairs):
         block = i // SCAN_THREADS
         b = block // 2
         # Every thread of a block takes the same branch, so the block barriers of the scan see all of them
-        if block % 2 == 0:
-            _block_exclusive_scan(pairs.tri_bucket_count, pairs.tri_bucket_offsets, sizes.tri_buckets, b, tid)
-        else:
-            _block_exclusive_scan(pairs.edge_bucket_count, pairs.edge_bucket_offsets, sizes.edge_buckets, b, tid)
+        if _env_active(masked, active_envs, b):
+            if block % 2 == 0:
+                _block_exclusive_scan(pairs.tri_bucket_count, pairs.tri_bucket_offsets, sizes.tri_buckets, b, tid)
+            else:
+                _block_exclusive_scan(pairs.edge_bucket_count, pairs.edge_bucket_offsets, sizes.edge_buckets, b, tid)
 
 
 @qd.func
-def func_scan_reverse_index(sizes: qd.template(), pairs: NedoSelfContactPairs):
+def func_scan_reverse_index(
+    sizes: qd.template(),
+    pairs: NedoSelfContactPairs,
+    masked: qd.template() = False,
+    active_envs: qd.template() = None,
+):
     """The row starts of the reverse index, one GPU block per environment."""
     qd.loop_config(block_dim=SCAN_THREADS)
     for i in range(sizes.envs * SCAN_THREADS):
-        _block_exclusive_scan(
-            pairs.tri_rev_count, pairs.tri_rev_offsets, sizes.tris, i // SCAN_THREADS, i % SCAN_THREADS
-        )
+        b = i // SCAN_THREADS
+        if _env_active(masked, active_envs, b):
+            _block_exclusive_scan(pairs.tri_rev_count, pairs.tri_rev_offsets, sizes.tris, b, i % SCAN_THREADS)
 
 
 @qd.func
@@ -1211,6 +1236,8 @@ def func_detect_prepare(
     pos: qd.template(),
     query_radius: qd.template(),
     inv_cell: qd.template(),
+    masked: qd.template() = False,
+    active_envs: qd.template() = None,
 ):
     """Clear what detection accumulates into (overflow bits, counts, smallest-distance bits, the counts of the
     reverse index), then, for the grid, the cell of every triangle's and edge's box centre, the bucket counts, and
@@ -1218,51 +1245,53 @@ def func_detect_prepare(
     which order like the floats). Two launches; each loop covers several arrays.
     """
     for i, b in qd.ndrange(sizes.clear_rows, sizes.envs):
-        if i == 0:
-            pairs.overflow[b] = 0
-            pairs.tri_extent_bits[b] = 0
-            pairs.edge_extent_bits[b] = 0
-        if i < sizes.tris:
-            pairs.tri_rev_count[i, b] = 0
-        if qd.static(sizes.grid):
-            if i < sizes.tri_buckets:
-                pairs.tri_bucket_count[i, b] = 0
-            if i < sizes.edge_buckets:
-                pairs.edge_bucket_count[i, b] = 0
-        if qd.static(sizes.lanes > 1):
-            if i < sizes.particles:
-                pairs.vt_count[i, b] = 0
-                pairs.vt_min_bits[i, b] = qd.bit_cast(query_radius, qd.i32)
-            if i < sizes.edges:
-                pairs.ee_count[i, b] = 0
-                pairs.ee_min_bits[i, b] = qd.bit_cast(query_radius, qd.i32)
+        if _env_active(masked, active_envs, b):
+            if i == 0:
+                pairs.overflow[b] = 0
+                pairs.tri_extent_bits[b] = 0
+                pairs.edge_extent_bits[b] = 0
+            if i < sizes.tris:
+                pairs.tri_rev_count[i, b] = 0
+            if qd.static(sizes.grid):
+                if i < sizes.tri_buckets:
+                    pairs.tri_bucket_count[i, b] = 0
+                if i < sizes.edge_buckets:
+                    pairs.edge_bucket_count[i, b] = 0
+            if qd.static(sizes.lanes > 1):
+                if i < sizes.particles:
+                    pairs.vt_count[i, b] = 0
+                    pairs.vt_min_bits[i, b] = qd.bit_cast(query_radius, qd.i32)
+                if i < sizes.edges:
+                    pairs.ee_count[i, b] = 0
+                    pairs.ee_min_bits[i, b] = qd.bit_cast(query_radius, qd.i32)
 
     if qd.static(sizes.grid):
         for i, b in qd.ndrange(sizes.tris + sizes.edges, sizes.envs):
-            lower = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(0.0)], dt=qd.f32)
-            upper = lower
-            if i < sizes.tris:
-                u1 = pos[topology.tri_indices[i, 0], b]
-                u2 = pos[topology.tri_indices[i, 1], b]
-                u3 = pos[topology.tri_indices[i, 2], b]
-                lower = qd.min(qd.min(u1, u2), u3)
-                upper = qd.max(qd.max(u1, u2), u3)
-            else:
-                p0 = pos[topology.edge_vertices[i - sizes.tris, 0], b]
-                p1 = pos[topology.edge_vertices[i - sizes.tris, 1], b]
-                lower = qd.min(p0, p1)
-                upper = qd.max(p0, p1)
-            half = (upper - lower) * qd.f32(0.5)
-            cell = _cell_of((lower + upper) * qd.f32(0.5), inv_cell)
-            extent = qd.bit_cast(qd.max(qd.max(half[0], half[1]), half[2]), qd.i32)
-            if i < sizes.tris:
-                pairs.tri_cell[i, b] = cell
-                qd.atomic_add(pairs.tri_bucket_count[_bucket_of(cell, sizes.tri_buckets - 1), b], 1)
-                qd.atomic_max(pairs.tri_extent_bits[b], extent)
-            else:
-                pairs.edge_cell[i - sizes.tris, b] = cell
-                qd.atomic_add(pairs.edge_bucket_count[_bucket_of(cell, sizes.edge_buckets - 1), b], 1)
-                qd.atomic_max(pairs.edge_extent_bits[b], extent)
+            if _env_active(masked, active_envs, b):
+                lower = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(0.0)], dt=qd.f32)
+                upper = lower
+                if i < sizes.tris:
+                    u1 = pos[topology.tri_indices[i, 0], b]
+                    u2 = pos[topology.tri_indices[i, 1], b]
+                    u3 = pos[topology.tri_indices[i, 2], b]
+                    lower = qd.min(qd.min(u1, u2), u3)
+                    upper = qd.max(qd.max(u1, u2), u3)
+                else:
+                    p0 = pos[topology.edge_vertices[i - sizes.tris, 0], b]
+                    p1 = pos[topology.edge_vertices[i - sizes.tris, 1], b]
+                    lower = qd.min(p0, p1)
+                    upper = qd.max(p0, p1)
+                half = (upper - lower) * qd.f32(0.5)
+                cell = _cell_of((lower + upper) * qd.f32(0.5), inv_cell)
+                extent = qd.bit_cast(qd.max(qd.max(half[0], half[1]), half[2]), qd.i32)
+                if i < sizes.tris:
+                    pairs.tri_cell[i, b] = cell
+                    qd.atomic_add(pairs.tri_bucket_count[_bucket_of(cell, sizes.tri_buckets - 1), b], 1)
+                    qd.atomic_max(pairs.tri_extent_bits[b], extent)
+                else:
+                    pairs.edge_cell[i - sizes.tris, b] = cell
+                    qd.atomic_add(pairs.edge_bucket_count[_bucket_of(cell, sizes.edge_buckets - 1), b], 1)
+                    qd.atomic_max(pairs.edge_extent_bits[b], extent)
 
 
 @qd.func
@@ -1278,6 +1307,8 @@ def func_detect_pairs(
     errno: qd.template(),
     vt_error: qd.template(),
     ee_error: qd.template(),
+    masked: qd.template() = False,
+    active_envs: qd.template() = None,
 ):
     """Vertex-triangle and edge-edge pairs of every row, partners ascending (see the module docstring), through the
     grid of :func:`func_detect_prepare` (``sizes.grid``) or over every partner, then the counts of the reverse
@@ -1290,98 +1321,85 @@ def func_detect_pairs(
     """
     if qd.static(sizes.grid):
         for i, b in qd.ndrange(sizes.tris + sizes.edges, sizes.envs):
-            if i < sizes.tris:
-                cell = pairs.tri_cell[i, b]
-                k = _bucket_of(cell, sizes.tri_buckets - 1)
-                j = pairs.tri_bucket_offsets[k, b] + qd.atomic_add(pairs.tri_bucket_count[k, b], 1)
-                u1 = pos[topology.tri_indices[i, 0], b]
-                u2 = pos[topology.tri_indices[i, 1], b]
-                u3 = pos[topology.tri_indices[i, 2], b]
-                pairs.tri_bucket_items[j, b] = i
-                pairs.tri_sorted_cell[j, b] = cell
-                pairs.tri_sorted_lower[j, b] = qd.min(qd.min(u1, u2), u3)
-                pairs.tri_sorted_upper[j, b] = qd.max(qd.max(u1, u2), u3)
-            else:
-                e = i - sizes.tris
-                cell = pairs.edge_cell[e, b]
-                k = _bucket_of(cell, sizes.edge_buckets - 1)
-                j = pairs.edge_bucket_offsets[k, b] + qd.atomic_add(pairs.edge_bucket_count[k, b], 1)
-                p0 = pos[topology.edge_vertices[e, 0], b]
-                p1 = pos[topology.edge_vertices[e, 1], b]
-                pairs.edge_bucket_items[j, b] = e
-                pairs.edge_sorted_cell[j, b] = cell
-                pairs.edge_sorted_lower[j, b] = qd.min(p0, p1)
-                pairs.edge_sorted_upper[j, b] = qd.max(p0, p1)
+            if _env_active(masked, active_envs, b):
+                if i < sizes.tris:
+                    cell = pairs.tri_cell[i, b]
+                    k = _bucket_of(cell, sizes.tri_buckets - 1)
+                    j = pairs.tri_bucket_offsets[k, b] + qd.atomic_add(pairs.tri_bucket_count[k, b], 1)
+                    u1 = pos[topology.tri_indices[i, 0], b]
+                    u2 = pos[topology.tri_indices[i, 1], b]
+                    u3 = pos[topology.tri_indices[i, 2], b]
+                    pairs.tri_bucket_items[j, b] = i
+                    pairs.tri_sorted_cell[j, b] = cell
+                    pairs.tri_sorted_lower[j, b] = qd.min(qd.min(u1, u2), u3)
+                    pairs.tri_sorted_upper[j, b] = qd.max(qd.max(u1, u2), u3)
+                else:
+                    e = i - sizes.tris
+                    cell = pairs.edge_cell[e, b]
+                    k = _bucket_of(cell, sizes.edge_buckets - 1)
+                    j = pairs.edge_bucket_offsets[k, b] + qd.atomic_add(pairs.edge_bucket_count[k, b], 1)
+                    p0 = pos[topology.edge_vertices[e, 0], b]
+                    p1 = pos[topology.edge_vertices[e, 1], b]
+                    pairs.edge_bucket_items[j, b] = e
+                    pairs.edge_sorted_cell[j, b] = cell
+                    pairs.edge_sorted_lower[j, b] = qd.min(p0, p1)
+                    pairs.edge_sorted_upper[j, b] = qd.max(p0, p1)
 
     if qd.static(sizes.lanes > 1):
         for i, lane, b in qd.ndrange(sizes.particles + sizes.edges, sizes.lanes, sizes.envs):
-            if i < sizes.particles:
-                _vt_row(sizes, topology, pairs, pos, i, b, lane, sizes.lanes, query_radius, exclusion_radius, inv_cell)
-            else:
-                _ee_row(
-                    sizes,
-                    topology,
-                    pairs,
-                    pos,
-                    i - sizes.particles,
-                    b,
-                    lane,
-                    sizes.lanes,
-                    query_radius,
-                    exclusion_radius,
-                    edge_parallel_epsilon,
-                    inv_cell,
-                )
+            if _env_active(masked, active_envs, b):
+                if i < sizes.particles:
+                    _vt_row(
+                        sizes, topology, pairs, pos, i, b, lane, sizes.lanes, query_radius, exclusion_radius, inv_cell
+                    )
+                else:
+                    _ee_row(
+                        sizes,
+                        topology,
+                        pairs,
+                        pos,
+                        i - sizes.particles,
+                        b,
+                        lane,
+                        sizes.lanes,
+                        query_radius,
+                        exclusion_radius,
+                        edge_parallel_epsilon,
+                        inv_cell,
+                    )
 
     for i, b in qd.ndrange(sizes.particles + sizes.edges, sizes.envs):
-        if i < sizes.particles:
-            v = i
-            count = 0
-            min_dist = query_radius
-            if qd.static(sizes.lanes == 1):
-                count, min_dist = _vt_row(
-                    sizes, topology, pairs, pos, v, b, 0, 1, query_radius, exclusion_radius, inv_cell
-                )
-            else:
-                count = pairs.vt_count[v, b]
-                min_dist = qd.bit_cast(pairs.vt_min_bits[v, b], qd.f32)
-                if count > sizes.vt_capacity:
+        if _env_active(masked, active_envs, b):
+            if i < sizes.particles:
+                v = i
+                count = 0
+                min_dist = query_radius
+                if qd.static(sizes.lanes == 1):
                     count, min_dist = _vt_row(
                         sizes, topology, pairs, pos, v, b, 0, 1, query_radius, exclusion_radius, inv_cell
                     )
                 else:
-                    _sort_row(pairs.vt_tri, v, b, count)
-            if count > sizes.vt_capacity:
-                qd.atomic_or(pairs.overflow[b], VT_OVERFLOW)
-                qd.atomic_or(errno[b], vt_error)
-            pairs.vt_count[v, b] = count
-            pairs.vt_min_dist[v, b] = min_dist
-            # Counts of the reverse index (vertex-triangle pairs by triangle), scanned next
-            for k in range(qd.min(count, sizes.vt_capacity)):
-                qd.atomic_add(pairs.tri_rev_count[pairs.vt_tri[v, k, b], b], 1)
-        else:
-            e = i - sizes.particles
-            count = 0
-            min_dist = query_radius
-            if qd.static(sizes.lanes == 1):
-                count, min_dist = _ee_row(
-                    sizes,
-                    topology,
-                    pairs,
-                    pos,
-                    e,
-                    b,
-                    0,
-                    1,
-                    query_radius,
-                    exclusion_radius,
-                    edge_parallel_epsilon,
-                    inv_cell,
-                )
+                    count = pairs.vt_count[v, b]
+                    min_dist = qd.bit_cast(pairs.vt_min_bits[v, b], qd.f32)
+                    if count > sizes.vt_capacity:
+                        count, min_dist = _vt_row(
+                            sizes, topology, pairs, pos, v, b, 0, 1, query_radius, exclusion_radius, inv_cell
+                        )
+                    else:
+                        _sort_row(pairs.vt_tri, v, b, count)
+                if count > sizes.vt_capacity:
+                    qd.atomic_or(pairs.overflow[b], VT_OVERFLOW)
+                    qd.atomic_or(errno[b], vt_error)
+                pairs.vt_count[v, b] = count
+                pairs.vt_min_dist[v, b] = min_dist
+                # Counts of the reverse index (vertex-triangle pairs by triangle), scanned next
+                for k in range(qd.min(count, sizes.vt_capacity)):
+                    qd.atomic_add(pairs.tri_rev_count[pairs.vt_tri[v, k, b], b], 1)
             else:
-                count = pairs.ee_count[e, b]
-                min_dist = qd.bit_cast(pairs.ee_min_bits[e, b], qd.f32)
-                if count > sizes.ee_capacity:
+                e = i - sizes.particles
+                count = 0
+                min_dist = query_radius
+                if qd.static(sizes.lanes == 1):
                     count, min_dist = _ee_row(
                         sizes,
                         topology,
@@ -1397,34 +1415,58 @@ def func_detect_pairs(
                         inv_cell,
                     )
                 else:
-                    _sort_row(pairs.ee_edge, e, b, count)
-            if count > sizes.ee_capacity:
-                qd.atomic_or(pairs.overflow[b], EE_OVERFLOW)
-                qd.atomic_or(errno[b], ee_error)
-            pairs.ee_count[e, b] = count
-            pairs.ee_min_dist[e, b] = min_dist
+                    count = pairs.ee_count[e, b]
+                    min_dist = qd.bit_cast(pairs.ee_min_bits[e, b], qd.f32)
+                    if count > sizes.ee_capacity:
+                        count, min_dist = _ee_row(
+                            sizes,
+                            topology,
+                            pairs,
+                            pos,
+                            e,
+                            b,
+                            0,
+                            1,
+                            query_radius,
+                            exclusion_radius,
+                            edge_parallel_epsilon,
+                            inv_cell,
+                        )
+                    else:
+                        _sort_row(pairs.ee_edge, e, b, count)
+                if count > sizes.ee_capacity:
+                    qd.atomic_or(pairs.overflow[b], EE_OVERFLOW)
+                    qd.atomic_or(errno[b], ee_error)
+                pairs.ee_count[e, b] = count
+                pairs.ee_min_dist[e, b] = min_dist
 
 
 @qd.func
-def func_build_reverse_index(sizes: qd.template(), pairs: NedoSelfContactPairs):
+def func_build_reverse_index(
+    sizes: qd.template(),
+    pairs: NedoSelfContactPairs,
+    masked: qd.template() = False,
+    active_envs: qd.template() = None,
+):
     """Reverse index of the vertex-triangle pairs by triangle, after the scan of the counts: place, then sort each
     triangle's entries so that their order does not depend on the threads.
     """
     for v, k, b in qd.ndrange(sizes.particles, sizes.vt_capacity, sizes.envs):
-        if k < pairs.vt_count[v, b]:
+        if _env_active(masked, active_envs, b) and k < pairs.vt_count[v, b]:
             t = pairs.vt_tri[v, k, b]
             slot = qd.atomic_add(pairs.tri_rev_count[t, b], 1)
             pairs.tri_rev[pairs.tri_rev_offsets[t, b] + slot, b] = v * sizes.vt_capacity + k
     for t, b in qd.ndrange(sizes.tris, sizes.envs):
-        start = pairs.tri_rev_offsets[t, b]
-        end = pairs.tri_rev_offsets[t + 1, b]
-        for i in range(start + 1, end):
-            key = pairs.tri_rev[i, b]
-            j = i - 1
-            while j >= start and pairs.tri_rev[j, b] > key:
-                pairs.tri_rev[j + 1, b] = pairs.tri_rev[j, b]
-                j -= 1
-            pairs.tri_rev[j + 1, b] = key
+        if _env_active(masked, active_envs, b):
+            start = pairs.tri_rev_offsets[t, b]
+            end = pairs.tri_rev_offsets[t + 1, b]
+            for i in range(start + 1, end):
+                key = pairs.tri_rev[i, b]
+                j = i - 1
+                while j >= start and pairs.tri_rev[j, b] > key:
+                    pairs.tri_rev[j + 1, b] = pairs.tri_rev[j, b]
+                    j -= 1
+                pairs.tri_rev[j + 1, b] = key
 
 
 @qd.func
@@ -1440,16 +1482,19 @@ def func_detect_self_contact(
     errno: qd.template(),
     vt_error: qd.template(),
     ee_error: qd.template(),
+    masked: qd.template() = False,
+    active_envs: qd.template() = None,
 ):
     """The whole detection, its loops in order: clear and place in the grid, the bucket starts (one block per array
     and environment on the GPU, a scan in blocks on the CPU), the pairs, the row starts of the reverse index and the
     reverse index. Every parameter is a template, so that a caller's scalar binds without a copy (a copy is a serial
     launch of its own). Compile it without fast math, as :meth:`SelfContact.detect` does (``without_fast_math``).
+    When ``masked`` is True, environments with ``active_envs[b] == 0`` are left untouched.
     """
-    func_detect_prepare(sizes, topology, pairs, pos, query_radius, inv_cell)
+    func_detect_prepare(sizes, topology, pairs, pos, query_radius, inv_cell, masked, active_envs)
     if qd.static(sizes.grid):
         if qd.static(sizes.simt_scan):
-            func_scan_buckets(sizes, pairs)
+            func_scan_buckets(sizes, pairs, masked, active_envs)
         else:
             func_block_scan(
                 sizes.tri_buckets,
@@ -1459,6 +1504,8 @@ def func_detect_self_contact(
                 pairs.tri_bucket_count,
                 pairs.tri_bucket_offsets,
                 pairs.scan_sums,
+                masked,
+                active_envs,
             )
             func_block_scan(
                 sizes.edge_buckets,
@@ -1468,6 +1515,8 @@ def func_detect_self_contact(
                 pairs.edge_bucket_count,
                 pairs.edge_bucket_offsets,
                 pairs.scan_sums,
+                masked,
+                active_envs,
             )
     func_detect_pairs(
         sizes,
@@ -1481,10 +1530,12 @@ def func_detect_self_contact(
         errno,
         vt_error,
         ee_error,
+        masked,
+        active_envs,
     )
     if qd.static(sizes.tris > 0):
         if qd.static(sizes.simt_scan):
-            func_scan_reverse_index(sizes, pairs)
+            func_scan_reverse_index(sizes, pairs, masked, active_envs)
         else:
             func_block_scan(
                 sizes.tris,
@@ -1494,8 +1545,43 @@ def func_detect_self_contact(
                 pairs.tri_rev_count,
                 pairs.tri_rev_offsets,
                 pairs.scan_sums,
+                masked,
+                active_envs,
             )
-    func_build_reverse_index(sizes, pairs)
+    func_build_reverse_index(sizes, pairs, masked, active_envs)
+
+
+@ieee_kernel
+@qd.kernel
+def kernel_detect_self_contact_masked(
+    sizes: qd.template(),
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    pos: qd.Tensor,
+    query_radius: qd.f32,
+    exclusion_radius: qd.f32,
+    edge_parallel_epsilon: qd.f32,
+    inv_cell: qd.f32,
+    errno: qd.Tensor,
+    vt_error: qd.i32,
+    ee_error: qd.i32,
+    active_envs: qd.Tensor,
+):
+    func_detect_self_contact(
+        sizes,
+        topology,
+        pairs,
+        pos,
+        query_radius,
+        exclusion_radius,
+        edge_parallel_epsilon,
+        inv_cell,
+        errno,
+        vt_error,
+        ee_error,
+        True,
+        active_envs,
+    )
 
 
 @ieee_kernel
@@ -2094,26 +2180,53 @@ class SelfContact:
         # The errno of detect() when the caller passes none: written, never read
         self._no_errno = _array(qd.i32, (self.n_envs,))
 
-    def detect(self, pos: qd.Tensor, errno: qd.Tensor | None = None, vt_error: int = 0, ee_error: int = 0) -> None:
+    def detect(
+        self,
+        pos: qd.Tensor,
+        errno: qd.Tensor | None = None,
+        vt_error: int = 0,
+        ee_error: int = 0,
+        active_envs: qd.Tensor | None = None,
+    ) -> None:
         """Find the pairs at ``pos`` ([N, B] vectors) and index them by triangle.
 
         A row that finds more pairs than it keeps sets its bit of ``pairs.overflow[b]`` and, when ``errno`` ((B,)
         int32, the solver's ``nedo_state.errno``) is given, ORs ``vt_error`` or ``ee_error`` into ``errno[b]``.
+        When ``active_envs`` ((B,) int32) is given, environments with ``active_envs[b] == 0`` are left untouched.
         """
+        err = self._no_errno if errno is None else errno
+        vt_err = vt_error if errno is not None else 0
+        ee_err = ee_error if errno is not None else 0
         with without_fast_math():
-            kernel_detect_self_contact(
-                self.sizes,
-                self.topology_data,
-                self.pairs,
-                pos,
-                self.query_radius,
-                self.exclusion_radius,
-                self.edge_parallel_epsilon,
-                self.inv_cell,
-                self._no_errno if errno is None else errno,
-                vt_error if errno is not None else 0,
-                ee_error if errno is not None else 0,
-            )
+            if active_envs is None:
+                kernel_detect_self_contact(
+                    self.sizes,
+                    self.topology_data,
+                    self.pairs,
+                    pos,
+                    self.query_radius,
+                    self.exclusion_radius,
+                    self.edge_parallel_epsilon,
+                    self.inv_cell,
+                    err,
+                    vt_err,
+                    ee_err,
+                )
+            else:
+                kernel_detect_self_contact_masked(
+                    self.sizes,
+                    self.topology_data,
+                    self.pairs,
+                    pos,
+                    self.query_radius,
+                    self.exclusion_radius,
+                    self.edge_parallel_epsilon,
+                    self.inv_cell,
+                    err,
+                    vt_err,
+                    ee_err,
+                    active_envs,
+                )
 
     def force(
         self,

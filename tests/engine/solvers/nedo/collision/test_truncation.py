@@ -160,6 +160,119 @@ def test_mismatched_self_contact_raises():
         Truncation(6, 2, contact, GAMMA)
 
 
+def test_incremental_truncation_lets_comoving_layers_advance_past_stale_reference():
+    """Issue #1432 regression: two cloth triangles 1 mm apart moving together +1.5 mm/iter in +z. Stale-reference
+    ``truncate()`` builds separating planes at the frozen ``ref_pos`` and traps the trailing triangle below 1 mm even
+    after the leading triangle moves to 4 mm; ``truncate_incremental()`` builds planes at the current iterate so both
+    layers advance together while still blocking any approaching intersection.
+    """
+    h, step_dz = 0.001, 0.0015
+    model, contact, truncation = _scene(h)
+    x = model.particle_q
+    contact.detect(_positions(x))
+
+    # Stale-reference truncate() traps the trailing triangle behind small's initial z = 1 mm
+    truncation.reset_reference(_positions(x))
+    pos_stale = _positions(x)
+    disp = np.zeros_like(x)
+    for _ in range(2):
+        disp[:, 2] += step_dz
+        _set(truncation.state.displacement, disp)
+        truncation.truncate(pos_stale)
+        disp = truncation.state.displacement.to_numpy()[:, 0]
+    assert pos_stale.to_numpy()[:3, 0, 2].max() < h
+
+    # Incremental truncate_incremental() clips iter 0 against small's initial z = h, then on iter 1 sees small has
+    # moved to h + step_dz and lets big take the full step_dz well past h (while staying strictly separated)
+    truncation.reset_reference(_positions(x))
+    pos_inc = _positions(x)
+    delta = np.zeros_like(x)
+    delta[:, 2] = step_dz
+    delta_arr = _positions(delta)
+    for _ in range(2):
+        origin = _positions(pos_inc.to_numpy()[:, 0])
+        truncation.truncate_incremental(pos_inc, origin, delta_arr)
+    after_comove = pos_inc.to_numpy()[:, 0]
+    expected_big = GAMMA * (0.95 * h - 1.0e-6) + step_dz
+    np.testing.assert_allclose(after_comove[:3, 2], expected_big, rtol=1e-3)
+    np.testing.assert_allclose(after_comove[3:, 2], h + 2.0 * step_dz, rtol=1e-5)
+    assert after_comove[:3, 2].min() > 2.0 * h
+
+    # An approaching move on the next iteration is still strictly blocked before crossing the leading triangle
+    approach = np.zeros_like(x)
+    approach[:3, 2] = 0.002
+    origin = _positions(after_comove)
+    truncation.truncate_incremental(pos_inc, origin, _positions(approach))
+    after_approach = pos_inc.to_numpy()[:, 0]
+    assert after_approach[:3, 2].max() < after_approach[3:, 2].min()
+    assert after_approach[:3, 2].max() > expected_big
+
+
+def test_incremental_truncation_ray_clamps_to_conservative_ball():
+    """When ``origin != ref_pos`` and ``origin + delta`` leaves ``B(ref_pos, max_displacement)``, incremental DAT
+    clamps along the ray from ``origin`` so the iterate stays inside the detection ball and on the valid side of
+    every separating plane.
+    """
+    model, contact, truncation = _scene(0.003)
+    x = model.particle_q
+    cap = truncation.max_displacement
+    contact.detect(_positions(x))
+    truncation.reset_reference(_positions(x))
+
+    # Move corner 1 (far from the small triangle) off ref_pos, then apply a ray exiting the ball
+    origin_np = x.copy()
+    origin_np[1] += np.array([0.0, 0.0, 0.003], np.float32)
+    delta_np = np.zeros_like(x)
+    delta_np[1] = np.array([0.004, 0.0, 0.002], np.float32)
+    out = _positions(origin_np)
+    truncation.truncate_incremental(out, _positions(origin_np), _positions(delta_np))
+
+    pos_after = out.to_numpy()[1, 0]
+    disp_after = truncation.state.displacement.to_numpy()[1, 0]
+    np.testing.assert_allclose(disp_after, pos_after - x[1], atol=1e-7)
+    np.testing.assert_allclose(np.linalg.norm(disp_after), cap, rtol=1e-5)
+    # Applied step is a positive fraction of delta (ray clamp, not radial projection from ref_pos)
+    step = pos_after - origin_np[1]
+    ratio = step / np.where(delta_np[1] != 0.0, delta_np[1], 1.0)
+    assert 0.0 < ratio[0] < 1.0
+    np.testing.assert_allclose(ratio[0], ratio[2], rtol=1e-5)
+
+
+def test_p4_refresh_pass_is_masked_per_environment():
+    """In a 2-env batch where env 0 exceeds ``max_displacement`` and env 1 does not, pass 0 flags only env 0, and
+    masked refresh advances env 0 past the single-pass cap while leaving env 1 bit-for-bit untouched.
+    """
+    model, contact, truncation = _scene(0.003, n_envs=2)
+    x = model.particle_q
+    cap = truncation.max_displacement
+    pos = _positions(x, x)
+    contact.detect(pos)
+    truncation.reset_reference(pos)
+
+    d0 = np.zeros_like(x)
+    d0[:, 0] = 0.010  # > 2 * cap, needs refresh
+    d1 = np.zeros_like(x)
+    d1[:, 0] = 0.001  # < cap, done in pass 0
+    _set(truncation.state.displacement, d0, d1)
+    _set(truncation.state.target, x + d0, x + d1)
+    truncation.state.refresh_a.fill(0)
+    truncation.state.refresh_b.fill(0)
+
+    truncation.truncate_p4_pass(pos, truncation.state.refresh_b)
+    np.testing.assert_array_equal(truncation.state.refresh_b.to_numpy(), [1, 0])
+    env1_after_pass0 = pos.to_numpy()[:, 1].copy()
+    np.testing.assert_allclose(pos.to_numpy()[:, 0, 0] - x[:, 0], cap, rtol=1e-5)
+    np.testing.assert_allclose(env1_after_pass0[:, 0] - x[:, 0], 0.001, rtol=1e-5)
+
+    # Masked refresh pass 1: only env 0 runs
+    contact.detect(pos, active_envs=truncation.state.refresh_b)
+    truncation.p4_prepare_pass(pos, truncation.state.refresh_b, truncation.state.refresh_a)
+    truncation.truncate_p4_pass(pos, truncation.state.refresh_a, active_envs=truncation.state.refresh_b)
+    np.testing.assert_array_equal(truncation.state.refresh_a.to_numpy(), [1, 0])
+    np.testing.assert_allclose(pos.to_numpy()[:, 0, 0] - x[:, 0], 2.0 * cap, rtol=1e-5)
+    np.testing.assert_array_equal(pos.to_numpy()[:, 1], env1_after_pass0)
+
+
 # ----------------------------------------------------------------------------------------------------------------
 # Recordings
 # ----------------------------------------------------------------------------------------------------------------

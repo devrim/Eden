@@ -30,6 +30,7 @@ from genesis.engine.state_change import untracked_launches
 
 from eden.engine.solvers.nedo import NedoCloth, NedoColliderContact, NedoElastic, NedoOptions, create_nedo_scene
 from eden.engine.solvers.nedo.checkpoint import fetch_nedo_weights
+from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState
 from eden.engine.solvers.nedo.data import NedoParticles, NedoParticlesInfo
 from eden.engine.solvers.nedo.morphs import quat_rotate
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoClothSpec, NedoSoftGrid
@@ -396,10 +397,10 @@ def _kernel_pin(
     particles_info: NedoParticlesInfo,
     particles: NedoParticles,
     inertia: qd.Tensor,
-    ref_pos: qd.Tensor,
+    truncation: NedoTruncationState,
     steps_left: qd.i32,
 ):
-    func_nedo_pin(sizes, particles_info, particles, inertia, ref_pos, steps_left)
+    func_nedo_pin(sizes, particles_info, particles, inertia, truncation, steps_left)
 
 
 @qd.kernel
@@ -432,10 +433,20 @@ def step_module_by_module(solver) -> None:
         info.dt, particles_info, info.gravity, pos, particles.vel, particles.external_force, pos_prev,
         scratch.inertia, displacement,
     )  # fmt: skip
-    _kernel_pin(
-        stepper.sizes, particles_info, particles, scratch.inertia, truncation.state.ref_pos, solver.pin_steps_left
-    )
-    truncation.truncate(pos)
+    _kernel_pin(stepper.sizes, particles_info, particles, scratch.inertia, truncation.state, solver.pin_steps_left)
+    if self_contact is not None and options.dat_init_max_passes > 1:
+        truncation.truncate_p4_pass(pos, truncation.state.refresh_b)
+        for pass_idx in range(1, options.dat_init_max_passes):
+            cur, nxt = (
+                (truncation.state.refresh_b, truncation.state.refresh_a)
+                if pass_idx % 2 == 1
+                else (truncation.state.refresh_a, truncation.state.refresh_b)
+            )
+            stepper._detect_self_contact(solver, pos, active_envs=cur)
+            truncation.p4_prepare_pass(pos, cur, nxt)
+            truncation.truncate_p4_pass(pos, nxt, active_envs=cur)
+    else:
+        truncation.truncate(pos)
     if self_contact is not None:
         stepper._detect_self_contact(solver, pos)
         truncation.reset_reference(pos)
@@ -454,7 +465,10 @@ def step_module_by_module(solver) -> None:
         stepper._network.forward()
         update = optimizer.evaluate_update(particles_info)
         _kernel_add_update(stepper.sizes, update, pos, scratch.pos_before, displacement)
-        truncation.truncate(pos)
+        if self_contact is not None:
+            truncation.truncate_incremental(pos, scratch.pos_before, update)
+        else:
+            truncation.truncate(pos)
         _kernel_applied(stepper.sizes, pos, scratch.pos_before, scratch.applied)
         optimizer.commit(particles_info, scratch.applied)
     optimizer.update_adaptive_scale(info.dt, particles_info, info.gravity, pos_prev, pos, particles.vel)

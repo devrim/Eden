@@ -311,10 +311,14 @@ def test_a_step_duration_written_between_steps_reaches_every_folded_kernel(scene
 #: the Triton network in TF32, by case: (scene, options, kernels, copies). nsys counted the same before the stepper's
 #: floats became 0-d arrays (S2.10 A). The gather storage of the self-contact force has one loop fewer than the
 #: per-slot one (``"auto"`` at one env), and the force runs 10 times a step: in the restart and in 9 of the 10 commits.
+#: Each extra P4 DAT refresh pass beyond 1 adds 13 loops (9 masked self-contact detection, 1 prepare, 2 planar
+#: truncation, 1 apply) and 1 bound-launch argument copy, plus 1 split copy between pass 0 and P6, so
+#: ``dat_init_max_passes=8`` adds 91 loops and 8 copies over ``dat_init_max_passes=1``.
 STEP_WORK = {
     "cloth_hang": ("cloth_hang", {}, 168, 33),
-    "cloth_sphere": ("cloth_sphere", {}, 231, 36),
-    "cloth_sphere_gather": ("cloth_sphere", {"self_contact_force_storage": "gather"}, 221, 36),
+    "cloth_sphere": ("cloth_sphere", {}, 322, 44),
+    "cloth_sphere_single_pass": ("cloth_sphere", {"dat_init_max_passes": 1}, 231, 36),
+    "cloth_sphere_gather": ("cloth_sphere", {"self_contact_force_storage": "gather"}, 312, 44),
     "tet_drop": ("tet_drop", {}, 181, 35),
 }
 

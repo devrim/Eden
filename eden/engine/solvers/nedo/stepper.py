@@ -99,8 +99,12 @@ from eden.engine.solvers.nedo.collision.self_contact import (
 from eden.engine.solvers.nedo.collision.truncation import (
     NedoTruncationState,
     Truncation,
+    func_apply_incremental_truncation,
+    func_apply_p4_truncation,
     func_apply_truncation,
+    func_p4_prepare_pass,
     func_planar_truncation,
+    func_planar_truncation_from,
     func_reset_truncation_reference,
     func_reset_ts,
 )
@@ -198,20 +202,25 @@ def func_nedo_pin(
     particles_info: NedoParticlesInfo,
     particles: NedoParticles,
     inertia: qd.template(),
-    ref_pos: qd.template(),
+    truncation: NedoTruncationState,
     steps_left: qd.template(),
 ):
     """Move each kinematic particle from the step start ``pos_prev`` to where its pin target takes it this NeDO step:
     the iterate, the inertial target and the truncation reference. Its displacement stays 0 (the initialization's),
-    and the optimizer gives it no update, so the truncations of the step write it back to the same position.
+    and the optimizer gives it no update, so the truncations of the step write it back to the same position. Also
+    records the full P4 target ``ref_pos + displacement`` and clears the P4 multi-pass refresh flags.
     """
     for i_p, i_b in qd.ndrange(sizes.particles, sizes.envs):
+        if i_p == 0:
+            truncation.refresh_a[i_b] = 0
+            truncation.refresh_b[i_b] = 0
         # Bit 1 of the flags is `data.PARTICLE_FLAG_ACTIVE`; free is ACTIVE and of positive mass
         if not ((particles_info.flags[i_p] & 1) != 0 and particles_info.mass[i_p] > qd.f32(0.0)):
             pinned = func_nedo_pinned_position(particles.pos_prev[i_p, i_b], particles.pin_target[i_p, i_b], steps_left)
             particles.pos[i_p, i_b] = pinned
             inertia[i_p, i_b] = pinned
-            ref_pos[i_p, i_b] = pinned
+            truncation.ref_pos[i_p, i_b] = pinned
+        truncation.target[i_p, i_b] = truncation.ref_pos[i_p, i_b] + truncation.displacement[i_p, i_b]
 
 
 @qd.func
@@ -280,7 +289,7 @@ def func_nedo_step_start(
         optimizer_sizes, initialization, dt, history, particles_info, gravity, particles.pos, particles.vel,
         particles.external_force, particles.pos_prev, inertia, truncation.displacement,
     )  # fmt: skip
-    func_nedo_pin(sizes, particles_info, particles, inertia, truncation.ref_pos, steps_left)
+    func_nedo_pin(sizes, particles_info, particles, inertia, truncation, steps_left)
 
 
 @qd.kernel(graph=True)
@@ -401,12 +410,106 @@ def kernel_nedo_self_contact_restart(
     pos_prev: qd.Tensor,
     self_contact_force: qd.Tensor,
 ):
-    """With self-contact, from the start of the iterate to the first iteration: the P4 truncation against the pairs of
-    the P2 detection, the P6 detection at the truncated iterate, the truncation reference there, and the self-contact
-    force of the first iteration (each later one is computed at the end of the iteration before it); without fast math.
+    """Single-pass P4 + P6 restart (``dat_init_max_passes == 1``): P4 truncation against the P2 pairs, P6 detection at
+    the truncated iterate, truncation reference there, and the first iteration's self-contact force; without fast math.
     """
     func_planar_truncation(self_contact_sizes, topology, pairs, truncation, gamma[None])
     func_apply_truncation(truncation_sizes, truncation, pos, max_displacement[None])
+    func_detect_self_contact(
+        self_contact_sizes, topology, pairs, pos, query_radius[None], exclusion_radius[None],
+        edge_parallel_epsilon[None], inv_cell[None], errno, vt_error, ee_error,
+    )  # fmt: skip
+    func_reset_truncation_reference(truncation_sizes, pos, truncation)
+    func_self_contact_force(
+        self_contact_sizes, topology, pairs, pos, pos_prev, self_contact_force, contact_penalty, dt[None], band[None],
+        ke[None], kd[None], mu[None], friction_epsilon[None], edge_parallel_epsilon[None],
+    )  # fmt: skip
+
+
+@qd.kernel(graph=True)
+def kernel_nedo_p4_pass0(
+    self_contact_sizes: qd.template(),
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    gamma: qd.Tensor,
+    truncation_sizes: qd.template(),
+    truncation: NedoTruncationState,
+    pos: qd.Tensor,
+    max_displacement: qd.Tensor,
+):
+    """Pass 0 of multi-pass P4 DAT: planar truncation against P2 pairs, setting ``truncation.refresh_b[b] = 1`` for
+    every environment that hits ``max_displacement``; without fast math.
+    """
+    func_planar_truncation(self_contact_sizes, topology, pairs, truncation, gamma[None])
+    func_apply_p4_truncation(
+        truncation_sizes, truncation, pos, max_displacement[None], False, None, truncation.refresh_b
+    )
+
+
+@qd.kernel(graph=True)
+def kernel_nedo_p4_refresh_pass(
+    self_contact_sizes: qd.template(),
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    gamma: qd.Tensor,
+    edge_parallel_epsilon: qd.Tensor,
+    query_radius: qd.Tensor,
+    exclusion_radius: qd.Tensor,
+    inv_cell: qd.Tensor,
+    errno: qd.Tensor,
+    vt_error: qd.i32,
+    ee_error: qd.i32,
+    truncation_sizes: qd.template(),
+    truncation: NedoTruncationState,
+    pos: qd.Tensor,
+    max_displacement: qd.Tensor,
+    cur_refresh: qd.Tensor,
+    nxt_refresh: qd.Tensor,
+):
+    """One masked P4 DAT refresh pass for environments where ``cur_refresh[b] != 0``: re-detect self-contact at the
+    advanced iterate, reset ``ref_pos = pos`` and ``displacement = target - pos``, truncate, and set ``nxt_refresh``;
+    compiled once and replayed per pass; without fast math.
+    """
+    func_detect_self_contact(
+        self_contact_sizes, topology, pairs, pos, query_radius[None], exclusion_radius[None],
+        edge_parallel_epsilon[None], inv_cell[None], errno, vt_error, ee_error, True, cur_refresh,
+    )  # fmt: skip
+    func_p4_prepare_pass(truncation_sizes, pos, truncation, cur_refresh, nxt_refresh)
+    func_planar_truncation_from(
+        self_contact_sizes, topology, pairs, truncation.ref_pos, truncation.displacement, truncation.ts_bits,
+        gamma[None], True, cur_refresh,
+    )  # fmt: skip
+    func_apply_p4_truncation(truncation_sizes, truncation, pos, max_displacement[None], True, cur_refresh, nxt_refresh)
+
+
+@qd.kernel(graph=True)
+def kernel_nedo_p6_restart(
+    self_contact_sizes: qd.template(),
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    contact_penalty: qd.i32,
+    dt: qd.Tensor,
+    band: qd.Tensor,
+    ke: qd.Tensor,
+    kd: qd.Tensor,
+    mu: qd.Tensor,
+    friction_epsilon: qd.Tensor,
+    edge_parallel_epsilon: qd.Tensor,
+    query_radius: qd.Tensor,
+    exclusion_radius: qd.Tensor,
+    inv_cell: qd.Tensor,
+    errno: qd.Tensor,
+    vt_error: qd.i32,
+    ee_error: qd.i32,
+    truncation_sizes: qd.template(),
+    truncation: NedoTruncationState,
+    pos: qd.Tensor,
+    pos_prev: qd.Tensor,
+    self_contact_force: qd.Tensor,
+):
+    """P6 after multi-pass P4: self-contact detection at the initial iterate, reset truncation reference there, and the
+    first iteration's self-contact force; without fast math.
+    """
     func_detect_self_contact(
         self_contact_sizes, topology, pairs, pos, query_radius[None], exclusion_radius[None],
         edge_parallel_epsilon[None], inv_cell[None], errno, vt_error, ee_error,
@@ -600,14 +703,18 @@ def kernel_nedo_iteration_commit_with_self_contact(
     pos_before: qd.Tensor,
     applied: qd.Tensor,
 ):
-    """The planar truncation, :func:`func_nedo_iteration_commit`, and unless this is the last iteration
+    """Incremental planar truncation from ``pos_before`` along ``scratch.update`` (clamped to the detection ball around
+    ``truncation.ref_pos``), applied change and optimizer commit, and unless this is the last iteration
     (``next_force``) the self-contact force of the next one at the new iterate; without fast math.
     """
-    func_planar_truncation(self_contact_sizes, topology, pairs, truncation, gamma[None])
-    func_nedo_iteration_commit(
-        sizes, truncation_sizes, optimizer_sizes, truncation, max_displacement[None], graph, history, scratch,
-        particles_info, pos, pos_before, applied,
-    )  # fmt: skip
+    func_planar_truncation_from(
+        self_contact_sizes, topology, pairs, pos_before, scratch.update, truncation.ts_bits, gamma[None]
+    )
+    func_apply_incremental_truncation(
+        truncation_sizes, truncation, pos_before, scratch.update, pos, max_displacement[None]
+    )
+    func_nedo_applied(sizes, pos, pos_before, applied)
+    func_nedo_commit(optimizer_sizes, graph, history, scratch, particles_info, applied)
     if qd.static(next_force):
         func_self_contact_force(
             self_contact_sizes, topology, pairs, pos, pos_prev, self_contact_force, contact_penalty, dt[None],
@@ -785,6 +892,7 @@ class NedoLearnedStepper(NedoStepper):
         self._network = None
         self._dt = 0.0
         self._iterations = 0
+        self._init_passes = 1
         self._non_finite_code = int(NedoErrorCode.NEDO_NON_FINITE)
         self._vt_overflow_code = int(NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW)
         self._ee_overflow_code = int(NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW)
@@ -798,6 +906,7 @@ class NedoLearnedStepper(NedoStepper):
         backend, precision = self._resolve_network(options)
         self.network_backend, self.precision = backend, precision
         self._iterations = options.iterations
+        self._init_passes = options.dat_init_max_passes
         # The solver's step duration, already rounded to float32
         self._dt = float(solver.nedo_info.dt.to_numpy())
         if solver.n_bodies:
@@ -1006,6 +1115,22 @@ class NedoLearnedStepper(NedoStepper):
                 sc.sizes, sc.topology_data, sc.pairs, relaxation, *force_law, *detection, truncation.sizes,
                 truncation.state, pos, max_displacement, pos_prev, forces.buffers.self_contact,
             )  # fmt: skip
+            self._p4_pass0 = (
+                sc.sizes, sc.topology_data, sc.pairs, relaxation, truncation.sizes, truncation.state, pos,
+                max_displacement,
+            )  # fmt: skip
+            p4_refresh_base = (
+                sc.sizes, sc.topology_data, sc.pairs, relaxation, edge_parallel_epsilon, *detection, truncation.sizes,
+                truncation.state, pos, max_displacement,
+            )  # fmt: skip
+            self._p4_refresh = (
+                (*p4_refresh_base, truncation.state.refresh_a, truncation.state.refresh_b),
+                (*p4_refresh_base, truncation.state.refresh_b, truncation.state.refresh_a),
+            )
+            self._p6_restart = (
+                sc.sizes, sc.topology_data, sc.pairs, *force_law, *detection, truncation.sizes, truncation.state, pos,
+                pos_prev, forces.buffers.self_contact,
+            )  # fmt: skip
             self._self_contact_commit = {
                 next_force: (sc.sizes, next_force, sc.topology_data, sc.pairs, relaxation, *force_law,
                              pos_prev, forces.buffers.self_contact)
@@ -1034,7 +1159,15 @@ class NedoLearnedStepper(NedoStepper):
         self._launch_end = launch(kernel_nedo_step_end, *self._end)
         if self_contact:
             self._launch_detect_pairs = launch(kernel_nedo_detect_self_contact, *self._detect_pairs)
-            self._launch_restart = launch(kernel_nedo_self_contact_restart, *self._restart)
+            if self._init_passes == 1:
+                self._launch_restart = launch(kernel_nedo_self_contact_restart, *self._restart)
+            else:
+                self._launch_p4_pass0 = launch(kernel_nedo_p4_pass0, *self._p4_pass0)
+                self._launch_p4_refresh = (
+                    launch(kernel_nedo_p4_refresh_pass, *self._p4_refresh[0]),
+                    launch(kernel_nedo_p4_refresh_pass, *self._p4_refresh[1]),
+                )
+                self._launch_p6_restart = launch(kernel_nedo_p6_restart, *self._p6_restart)
             self._launch_commit = {
                 next_force: launch(
                     kernel_nedo_iteration_commit_with_self_contact,
@@ -1094,7 +1227,13 @@ class NedoLearnedStepper(NedoStepper):
             kernel_nedo_step_start(*self._start, solver.pin_steps_left)
         with without_fast_math():
             if self_contact:
-                self._launch_restart()
+                if self._init_passes == 1:
+                    self._launch_restart()
+                else:
+                    self._launch_p4_pass0()
+                    for pass_idx in range(1, self._init_passes):
+                        self._launch_p4_refresh[pass_idx & 1]()
+                    self._launch_p6_restart()
             else:
                 self._launch_truncate()
 
@@ -1109,12 +1248,16 @@ class NedoLearnedStepper(NedoStepper):
             self.body_contacts.evaluate(pos, pos_prev, body_contact, self._dt)
         self.rigid.particle_contact_forces(body_contact)
 
-    def _detect_self_contact(self, solver: "NedoSolver", pos) -> None:
+    def _detect_self_contact(self, solver: "NedoSolver", pos, active_envs: qd.Tensor | None = None) -> None:
         """The self-contact detection at ``pos`` on its own launch, with the solver's error codes: the reference step of
         the tests runs it; the folded step runs the same func in its kernels.
         """
         self.self_contact.detect(
-            pos, errno=solver.nedo_state.errno, vt_error=self._vt_overflow_code, ee_error=self._ee_overflow_code
+            pos,
+            errno=solver.nedo_state.errno,
+            vt_error=self._vt_overflow_code,
+            ee_error=self._ee_overflow_code,
+            active_envs=active_envs,
         )
 
     def flags_changed(self, solver: "NedoSolver") -> None:

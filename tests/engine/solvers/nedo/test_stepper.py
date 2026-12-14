@@ -338,3 +338,34 @@ def test_the_folded_step_has_the_bits_of_its_modules_launched_one_by_one(scene_n
     cloth_sphere), a batch (tet_drop).
     """
     assert_folded_step_matches_module_by_module(scene_name, 3, n_envs=n_envs, tmp_path=tmp_path)
+
+
+def test_multipass_p4_dat_tracks_fast_cloth_and_preserves_batch_independence():
+    """Issue #1432 regression: when env 0 moves faster than the single-pass P4 DAT cap (``max_displacement / dt``)
+    while env 1 stays below it, multi-pass P4 lets env 0 advance past the single-pass cap without artificial braking,
+    and each environment matches its own 1-env run bit for bit.
+    """
+    n_particles = 162
+    vel = torch.zeros((2, n_particles, 3), dtype=torch.float32)
+    vel[0, :, 2] = 3.0  # 25 mm/substep > 4.25 mm cap -> triggers multiple P4 refresh passes
+    vel[1, :, 2] = 0.1  # 0.83 mm/substep < 4.25 mm cap -> finishes in pass 0
+
+    def run(envs, **options):
+        scene, solver = _cloths_on_box(n_envs=len(envs), **options)
+        try:
+            solver.set_particles_vel(vel[envs])
+            for _ in range(2):
+                nedo_step(scene)
+            return solver.get_particles_pos(), solver.get_particles_vel()
+        finally:
+            scene.destroy()
+
+    batch_pos, batch_vel = run([0, 1])
+    single_pass_pos, _ = run([0], dat_init_max_passes=1)
+    # Multi-pass P4 advances fast env 0 substantially further than the 1-pass cap allows
+    assert float(batch_pos[0, :, 2].mean() - single_pass_pos[0, :, 2].mean()) > 0.015
+    # Batch independence: env 0 (multi-pass) and env 1 (single-pass) each match their 1-env run bit for bit
+    for env in (0, 1):
+        alone_pos, alone_vel = run([env])
+        torch.testing.assert_close(batch_pos[env], alone_pos[0], rtol=0.0, atol=0.0)
+        torch.testing.assert_close(batch_vel[env], alone_vel[0], rtol=0.0, atol=0.0)

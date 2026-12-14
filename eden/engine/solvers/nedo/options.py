@@ -99,6 +99,13 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         Self-contact pairs closer than this distance in m in the rest shape are ignored. Defaults to 0.
     dat_conservative_bound_relaxation : float, optional
         Scale in (0, 1) of the bound Divide and Truncate puts on a displacement. Defaults to 0.85.
+    dat_init_max_passes : int, optional
+        Maximum number of Divide-and-Truncate refresh passes during P4 initialization when self-contact is enabled.
+        A single pass caps each particle's inertial prediction at ``0.5 * (self_contact_margin + self_contact_gap) *
+        dat_conservative_bound_relaxation``; when fast motion hits that cap, each extra pass re-runs self-contact
+        detection at the advanced iterate (only for environments that hit the cap, with no host readback) and
+        continues toward the inertial target, matching original NeDO's 8-pass ``prepare()``. Set to 1 for single-pass
+        initialization. Defaults to 8.
     history_at_step_start : str, optional
         What the first iteration of a step sees of the last step: "clear", "carry", "keep_scale" or "reset_scale" (see
         ``LearnedOptimizer`` of the pull request). Defaults to "clear", what NeDO deformable trained with.
@@ -185,6 +192,7 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
     topological_contact_filter_threshold: NonNegativeInt = 2
     rest_shape_contact_exclusion_radius: NonNegativeFloat = 0.0
     dat_conservative_bound_relaxation: Annotated[float, Field(gt=0.0, lt=1.0)] = 0.85
+    dat_init_max_passes: PositiveInt = 8
     history_at_step_start: Literal["clear", "carry", "keep_scale", "reset_scale"] = "clear"
     scale_by: Literal["object", "world"] = "object"
     checkpoint: str = "nedo/nedo_deformable.pt"
