@@ -1,0 +1,413 @@
+"""Run the example plans from https://github.com/zhojyu/nedo (8124a20) on Eden."""
+
+import argparse
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from itertools import permutations
+from pathlib import Path
+
+import eden  # isort: skip
+import genesis as gs  # isort: skip
+import numpy as np
+import trimesh
+import yaml
+from genesis.utils.geom import euler_to_R
+
+from eden.engine.solvers.nedo import (
+    ClothMesh,
+    NedoCloth,
+    NedoColliderContact,
+    NedoElastic,
+    NedoMesh,
+    NedoOptions,
+    SolidMesh,
+    create_nedo_scene,
+)
+from eden.engine.solvers.nedo.motion import MotionStepper
+
+
+@dataclass
+class Example:
+    plan: dict
+    mesh: ClothMesh | SolidMesh
+    start: np.ndarray
+    components: np.ndarray
+    duration: float
+    body_at: Callable[[float], np.ndarray] | None = None
+    body_faces: np.ndarray | None = None
+    collision_faces: np.ndarray | None = None
+    garment: dict | None = None
+    skin: dict | None = None
+
+    @property
+    def dt(self):
+        return self.plan["physics"]["dt"]
+
+    @property
+    def steps(self):
+        return self.plan.get("steps", int(np.floor(self.duration / self.dt + 1e-7)))
+
+    def build(self, weights, **overrides):
+        ph, m, c = (self.plan[k] for k in ("physics", "material", "solver"))
+        margin = ph["cloth_contact_radius"]
+        ke = ph["cloth_contact_stiffness"]
+        # Dense garment folds at the 2 cm query radius exceed the default slot counts.
+        capacity = 320 if c["query_radius"] >= 0.02 and self.garment and "cloth_positions" in self.garment else 128
+        opts = {
+            "checkpoint": str(Path(weights).resolve()),
+            "checkpoint_format": "standalone",
+            "network_backend": "quadrants",
+            "scale_by": "world",
+            "iterations": c["iterations"],
+            "damping_rate": ph.get("damping_rate", 0),
+            "enable_self_contact": ke > 0,
+            "soft_contact_ke": ke or 1000,
+            "soft_contact_mu": m.get("cloth_friction", m["friction"]),
+            "self_contact_margin": margin,
+            "self_contact_gap": c["query_radius"] - margin,
+            "edge_parallel_epsilon": c["edge_eps"],
+            "topological_contact_filter_threshold": c["filter_rings"],
+            "rest_shape_contact_exclusion_radius": c.get("rest_exclusion_radius", 0),
+            "dat_conservative_bound_relaxation": c.get("dat_gamma", 0.85),
+            "friction_epsilon": ph["friction_eps"],
+            "vertex_contact_buffer_size": capacity,
+            "edge_contact_buffer_size": 2 * capacity,
+            "self_contact_force_storage": "gather",
+            "collider_contact": NedoColliderContact(
+                ke=ph["body_contact_stiffness"] or 1000, mu=m["friction"], margin=0
+            ),
+        }
+        scene = create_nedo_scene(
+            nedo_options=NedoOptions(**(opts | overrides)),
+            sim_options=gs.options.SimOptions(dt=self.dt, gravity=(0.0, -ph["gravity"], 0.0)),
+            show_viewer=False,
+        )
+        motion = None
+        sc = self.plan.get("scene", {})
+        if sc.get("type") == "squishy_ball":
+            side, h = sc["ground_side"], sc["ground_thickness"]
+            scene.add_entity(gs.morphs.Box(size=(side, h, side), pos=(0.0, -h / 2, 0.0), fixed=True))
+        elif self.body_at is not None:
+            motion = MotionStepper(
+                self.body_at(0),
+                self.collision_faces if self.collision_faces is not None else self.body_faces,
+                self.garment or {},
+                self.plan,
+            )
+            scene.nedo_solver.set_stepper(motion)
+        entity = scene.add_entity(
+            NedoMesh(mesh=self.mesh, initial_positions=self.start),
+            material=NedoCloth() if isinstance(self.mesh, ClothMesh) else NedoElastic(),
+        )
+        scene.build()
+        return scene, entity, motion
+
+    def advance(self, scene, motion, step):
+        if motion is not None:
+            motion.set_target(self.body_at(step * self.dt))
+        sc = self.plan.get("scene", {})
+        if sc.get("type") == "twist":
+            # The position setter clears latched errors. Check them before prescribing the next pin pose.
+            scene.nedo_solver.check_errno()
+            ids = np.flatnonzero(~self.mesh.active)
+            points = self.start[ids].copy()
+            angle = np.rad2deg((step - 1) * self.dt * sc["angular_velocity"])
+            for sign in (-1, 1):
+                mask = np.sign(points[:, 1]) == sign
+                points[mask] = points[mask] @ euler_to_R([0.0, sign * angle, 0.0]).T
+            scene.nedo_solver.set_particles_pos(points.astype(np.float32), particles_idx=ids)
+        scene.step(update_visualizer=False)
+
+
+def _align(rest, start, labels):
+    """Fit each panel independently, preserving its metric and handedness."""
+    result = np.empty_like(rest)
+    for label in np.unique(labels):
+        subset = labels == label
+        x, y = rest[subset], start[subset]
+        x = x - x.mean(0)
+        u, _, vt = np.linalg.svd(x.T @ (y - y.mean(0)))
+        u[:, -1] *= np.linalg.det(u @ vt)
+        result[subset] = x @ u @ vt + y.mean(0)
+    return result
+
+
+def _ground(sc):
+    side, h = sc["ground_side"], sc["ground_thickness"]
+    return trimesh.creation.box(extents=(side, h, side)).apply_translation([0, -h / 2, 0])
+
+
+def _sphere(sc):
+    n, layers, r = sc["resolution"], sc["layers"], sc["sphere_radius"]
+    grid = np.linspace(-0.5, 0.5, n) * sc["side"]
+    x, z = np.meshgrid(grid, grid, indexing="ij")
+    base = np.column_stack((x.ravel(), np.full(n * n, 2 * r + sc["height"]), z.ravel()))
+    rest = np.vstack(
+        [
+            base @ euler_to_R([0.0, i * sc["layer_rotation_step_degrees"], 0.0]).T + [0, i * sc["layer_gap"], 0]
+            for i in range(layers)
+        ]
+    )
+    a = np.arange(n * n).reshape(n, n)[:-1, :-1].ravel()
+    tri = np.column_stack((a, a + n + 1, a + n, a, a + 1, a + n + 1)).reshape(-1, 3)
+    cloth = {
+        "rest": rest,
+        "triangles": np.vstack([tri + i * n * n for i in range(layers)]),
+        "component_id": np.repeat(np.arange(layers), n * n),
+    }
+    sphere = trimesh.creation.icosphere(subdivisions=sc["sphere_subdivisions"], radius=r)
+    ground = _ground(sc)
+    for _ in range(3):
+        ground = ground.subdivide()
+
+    def sample(t):
+        u = np.clip((t - sc["settle_seconds"]) / sc["rotation_seconds"], 0, 1)
+        degrees = 360 * u**3 * (10 - 15 * u + 6 * u * u)
+        return np.vstack((sphere.vertices @ euler_to_R([0.0, degrees, 0.0]).T + [0, r, 0], ground.vertices))
+
+    duration = sum(sc[k + "_seconds"] for k in ("settle", "rotation", "hold"))
+    return cloth, duration, sample, np.vstack((sphere.faces, ground.faces + len(sphere.vertices)))
+
+
+def _trajectory(body, plan):
+    times = body["timestamps"].astype(float)
+    if times.ndim != 1 or not len(times) or not np.isfinite(times).all():
+        raise ValueError("Expected a non-empty vector of finite body timestamps.")
+    times -= times[0]
+    frames = body["vertices"]
+    if len(times) != len(frames) or not np.all(np.diff(times) > 0):
+        raise ValueError("Body timestamps must increase and match the number of frames.")
+
+    def sample(t):
+        i = np.searchsorted(times, t)
+        if i == 0 or i == len(times):
+            return frames[0 if i == 0 else -1]
+        return frames[i - 1] + np.float32((t - times[i - 1]) / (times[i] - times[i - 1])) * (frames[i] - frames[i - 1])
+
+    return times[-1] + plan.get("hold_seconds", 0), sample
+
+
+def _cloth(plan, path):
+    sc, m = plan.get("scene", {}), plan["material"]
+    kind = sc.get("type", "recorded")
+    active = sample = faces = collision = None
+    if kind == "cloth_sphere":
+        garment, duration, sample, faces = _sphere(sc)
+    else:
+        with np.load(path / "garment.npz") as archive:
+            garment = dict(archive)
+        if kind == "twist":
+            y = garment["rest"][:, 1]
+            active = ~(np.isclose(y, y.min()) | np.isclose(y, y.max()))
+            dt = plan["physics"]["dt"]
+            duration = dt * (1 + round(2 * np.pi * sc["turns_per_side"] / sc["angular_velocity"] / dt))
+        elif kind == "recorded":
+            with np.load(path / "body.npz") as body:
+                duration, sample = _trajectory(body, plan)
+                faces = body["body_triangles"]
+                if plan.get("exclude_hand_contact"):
+                    collision = body["body_triangles_without_hands"]
+        else:
+            raise ValueError(f"Unknown scene type {kind!r}")
+    rest, labels = garment["rest"], garment["component_id"]
+    start = garment.get("cloth_positions", rest) if kind == "recorded" else rest
+    if len(garment.get("stitch_indices", ())):
+        rest = _align(rest, start, labels)
+    mesh = ClothMesh(
+        rest,
+        garment["triangles"],
+        density=m["density"],
+        active=active,
+        velocity=garment.get("cloth_velocities", (0.0, 0.0, 0.0)),
+        radius=plan["physics"]["cloth_contact_radius"],
+        tri_ke=m["tri_ke"],
+        tri_ka=m["tri_ka"],
+        tri_kd=0.0,
+        edge_ke=m["edge_ke"],
+        edge_kd=0.0,
+        flat_bending_rest=True,
+    )
+    return Example(plan, mesh, start, labels, duration, sample, faces, collision, garment)
+
+
+def _beam(sc):
+    dims = np.array(sc["cells"])
+    h = sc["cell_size"]
+    x = np.indices(dims + 1).reshape(3, -1).T * h
+    origins = np.ravel_multi_index(np.indices(dims).reshape(3, -1), dims + 1)
+    strides = ((dims[1] + 1) * (dims[2] + 1), dims[2] + 1, 1)
+    tets = np.vstack([origins[:, None] + np.cumsum((0, *order)) for order in permutations(strides)])
+    flip = np.linalg.det(x[tets[:, 1:]] - x[tets[:, :1]]) < 0
+    tets[flip] = tets[flip][:, [0, 2, 1, 3]]
+    active = x[:, 0] > 0
+    bands = (x[tets, 0].mean(1) * sc["bands"] / x[:, 0].max()).astype(int) % 2
+    masses = young = None
+    if sc["vertical"]:
+        x = x[:, [1, 0, 2]].copy()
+        x[:, 1] *= -1
+        masses = np.bincount(tets.ravel(), np.repeat(np.array(sc["band_densities"])[bands] * h**3 / 24, 4))
+    else:
+        young = np.array(sc["band_young"])[bands]
+    return x, tets, active, masses, young
+
+
+def _solid(plan, path):
+    sc, m = plan["scene"], plan["material"]
+    skin = active = masses = sample = faces = young = None
+    if sc["type"] == "layered_beam":
+        x, tets, active, masses, young = _beam(sc)
+        start = x
+    else:
+        with np.load(path) as data:
+            tets = data["tets"]
+            if sc["type"] == "teapot":
+                x = data["rest"].astype(float)
+                skin = {k: data[k] for k in ("skin_tets", "skin_weights", "faces")}
+                if sc["initialization"] == "random":
+                    start = np.random.default_rng(sc["seed"]).uniform(x.min(0), x.max(0), x.shape)
+                elif sc["initialization"] == "flat":
+                    start = x.copy()
+                    start[:, 1] = 0
+                else:
+                    raise ValueError("Expected random or flat teapot initialization.")
+            else:
+                x = data["vertices"].astype(float)
+                x = (x - (x.max(0) + x.min(0)) / 2) * (sc["diameter"] / np.ptp(x, axis=0).max())
+                x = x @ euler_to_R(sc["tilt_degrees"]).T
+                x[:, 1] += sc["drop_height"] - x[:, 1].min()
+                start = x
+                ground = _ground(sc)
+                faces = ground.faces
+
+                def sample(t):
+                    return ground.vertices
+
+    if young is None:
+        young = m["young_modulus"]
+    nu = m["poisson_ratio"]
+    mu = young / (2 * (1 + nu))
+    lam = 2 * mu * nu / (1 - 2 * nu)
+    # Newton adds mu to the volumetric coefficient in the force kernel.
+    mesh = SolidMesh(
+        x,
+        tets,
+        density=m["density"],
+        masses=masses,
+        active=active,
+        radius=plan["physics"]["cloth_contact_radius"],
+        k_mu=mu,
+        k_lambda=lam if m["lame_shift"] else lam - mu,
+    )
+    return Example(
+        plan,
+        mesh,
+        start,
+        np.zeros(len(x) if skin is None else len(skin["skin_tets"]), dtype=int),
+        sc["duration"],
+        sample,
+        faces,
+        skin=skin,
+    )
+
+
+def load_example(config, assets=None):
+    """Read a standalone example YAML. assets points at the extracted nedo-examples directory."""
+    config = Path(config)
+    plan = yaml.safe_load(config.read_text())
+    base = yaml.safe_load((config.parent / plan["base_config"]).read_text())
+    for key in ("solver", "physics", "material"):
+        plan[key] = base[key] | plan.get(key, {})
+    path = Path(plan.get("sequence", "."))
+    if assets is not None and "nedo-examples" in path.parts:
+        path = Path(assets).joinpath(*path.parts[path.parts.index("nedo-examples") + 1 :])
+    else:
+        path = config.parent / path
+    if plan.get("scene", {}).get("type") in ("layered_beam", "teapot", "squishy_ball"):
+        return _solid(plan, path)
+    return _cloth(plan, path)
+
+
+def rollout(example, weights, output, steps=None, **overrides):
+    """Export saved frames, including frame zero, for the standalone render.py."""
+    count = example.steps if steps is None else steps
+    if not 0 <= count <= example.steps:
+        raise ValueError(f"Expected steps in [0, {example.steps}], got {count}.")
+    output = Path(output)
+    output.mkdir(exist_ok=True, parents=True)
+    stride = example.plan["save_stride"]
+    saved = np.unique(np.append(np.arange(0, count, stride, dtype=int), count))
+    scene, entity, motion = example.build(weights, **overrides)
+    try:
+        skin = example.skin
+        faces = entity.surface_faces if skin is None else skin["faces"]
+        body_faces = example.body_faces if example.body_faces is not None else np.empty((0, 3), dtype=int)
+        positions = np.empty((len(saved), len(example.components), 3), dtype=np.float32)
+        bodies = np.empty((len(saved), 0 if example.body_at is None else len(example.body_at(0)), 3), dtype=np.float32)
+        for step in range(count + 1):
+            if step:
+                example.advance(scene, motion, step)
+            if step % stride and step != count:
+                continue
+            scene.nedo_solver.check_errno()
+            index = (step + stride - 1) // stride
+            pos = entity.get_particles_pos().cpu().numpy()
+            if skin is not None:
+                pos = np.einsum("ijk,ij->ik", pos[skin["skin_tets"]], skin["skin_weights"])
+            positions[index] = pos
+            if motion is not None:
+                bodies[index] = motion.body.pos.to_numpy()[:, 0]
+            elif example.body_at is not None:
+                bodies[index] = example.body_at(step * example.dt)
+            if not np.isfinite(positions[index]).all() or not np.isfinite(bodies[index]).all():
+                raise FloatingPointError(f"Non-finite frame at step {step}.")
+        extra = {}
+        sc = example.plan.get("scene", {})
+        if sc.get("type") == "layered_beam":
+            axis = int(sc["vertical"])
+            dist = np.abs(example.start[faces, axis]).mean(1)
+            extra["face_component_id"] = (
+                np.minimum((dist * sc["bands"] / np.abs(example.start[:, axis]).max()).astype(int), sc["bands"] - 1) % 2
+            )
+        result = {
+            "steps": count,
+            "total_steps": example.steps,
+            "checkpoint": str(weights),
+            "iterations": scene.nedo_solver.options.iterations,
+        }
+        np.savez(
+            output / "rollout.npz",
+            positions=positions,
+            body_positions=bodies,
+            faces=faces,
+            body_faces=body_faces,
+            component_id=example.components,
+            saved_steps=saved,
+            times=saved * example.dt,
+            dt=example.dt * stride,
+            metadata_json=json.dumps(result),
+            **extra,
+        )
+        (output / "plan.yaml").write_text(yaml.safe_dump(example.plan))
+        (output / "result.json").write_text(json.dumps(result, indent=2))
+    finally:
+        scene.destroy()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("config", "weights", "output"):
+        parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--assets", type=Path)
+    parser.add_argument("--steps", type=int)
+    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    args = parser.parse_args()
+    eden.init(backend=gs.cpu if args.backend == "cpu" else gs.cuda)
+    try:
+        rollout(load_example(args.config, args.assets), args.weights, args.output, args.steps)
+    finally:
+        gs.destroy()
+
+
+if __name__ == "__main__":
+    main()

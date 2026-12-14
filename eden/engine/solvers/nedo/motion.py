@@ -1,0 +1,321 @@
+"""Replay of sampled triangle colliders, including the coupled high-kick projection."""
+
+import math
+
+import genesis as gs
+import numpy as np
+import quadrants as qd
+from genesis.utils.data import ENVS, Data, DataKind, Size, field
+
+from eden.engine.solvers.nedo.collision.animated import AnimatedContact
+from eden.engine.solvers.nedo.collision.self_contact import SelfContact, SelfContactTopology, without_fast_math
+from eden.engine.solvers.nedo.collision.truncation import (
+    Truncation,
+    kernel_apply_incremental_truncation,
+    kernel_planar_truncation_from,
+)
+from eden.engine.solvers.nedo.constraints import GarmentConstraints, stitched_topology
+from eden.engine.solvers.nedo.model import bending_edges
+from eden.engine.solvers.nedo.stepper import NedoLearnedStepper, kernel_nedo_step_start
+
+VERTICES = Size("motion_vertices")
+COMBINED = Size("combined_vertices")
+
+
+class MotionState(Data, kind=DataKind.STATE, shape=(VERTICES, ENVS)):
+    pos: qd.Tensor = field((qd.f32, 3))
+    target: qd.Tensor = field((qd.f32, 3))
+    previous: qd.Tensor = field((qd.f32, 3), kind=DataKind.SCRATCH)
+
+
+class JointScratch(Data, kind=DataKind.SCRATCH, shape=(COMBINED, ENVS)):
+    origin: qd.Tensor = field((qd.f32, 3))
+    previous: qd.Tensor = field((qd.f32, 3))
+    delta: qd.Tensor = field((qd.f32, 3))
+    projected: qd.Tensor = field((qd.f32, 3))
+    force: qd.Tensor = field((qd.f32, 3))
+
+
+@qd.kernel
+def _advance(body: MotionState, count: qd.template(), joint: qd.template()):
+    for i in range(count):
+        body.previous[i, 0] = body.pos[i, 0]
+        if qd.static(not joint):
+            body.pos[i, 0] = body.target[i, 0]
+
+
+@qd.kernel
+def _pack(
+    n: qd.template(), total: qd.template(), joint: JointScratch, body: MotionState, pos: qd.Tensor, prev: qd.Tensor
+):
+    for i in range(total):
+        if i < n:
+            joint.origin[i, 0] = pos[i, 0]
+            joint.previous[i, 0] = prev[i, 0]
+        else:
+            joint.origin[i, 0] = body.pos[i - n, 0]
+            joint.previous[i, 0] = body.previous[i - n, 0]
+
+
+@qd.kernel
+def _propose(
+    n: qd.template(),
+    total: qd.template(),
+    joint: JointScratch,
+    body: MotionState,
+    update: qd.Tensor,
+    initial: qd.template(),
+):
+    for i in range(total):
+        if i < n:
+            joint.delta[i, 0] = update[i, 0]
+        else:
+            delta = qd.Vector.zero(qd.f32, 3)
+            if qd.static(not initial):
+                delta = body.target[i - n, 0] - body.pos[i - n, 0]
+            joint.delta[i, 0] = delta
+
+
+@qd.kernel
+def _merge_limits(n: qd.template(), limits: qd.Tensor, cloth: qd.Tensor):
+    # Fractions are non-negative IEEE 754 bits, ordered as integers.
+    for i in range(n):
+        limits[i, 0] = qd.min(limits[i, 0], cloth[i, 0])
+
+
+@qd.kernel
+def _unpack(
+    n: qd.template(),
+    total: qd.template(),
+    joint: JointScratch,
+    body: MotionState,
+    pos: qd.Tensor,
+    applied: qd.Tensor,
+    ref: qd.Tensor,
+    refresh: qd.Tensor,
+    limit: qd.f32,
+):
+    refresh[0] = 0
+    for i in range(total):
+        x = joint.projected[i, 0]
+        if (x - ref[i, 0]).norm_sqr() >= limit * limit:
+            qd.atomic_max(refresh[0], 1)
+        if i < n:
+            pos[i, 0] = x
+            applied[i, 0] = x - joint.origin[i, 0]
+        else:
+            body.pos[i - n, 0] = x
+
+
+@qd.kernel
+def _add_pressure(n: qd.template(), joint: JointScratch, out: qd.Tensor):
+    for i in range(n):
+        out[i, 0] += joint.force[i, 0]
+
+
+class JointProjection:
+    """Project the prescribed motion and cloth update against cross-surface VT and EE pairs.
+
+    The cloth's own DAT pass handles cloth-cloth pairs. Body-body pairs are excluded.
+    Both pair sets share a reference and limit the same proposal before either mesh moves.
+    """
+
+    def __init__(self, solver, vertices, faces, config):
+        self.n = solver.n_particles
+        self.total = self.n + len(vertices)
+        options = solver.options
+        self.interval = config.get("refresh_interval", 1)
+        self.k = float(config["pair_contact_stiffness"])
+        radius = float(config["pair_contact_radius"])
+        model = solver.model
+        edges = bending_edges(faces, contact_only=True)
+        topology = SelfContactTopology.build(
+            np.vstack((model.particle_q, vertices)),
+            np.vstack((model.tri_indices, faces + self.n)),
+            np.vstack((model.edge_indices, np.where(edges >= 0, edges + self.n, -1))),
+            threshold=1,
+        )
+        self.contacts = SelfContact(
+            topology,
+            1,
+            margin=radius,
+            gap=options.self_contact_margin + options.self_contact_gap - radius,
+            vt_capacity=options.vertex_contact_buffer_size,
+            ee_capacity=options.edge_contact_buffer_size,
+            cross_split=self.n,
+            force_storage="gather",
+            edge_parallel_epsilon=options.edge_parallel_epsilon,
+        )
+        self.trunc = Truncation(self.total, 1, self.contacts, options.dat_conservative_bound_relaxation)
+        self.data = JointScratch(sizes={"combined_vertices": self.total, "envs": 1}, env_first=False)
+        solver.register_struct("motion_pairs", self.contacts.pairs)
+        solver.register_struct("motion_topology", self.contacts.topology_data)
+        solver.register_struct("motion_projection", self.trunc.state)
+        solver.register_struct("motion_workspace", self.data)
+
+    def prepare(self, body, pos, prev, cloth, errors, refresh):
+        _pack(self.n, self.total, self.data, body, pos, prev)
+        if refresh:
+            cloth.detect(pos, *errors)
+            self.contacts.detect(self.data.origin, *errors)
+            self.trunc.reset_reference(self.data.origin)
+
+    def project(self, body, pos, update, initial, cloth, cloth_state, applied):
+        with without_fast_math():
+            _propose(self.n, self.total, self.data, body, update, initial)
+            state = self.trunc.state
+            for pairs, workspace in ((cloth, cloth_state), (self.contacts, state)):
+                kernel_planar_truncation_from(
+                    pairs.sizes,
+                    pairs.topology_data,
+                    pairs.pairs,
+                    self.data.origin,
+                    self.data.delta,
+                    workspace,
+                    self.trunc.relaxation,
+                )
+            _merge_limits(self.n, state.ts_bits, cloth_state.ts_bits)
+            radius = self.trunc.max_displacement
+            kernel_apply_incremental_truncation(
+                self.trunc.sizes, state, self.data.origin, self.data.delta, self.data.projected, radius
+            )
+            _unpack(
+                self.n, self.total, self.data, body, pos, applied, state.ref_pos, state.refresh_a, radius * (1 - 1e-6)
+            )
+        return bool(state.refresh_a.to_numpy()[0])
+
+    def pressure(self, out, dt, mu, epsilon):
+        self.contacts.force(
+            self.data.origin,
+            self.data.previous,
+            self.data.force,
+            dt=dt,
+            ke=self.k,
+            kd=0.0,
+            mu=mu,
+            friction_epsilon=epsilon,
+        )
+        _add_pressure(self.n, self.data, out)
+
+
+class MotionStepper(NedoLearnedStepper):
+    """One recorded scene with a shared, prescribed body and optional sewn garments.
+
+    Set the next frame with set_target before scene.step. The target and actual
+    positions participate in scene state, including the lag allowed by joint DAT.
+    """
+
+    def __init__(self, vertices, faces, garment, plan):
+        super().__init__()
+        self.vertices = np.ascontiguousarray(vertices, dtype=np.float32)
+        self.faces = np.asarray(faces)
+        if self.vertices.ndim != 2 or self.vertices.shape[1] != 3 or not np.isfinite(self.vertices).all():
+            raise ValueError("Expected finite (V,3) body vertices.")
+        if (
+            self.faces.ndim != 2
+            or self.faces.shape[1] != 3
+            or self.faces.dtype.kind not in "iu"
+            or not len(self.faces)
+            or self.faces.min() < 0
+            or self.faces.max() >= len(vertices)
+        ):
+            raise ValueError(f"Expected nonempty body triangles with indices in [0, {len(vertices)}).")
+        self.plan = plan
+        self.garment = garment
+        self._shape_contacts = True
+        self.joint = None
+
+    def _contact_topology(self, model, threshold):
+        if self.constraints.seam is None:
+            return super()._contact_topology(model, threshold)
+        return stitched_topology(model, threshold, self.constraints.seams, self.constraints.ratios)
+
+    def build(self, solver):
+        if (
+            solver.n_envs
+            or solver.n_bodies
+            or solver.n_colliders
+            or solver.options.subcycles != 1
+            or solver._sim.substeps != 1
+        ):
+            raise ValueError(
+                "Recorded NeDO motion needs one unbatched scene, one substep, one subcycle and no other colliders."
+            )
+        self.constraints = GarmentConstraints(
+            self.garment, solver.n_particles, len(self.vertices), self.plan, gs.device
+        )
+        super().build(solver)
+        self.body = MotionState(sizes={"motion_vertices": len(self.vertices), "envs": 1}, env_first=False)
+        self.body.pos.from_numpy(self.vertices[:, None, :].copy())
+        self.set_target(self.vertices)
+        solver.register_struct("motion_body", self.body)
+        self.contact = AnimatedContact(self.vertices, self.faces, solver.n_particles, gs.device)
+        physics = self.plan["physics"]
+        self.radius = float(physics["body_contact_radius"])
+        self.stiffness = float(physics["body_contact_stiffness"])
+        self.friction = float(self.plan["material"]["friction"])
+        self.epsilon = solver.options.friction_epsilon
+        if "body_motion" in self.plan:
+            if self.self_contact is None:
+                raise ValueError("Joint body motion requires self-contact.")
+            self.joint = JointProjection(solver, self.vertices, self.faces, self.plan["body_motion"])
+
+    def set_target(self, vertices):
+        vertices = np.asarray(vertices, dtype=np.float32)
+        if vertices.shape != self.vertices.shape or not np.isfinite(vertices).all():
+            raise ValueError(f"Expected a finite frame of shape {self.vertices.shape}, got {vertices.shape}.")
+        self.body.target.from_numpy(vertices[:, None, :].copy())
+
+    def _query(self, pos):
+        self.contact.query(pos, self.body.previous, self.body.pos, max(0.01, 4 * self.radius))
+
+    def _particle_contact_forces(self):
+        out = self.forces.buffers.body_contact
+        self.contact.evaluate(
+            self._pos, self._pos_prev, out, self.radius, self.stiffness, self.friction, self.epsilon * self._dt
+        )
+        self.constraints.apply(self._pos, self.body.pos, out)
+
+    def step(self, solver):
+        _advance(self.body, len(self.vertices), self.joint is not None)
+        if self.joint is None:
+            self._query(self._pos)
+            super().step(solver)
+            return
+
+        joint = self.joint
+        errors = (solver.nedo_state.errno, self._vt_overflow_code, self._ee_overflow_code)
+        kernel_nedo_step_start(*self._start, solver.pin_steps_left)
+        cloth = self.self_contact
+        state = self.truncation.state
+        applied = self.scratch.applied
+        options = solver.options
+        joint.prepare(self.body, self._pos, self._pos_prev, cloth, errors, True)
+        refresh = joint.project(self.body, self._pos, state.displacement, True, cloth, state, applied)
+        age = 1
+        for k in range(self._iterations):
+            if refresh or (joint.interval is not None and age >= joint.interval):
+                refresh = True
+                age = 0
+            joint.prepare(self.body, self._pos, self._pos_prev, cloth, errors, refresh)
+            self._query(self._pos)
+            self._particle_contact_forces()
+            joint.pressure(self.forces.buffers.body_contact, self._dt, self.friction, self.epsilon)
+            cloth.force(
+                self._pos,
+                self._pos_prev,
+                self.forces.buffers.self_contact,
+                dt=self._dt,
+                ke=options.soft_contact_ke,
+                kd=options.soft_contact_kd,
+                mu=options.soft_contact_mu,
+                friction_epsilon=self.epsilon,
+            )
+            self._launch_inputs[k == 0]()
+            self._network()
+            update = self.optimizer.evaluate_update(solver.nedo_info.particles)
+            refresh = joint.project(self.body, self._pos, update, False, cloth, state, applied)
+            age += 1
+            with without_fast_math():
+                self.optimizer.commit(solver.nedo_info.particles, applied, math.log(joint.trunc.max_displacement))
+        self._launch_end()

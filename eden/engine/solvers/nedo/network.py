@@ -463,7 +463,10 @@ def _kernel_forward(
                 change = magnitude
             new_log_scale[g, b, s] = log_scale[g, b, s] + change
         else:
-            new_log_scale[g, b, s] = log_scale[g, b, s] + qd.f32(2.0) * qd.tanh(qd.f32(0.5) * acc) - qd.f32(1.0)
+            value = log_scale[g, b, s] + qd.f32(2.0) * qd.tanh(qd.f32(0.5) * acc) - qd.f32(1.0)
+            if qd.static(sizes.scales == 3):
+                value = qd.max(value, qd.f32(-20.0))
+            new_log_scale[g, b, s] = value
 
 
 # ----------------------------------------------------------------------------------------------------------------

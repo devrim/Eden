@@ -19,6 +19,34 @@ from pydantic import Field, StrictBool, model_validator
 from eden.engine.solvers.nedo import materials as nedo_materials
 
 
+class NedoMesh(Morph):
+    """World-space ClothMesh or SolidMesh. Arrays carry the material, rest pose, pins and velocity.
+
+    Optional initial_positions are independent of rest geometry, e.g. a flattened solid.
+    """
+
+    mesh: Any
+    initial_positions: Any = None
+
+    @model_validator(mode="after")
+    def _check_arrays(self):
+        import numpy as np
+
+        from eden.engine.solvers.nedo.model import ClothMesh, SolidMesh
+
+        if not isinstance(self.mesh, (ClothMesh, SolidMesh)):
+            gs.raise_exception(f"NedoMesh requires ClothMesh or SolidMesh, got {type(self.mesh).__name__}.")
+        if not np.allclose(self.pos, 0) or not np.allclose(self.quat, (1, 0, 0, 0)):
+            gs.raise_exception("NedoMesh takes world-space coordinates. Apply the transform to the input vertices.")
+        if self.initial_positions is not None:
+            initial = np.asarray(self.initial_positions, dtype=np.float32)
+            if initial.shape != self.mesh.positions.shape or not np.isfinite(initial).all():
+                gs.raise_exception(
+                    f"Expected finite initial_positions of shape {self.mesh.positions.shape}, got {initial.shape}."
+                )
+        return self
+
+
 class NedoClothGrid(Morph):
     """
     A planar cloth of ``dim_x`` by ``dim_y`` cells in its local XY plane: Newton's ``ModelBuilder.add_cloth_grid``.
@@ -161,7 +189,7 @@ class NedoClothSpec(_NedoSpec):
 
     Parameters
     ----------
-    morph : NedoClothGrid | Mesh
+    morph : NedoClothGrid | NedoMesh | Mesh
         The triangles of the cloth: a :class:`NedoClothGrid`, or a surface mesh (``gs.morphs.Mesh``) whose vertices are
         welded by position and placed as Newton's ``add_cloth_mesh`` places them (scaled, rotated about the mesh
         origin, moved).
@@ -171,7 +199,7 @@ class NedoClothSpec(_NedoSpec):
         See ``_NedoSpec``.
     """
 
-    _morph_types: ClassVar[tuple[type[Morph], ...]] = (NedoClothGrid, gs.morphs.Mesh)
+    _morph_types: ClassVar[tuple[type[Morph], ...]] = (NedoClothGrid, NedoMesh, gs.morphs.Mesh)
 
     material: nedo_materials.NedoCloth = Field(default_factory=nedo_materials.NedoCloth)
 
@@ -181,7 +209,7 @@ class NedoSolidSpec(_NedoSpec):
 
     Parameters
     ----------
-    morph : NedoSoftGrid | Mesh
+    morph : NedoSoftGrid | NedoMesh | Mesh
         The volume of the solid: a :class:`NedoSoftGrid`, or a closed surface mesh (``gs.morphs.Mesh``)
         tetrahedralized with Genesis' ``mesh_to_elements`` and placed as Newton's ``add_soft_mesh`` places it.
     material : NedoElastic
@@ -190,7 +218,7 @@ class NedoSolidSpec(_NedoSpec):
         See ``_NedoSpec``.
     """
 
-    _morph_types: ClassVar[tuple[type[Morph], ...]] = (NedoSoftGrid, gs.morphs.Mesh)
+    _morph_types: ClassVar[tuple[type[Morph], ...]] = (NedoSoftGrid, NedoMesh, gs.morphs.Mesh)
 
     material: nedo_materials.NedoElastic = Field(default_factory=nedo_materials.NedoElastic)
 

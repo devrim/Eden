@@ -790,7 +790,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         n_envs = self.n_envs_
         particles = self.nedo_state.particles
         # The arrays hold the environment last: (n_particles, n_envs, 3)
-        pos, vel = self._model.particle_q, self._model.particle_qd
+        pos = np.concatenate([e.init_pos for e in self._entities if isinstance(e, NedoEntity)]).astype(np.float32)
+        vel = self._model.particle_qd
         particles.pos.from_numpy(np.ascontiguousarray(np.broadcast_to(pos[:, None], (len(pos), n_envs, 3))))
         particles.vel.from_numpy(np.ascontiguousarray(np.broadcast_to(vel[:, None], (len(vel), n_envs, 3))))
         particles.external_force.fill(0.0)

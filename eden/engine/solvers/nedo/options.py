@@ -112,8 +112,12 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
     scale_by : str, optional
         The particles that share one gradient RMS and one step scale: "object" (one entity) or "world" (one
         environment). Defaults to "object".
+    checkpoint_format : str, optional
+        "standalone" uses the zhojyu/nedo three-axis weights, world-space features and persistent history.
+    damping_rate : float, optional
+        Exponential velocity decay rate per second for deformable particles.
     checkpoint : str, optional
-        The NeDO deformable weights, a file in the newton-neural checkpoint format: a local path, or a repo path of the
+        The NeDO deformable weights, a file in the selected checkpoint format, a local path, or a repo path of the
         Hub dataset Kashu7100/eden_policies, downloaded on first use. Defaults to "nedo/nedo_deformable.pt", newton-neural
         PR 8's file.
     network_backend : str, optional
@@ -195,6 +199,9 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
     dat_init_max_passes: PositiveInt = 8
     history_at_step_start: Literal["clear", "carry", "keep_scale", "reset_scale"] = "clear"
     scale_by: Literal["object", "world"] = "object"
+    # Standalone NeDO uses three world-space scales and carries history across time steps.
+    checkpoint_format: Literal["newton", "standalone"] = "newton"
+    damping_rate: NonNegativeFloat = 0.0
     checkpoint: str = "nedo/nedo_deformable.pt"
     network_backend: Literal["auto", "quadrants", "triton"] = "auto"
     precision: Literal["auto", "fp32", "tf32"] = "auto"

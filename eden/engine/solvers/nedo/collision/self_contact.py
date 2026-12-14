@@ -457,6 +457,7 @@ class SelfContactSizes(Config):
     rev_scan_block: int
     rev_scan_blocks: int
     span_cap: int = SPAN_CAP
+    cross_split: int = 0
 
 
 class NedoSelfContactTopology(Data, kind=DataKind.CONSTANT):
@@ -792,7 +793,10 @@ def _vt_pair(
     i0 = topology.tri_indices[t, 0]
     i1 = topology.tri_indices[t, 1]
     i2 = topology.tri_indices[t, 2]
-    if v != i0 and v != i1 and v != i2:
+    allowed = True
+    if qd.static(sizes.cross_split > 0):
+        allowed = (v < sizes.cross_split) != (i0 < sizes.cross_split)
+    if allowed and v != i0 and v != i1 and v != i2:
         u1 = pos[i0, b]
         u2 = pos[i1, b]
         u3 = pos[i2, b]
@@ -836,7 +840,10 @@ def _ee_pair(
     a1 = topology.edge_vertices[e, 1]
     b0 = topology.edge_vertices[f, 0]
     b1 = topology.edge_vertices[f, 1]
-    if a0 != b0 and a0 != b1 and a1 != b0 and a1 != b1:
+    allowed = True
+    if qd.static(sizes.cross_split > 0):
+        allowed = (a0 < sizes.cross_split) != (b0 < sizes.cross_split)
+    if allowed and a0 != b0 and a0 != b1 and a1 != b0 and a1 != b1:
         pb0 = pos[b0, b]
         pb1 = pos[b1, b]
         # Nested, not `and`: quadrants evaluates both operands, and the filter search costs a loop
@@ -1885,7 +1892,13 @@ def func_self_contact_force(
                         eps_u,
                         edge_parallel_epsilon,
                     )
-            for k in range(qd.min(pairs.vt_count[p, b], sizes.vt_capacity)):
+            # In a cross-only pass the cloth already has nearest-body forces.
+            # Keep cloth-vertex/body-face pairs for DAT only. Body forces are discarded.
+            count = qd.min(pairs.vt_count[p, b], sizes.vt_capacity)
+            if qd.static(sizes.cross_split > 0):  # noqa: SIM102 - specialize the unpartitioned kernel
+                if p < sizes.cross_split:
+                    count = 0
+            for k in range(count):
                 acc += func_self_contact_vt_contribution(
                     topology, pairs, pos, pos_prev, p, k, 0, b, contact_penalty, dt, band, ke, kd, mu, eps_u
                 )
@@ -2078,6 +2091,7 @@ class SelfContact:
         broadphase: str = "auto",
         query_lanes: int | None = None,
         force_storage: str = "auto",
+        cross_split: int = 0,
     ):
         if broadphase not in BROADPHASES:
             raise ValueError(f"broadphase is {broadphase!r}; it must be one of {list(BROADPHASES)}.")
@@ -2135,6 +2149,7 @@ class SelfContact:
             for name, n in (("tri", tri_buckets), ("edge", edge_buckets), ("rev", topology.tri_count))
         }
         self.sizes = SelfContactSizes(
+            cross_split=cross_split,
             particles=topology.particle_count,
             tris=topology.tri_count,
             edges=topology.edge_count,

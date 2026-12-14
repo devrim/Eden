@@ -28,7 +28,7 @@ from genesis.utils import mesh as gs_mesh
 from eden.engine.solvers.nedo import morphs as nedo_morphs
 from eden.engine.solvers.nedo import rigid_model
 from eden.engine.solvers.nedo.model import ClothMesh, SolidMesh
-from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoSoftGrid
+from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoMesh, NedoSoftGrid
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
@@ -60,8 +60,16 @@ class NedoEntity(Entity):
         self._idx_in_solver = idx_in_solver
         self._particle_start = particle_start
         try:
-            mesh = self._make_mesh()
-        except ValueError as error:
+            if isinstance(self._morph, NedoMesh):
+                mesh = self._morph.mesh
+                expected = ClothMesh if isinstance(self, NedoClothEntity) else SolidMesh
+                if not isinstance(mesh, expected):
+                    raise TypeError(
+                        f"{type(self.material).__name__} requires {expected.__name__}, got {type(mesh).__name__}."
+                    )
+            else:
+                mesh = self._make_mesh()
+        except (TypeError, ValueError) as error:
             gs.raise_exception_from(f"NeDO entity '{self.name}' cannot be simulated: {error}", error)
         self._mesh = self._fix_particles(mesh, self._spec.fixed_particles)
 
@@ -206,6 +214,8 @@ class NedoEntity(Entity):
     @property
     def init_pos(self) -> np.ndarray:
         """(n_particles, 3) initial positions in m, where a reset puts the particles back."""
+        if isinstance(self._morph, NedoMesh) and self._morph.initial_positions is not None:
+            return np.asarray(self._morph.initial_positions, dtype=np.float32)
         return self._mesh.positions
 
     @property

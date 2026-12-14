@@ -1,0 +1,161 @@
+"""Finite-stiffness garment seams and material points on animated body triangles."""
+
+import numpy as np
+import quadrants as qd
+import torch
+from scipy import sparse
+
+from eden.engine.solvers.nedo.collision.self_contact import SelfContactTopology
+
+
+def stitched_topology(model, rings, seams, ratios):
+    """Filter contacts through seams without merging the particles in the mechanics graph."""
+    n = len(model.particle_q)
+    # Endpoint seams identify two vertices. An interior seam inserts a vertex into
+    # the incidence of its partner edge and each triangle incident on that edge.
+    endpoint = (ratios == 0) | (ratios == 1)
+    i, j, k = seams[endpoint].T
+    partners = np.where(ratios[endpoint] == 0, j, k)
+    graph = sparse.coo_matrix((np.ones(len(i)), (i, partners)), shape=(n, n))
+    count, group = sparse.csgraph.connected_components(graph, directed=False)
+    inserts = {}
+    for v, a, b in group[seams[~endpoint]]:
+        inserts.setdefault(tuple(sorted((a, b))), set()).add(v)
+
+    def incidence(elements):
+        ids = group[elements]
+        row = np.repeat(np.arange(len(ids)), ids.shape[1]).tolist()
+        col = ids.ravel().tolist()
+        for r, corners in enumerate(ids):
+            for a, b in zip(corners, (*corners[1:], corners[0]), strict=True):
+                for v in inserts.get(tuple(sorted((a, b))), ()):
+                    row.append(r)
+                    col.append(v)
+        return sparse.csr_matrix((np.ones(len(row), bool), (row, col)), shape=(len(ids), count))
+
+    edges = incidence(model.edge_indices[:, 2:])
+    faces = incidence(model.tri_indices)
+    near = sparse.eye(count, format="csr", dtype=bool)
+    adjacency = edges.T @ edges
+    for _ in range(rings - 1):
+        near = near + near @ adjacency
+
+    def extra(matrix):
+        return {r: set(cols) for r, cols in enumerate(matrix.tolil().rows) if cols}
+
+    return SelfContactTopology.from_model(
+        model,
+        threshold=1,
+        external_vertex_triangle_map=extra(near[group] @ faces.T),
+        external_edge_edge_map=extra(edges @ near @ edges.T),
+    )
+
+
+@qd.kernel
+def _seam_force(
+    pos: qd.Tensor,
+    out: qd.Tensor,
+    ptr: qd.types.ndarray(),
+    entries: qd.types.ndarray(),
+    ids: qd.types.ndarray(),
+    ratio: qd.types.ndarray(),
+    stiffness: qd.f32,
+):
+    # One thread per particle, gathering all three roles in source order. No floating atomics.
+    for v in range(ptr.shape[0] - 1):
+        force = qd.Vector.zero(qd.f32, 3)
+        for t in range(ptr[v], ptr[v + 1]):
+            code = entries[t]
+            r, role = code // 3, code % 3
+            u = ratio[r]
+            i, j, k = ids[r, 0], ids[r, 1], ids[r, 2]
+            residual = pos[i, 0] - pos[j, 0] - u * (pos[k, 0] - pos[j, 0])
+            weight = qd.f32(1.0)
+            if role == 1:
+                weight = u - 1
+            if role == 2:
+                weight = -u
+            force -= stiffness * weight * residual
+        out[v, 0] += force
+
+
+@qd.kernel
+def _attachment_force(
+    pos: qd.Tensor,
+    body: qd.Tensor,
+    out: qd.Tensor,
+    ptr: qd.types.ndarray(),
+    ids: qd.types.ndarray(),
+    weights: qd.types.ndarray(),
+    offset: qd.types.ndarray(),
+    stiffness: qd.f32,
+):
+    for v in range(ptr.shape[0] - 1):
+        force = qd.Vector.zero(qd.f32, 3)
+        for r in range(ptr[v], ptr[v + 1]):
+            a, b, c = body[ids[r, 0], 0], body[ids[r, 1], 0], body[ids[r, 2], 0]
+            edge = b - a
+            u = edge / qd.max(edge.norm(), qd.f32(1.0e-12))
+            cross = edge.cross(c - a)
+            n = cross / qd.max(cross.norm(), qd.f32(1.0e-12))
+            target = weights[r, 0] * a + weights[r, 1] * b + weights[r, 2] * c
+            target += offset[r, 0] * u + offset[r, 1] * n.cross(u) + offset[r, 2] * n
+            force += stiffness * (target - pos[v, 0])
+        out[v, 0] += force
+
+
+class GarmentConstraints:
+    """CSR rows for the source garment.npz schema, indexed in the original vertex order."""
+
+    def __init__(self, data, n, body_count, plan, device):
+        def tensor(x, dtype=torch.float32):
+            return torch.as_tensor(np.ascontiguousarray(x), device=device, dtype=dtype)
+
+        def ids(key, width, limit):
+            a = np.asarray(data[key])
+            if a.ndim != 2 or a.shape[1] != width or a.dtype.kind not in "iu" or (a < 0).any() or (a >= limit).any():
+                raise ValueError(f"{key} must hold rows of {width} indices in [0, {limit}), got shape {a.shape}.")
+            return a.astype(np.int32)
+
+        def csr(row):
+            ptr = np.r_[0, np.cumsum(np.bincount(row, minlength=n))]
+            return tensor(ptr, torch.int32), np.argsort(row, kind="stable")
+
+        self.seam = self.attachment = None
+        if len(data.get("stitch_indices", ())):
+            self.seams = ids("stitch_indices", 3, n)
+            self.ratios = np.asarray(data["stitch_ratio"]).reshape(-1)
+            if len(self.seams) != len(self.ratios) or not ((self.ratios >= 0) & (self.ratios <= 1)).all():
+                raise ValueError("Expected a stitch_ratio in [0, 1] for every stitch_indices row.")
+            ptr, order = csr(self.seams.ravel())
+            self.seam = (
+                ptr,
+                tensor(order, torch.int32),
+                tensor(self.seams, torch.int32),
+                tensor(self.ratios),
+                float(plan["stitch_stiffness"]),
+            )
+        if plan.get("attachment_stiffness", 0):
+            cloth = np.asarray(data["cloth_vertex_ids"]).reshape(-1)
+            if cloth.dtype.kind not in "iu" or (cloth < 0).any() or (cloth >= n).any():
+                raise ValueError(f"cloth_vertex_ids must be indices in [0, {n}).")
+            ptr, order = csr(cloth)
+            links = ids("body_vertex_ids", 3, body_count)
+            bary, offset = data["barycentric"], data["local_offset"]
+            if any(x.shape != (len(cloth), 3) for x in (links, bary, offset)) or not np.isfinite([bary, offset]).all():
+                raise ValueError(
+                    "Each attachment requires one body triangle, barycentric triple and finite local offset."
+                )
+            self.attachment = (
+                ptr,
+                tensor(links[order], torch.int32),
+                tensor(bary[order]),
+                tensor(offset[order]),
+                float(plan["attachment_stiffness"]),
+            )
+
+    def apply(self, pos, body, out):
+        if self.seam is not None:
+            _seam_force(pos, out, *self.seam)
+        if self.attachment is not None:
+            _attachment_force(pos, body, out, *self.attachment)

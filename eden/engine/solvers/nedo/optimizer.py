@@ -89,7 +89,7 @@ CHUNK_ROWS = 128
 #: Threads per block of the frame fit on a GPU.
 FRAME_THREADS = 64
 #: Step scales per group of NeDO deformable (the network's ``scale_size``).
-SCALE_SIZE = 1
+SCALE_SIZE = Size("scales")
 #: Values of ``initialization`` (``NedoOptions.initialization``), and the code each kernel branches on.
 INITIALIZATIONS = {"inertia-full": 0, "inertia-adaptive": 1, "inertia-velocity-only": 2}
 #: Values of ``history_at_step_start``: (clear the stored vectors, reset the log step scale) at the first iteration.
@@ -201,6 +201,8 @@ class NedoOptimizerSizes(Config):
     threads: int
     rows_per_thread: int
     exact_fma: bool
+    scales: int
+    velocity_decay_bits: int
 
 
 def _row_major(*arrays_and_ndims) -> dict:
@@ -576,7 +578,7 @@ def func_nedo_history_at_step_start(
             history.last_update[i_p, i_b] = qd.Vector.zero(qd.f32, 3)
         if qd.static(reset_scale):  # noqa: SIM102 (a static branch around a run-time one)
             if i_p < sizes.groups:
-                for i_s in qd.static(range(SCALE_SIZE)):
+                for i_s in qd.static(range(sizes.scales)):
                     history.log_scale[i_p, i_s, i_b] = graph.initial_log_scale[None]
 
 
@@ -626,7 +628,11 @@ def func_nedo_evaluate_inputs(
         for i in range(qd.static(sizes.particles * sizes.envs)):
             i_p = i // sizes.envs
             i_b = i % sizes.envs
-            scratch.frames[i_p, i_b] = func_nedo_fit_frame(sizes, graph, positions, i_p, i_b)
+            if qd.static(sizes.scales == 3):
+                # The standalone checkpoint sees world-space vectors, including on collapsed tets.
+                scratch.frames[i_p, i_b] = qd.Matrix.identity(qd.f32, 3)
+            else:
+                scratch.frames[i_p, i_b] = func_nedo_fit_frame(sizes, graph, positions, i_p, i_b)
 
     # 1. gradient, chunk peak and free count
     qd.loop_config(block_dim=sizes.threads)
@@ -717,7 +723,7 @@ def func_nedo_evaluate_inputs(
         if t == 0 and i_c == begin:
             scratch.scaled_squares[i_g, i_b] = total
             scratch.rms[i_g, i_b] = rms
-            for i_s in qd.static(range(SCALE_SIZE)):
+            for i_s in qd.static(range(sizes.scales)):
                 scratch.log_scale[i_g, i_b, i_s] = history.log_scale[i_g, i_s, i_b]
         scale = func_nedo_at_least(qd.exp(history.log_scale[i_g, 0, i_b]), qd.f32(TINY))
         first = graph.chunk_start[i_c]
@@ -739,7 +745,10 @@ def func_nedo_evaluate_inputs(
                 for c in qd.static(range(3)):
                     scratch.features[i_p, i_b, c] = func_nedo_soft_clip(local_gradient[c])
                     scratch.features[i_p, i_b, 3 + c] = func_nedo_soft_clip(local_last[c])
-                    scratch.features[i_p, i_b, 6 + c] = func_nedo_soft_clip(local_update[c] / scale)
+                    component_scale = scale
+                    if qd.static(sizes.scales == 3):
+                        component_scale = func_nedo_at_least(qd.exp(history.log_scale[i_g, c, i_b]), qd.f32(TINY))
+                    scratch.features[i_p, i_b, 6 + c] = func_nedo_soft_clip(local_update[c] / component_scale)
 
 
 @qd.kernel(graph=True)
@@ -782,6 +791,9 @@ def func_nedo_evaluate_update(
                 ],
                 dt=qd.f32,
             )
+            if qd.static(sizes.scales == 3):
+                for c in qd.static(range(3)):
+                    step[c] = qd.exp(scratch.new_log_scale[graph.group[i_p], i_b, c]) * scratch.direction[i_p, i_b, c]
             frame = scratch.frames[i_p, i_b]
             for r in qd.static(range(3)):
                 proposed[r] = frame[r, 0] * step[0] + frame[r, 1] * step[1] + frame[r, 2] * step[2]
@@ -863,7 +875,7 @@ def func_nedo_commit(
             flag = qd.max(flag, scratch.chunk_flag[j, i_b])
             j = j + sizes.threads
         flag = func_nedo_block_reduce(flag, t, sizes, qd.i32, "max")
-        for i_s in qd.static(range(SCALE_SIZE)):
+        for i_s in qd.static(range(sizes.scales)):
             if not func_nedo_is_finite(scratch.new_log_scale[i_g, i_b, i_s]):
                 flag = 1
         first = graph.chunk_start[i_c]
@@ -880,7 +892,7 @@ def func_nedo_commit(
                     history.last_update[i_p, i_b] = scratch.stored[i_p, i_b]
         if t == 0 and i_c == begin:
             scratch.flag[i_g, i_b] = flag
-            for i_s in qd.static(range(SCALE_SIZE)):
+            for i_s in qd.static(range(sizes.scales)):
                 if flag != 0:
                     history.log_scale[i_g, i_s, i_b] = graph.initial_log_scale[None]
                 else:
@@ -948,6 +960,8 @@ def func_nedo_initialize(
             h = dt[None]
             g = qd.cast(gravity[i_b], qd.f32)
             v = vel[i_p, i_b]
+            if qd.static(sizes.velocity_decay_bits != 0x3F800000):
+                v = v * qd.bit_cast(qd.i32(sizes.velocity_decay_bits), qd.f32)
             vel_new = v + (g + external_force[i_p, i_b] * inv_mass) * h
             inertia[i_p, i_b] = x + vel_new * h
             if qd.static(initialization == 0):
@@ -1047,7 +1061,7 @@ def kernel_nedo_optimizer_reset(
             history.last_update[i_p, i_b] = qd.Vector.zero(qd.f32, 3)
             history.adaptive_scale[i_p, i_b] = qd.f32(0.0)
             if i_p < sizes.groups:
-                for i_s in qd.static(range(SCALE_SIZE)):
+                for i_s in qd.static(range(sizes.scales)):
                     history.log_scale[i_p, i_s, i_b] = graph.initial_log_scale[None]
 
 
@@ -1090,6 +1104,8 @@ class NedoOptimizer:
         initial_log_scale: float,
         initialization: str = "inertia-adaptive",
         history_at_step_start: str = "clear",
+        scales: int = 1,
+        velocity_decay: float = 1.0,
         chunk_rows: int | None = None,
     ):
         group = np.asarray(group, dtype=np.int64).ravel()
@@ -1140,7 +1156,11 @@ class NedoOptimizer:
         else:
             threads = 1 << (min(chunk_rows, CHUNK_ROWS) - 1).bit_length()
         largest_chunk = int(chunk_count.max()) if len(chunk_count) else 0
+        if scales not in (1, 3):
+            raise ValueError(f"Expected one local or three world scales, got {scales}.")
         self.sizes = NedoOptimizerSizes(
+            scales=scales,
+            velocity_decay_bits=int(np.float32(velocity_decay).view(np.int32)),
             particles=node_count,
             envs=self.n_envs,
             groups=topology.group_count,
@@ -1150,6 +1170,7 @@ class NedoOptimizer:
             exact_fma=gs.backend == gs.cpu,
         )
         sizes = {
+            "scales": scales,
             "particles": node_count,
             "envs": self.n_envs,
             "groups": topology.group_count,
@@ -1164,9 +1185,9 @@ class NedoOptimizer:
             sizes=sizes_of("particles", "groups", "group_chunks", "graph_edges"),
             values={"initial_log_scale": self.initial_log_scale},
         )
-        history = NedoOptimizerHistory(sizes=sizes_of("particles", "envs", "groups"), layout=_HISTORY_LAYOUT)
+        history = NedoOptimizerHistory(sizes=sizes_of("scales", "particles", "envs", "groups"), layout=_HISTORY_LAYOUT)
         scratch = NedoOptimizerScratch(
-            sizes=sizes_of("particles", "envs", "groups", "group_chunks"), layout=_SCRATCH_LAYOUT
+            sizes=sizes_of("scales", "particles", "envs", "groups", "group_chunks"), layout=_SCRATCH_LAYOUT
         )
         if node_count:
             graph.source.from_numpy(source.astype(np.int32))

@@ -1,5 +1,6 @@
 """NeDO, the Neural Dynamics Optimizer solver, hosted by Eden on stock Genesis.
 
+The optional standalone inference runner is documented in STANDALONE.md.
 A port to quadrants of the particle side of ``SolverNeDO`` from newton-physics/newton-neural pull request 8 (head
 ``64911417``, Apache-2.0): the step of Newton's ``SolverVBD`` whose iterations are a force pass and a learned
 optimizer (NeDO deformable) for cloth and tetrahedral solids, coupled one way to Genesis' rigid bodies.
@@ -26,6 +27,9 @@ _LAZY_NAMES = {
     "NedoCloth": "eden.engine.solvers.nedo.materials",
     "NedoClothEntity": "eden.engine.solvers.nedo.entity",
     "NedoClothGrid": "eden.engine.solvers.nedo.specs",
+    "NedoMesh": "eden.engine.solvers.nedo.specs",
+    "ClothMesh": "eden.engine.solvers.nedo.model",
+    "SolidMesh": "eden.engine.solvers.nedo.model",
     "NedoClothSpec": "eden.engine.solvers.nedo.specs",
     "NedoColliderContact": "eden.engine.solvers.nedo.options",
     "NedoElastic": "eden.engine.solvers.nedo.materials",
@@ -60,4 +64,4 @@ def __dir__() -> list[str]:
     return sorted({*globals(), *_LAZY_NAMES})
 
 
-__all__ = sorted(_LAZY_NAMES)
+__all__ = sorted(_LAZY_NAMES)  # noqa: PLE0605

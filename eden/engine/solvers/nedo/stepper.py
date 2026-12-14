@@ -935,13 +935,24 @@ class NedoLearnedStepper(NedoStepper):
         if solver.n_particles:
             self._build_particles(solver, backend, precision)
 
+    def _contact_topology(self, model, threshold):
+        return SelfContactTopology.from_model(model, threshold=threshold)
+
     def _build_particles(self, solver: "NedoSolver", backend: str, precision: str) -> None:
         """The modules of the particles' step, their registration and the bound launches."""
         options = solver.options
         model = solver.model
         n_envs = solver.n_envs_
-        weights = self._load_checkpoint(options.checkpoint, "NeDODeformable", "checkpoint")
-        self._shape_contacts = self.rigid is not None and self.rigid.shape_contacts is not None
+        standalone = options.checkpoint_format == "standalone"
+        if standalone:
+            from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
+
+            weights = load_standalone_checkpoint(fetch_nedo_weights(options.checkpoint))
+        else:
+            weights = self._load_checkpoint(options.checkpoint, "NeDODeformable", "checkpoint")
+        self._shape_contacts = self._shape_contacts or (
+            self.rigid is not None and self.rigid.shape_contacts is not None
+        )
 
         self.forces = NedoForcePass(
             model,
@@ -954,12 +965,14 @@ class NedoLearnedStepper(NedoStepper):
             n_envs,
             weights.initial_log_scale[0],
             initialization=options.initialization,
-            history_at_step_start=options.history_at_step_start,
+            scales=weights.settings["scale_size"],
+            velocity_decay=math.exp(-options.damping_rate * self._dt),
+            history_at_step_start="carry" if standalone else options.history_at_step_start,
         )
         if solver.n_colliders > 0:
             self.body_contacts = NedoBodyContacts(solver)
         if options.enable_self_contact:
-            topology = SelfContactTopology.from_model(model, threshold=options.topological_contact_filter_threshold)
+            topology = self._contact_topology(model, options.topological_contact_filter_threshold)
             self.self_contact = SelfContact(
                 topology,
                 n_envs,
@@ -1021,6 +1034,10 @@ class NedoLearnedStepper(NedoStepper):
         """The network backend and precision the options ask for on this Genesis backend."""
         on_cuda = gs.backend == gs.cuda
         backend = options.network_backend
+        if options.checkpoint_format == "standalone":
+            if backend == "triton":
+                gs.raise_exception("Standalone NeDO requires network_backend='quadrants' or 'auto' for three scales.")
+            backend = "quadrants"
         if backend == "auto":
             backend = "triton" if (on_cuda and gs.use_ndarray) else "quadrants"
         if backend == "triton" and not on_cuda:

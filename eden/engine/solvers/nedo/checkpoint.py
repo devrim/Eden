@@ -131,7 +131,7 @@ class NedoCheckpoint:
         """Logarithm of each start step scale, ``scale_size`` values (``NeDONetwork.initial_log_scale``)."""
         rotational = self.settings["initial_rotational_scale"]
         if rotational is None:
-            return [math.log(self.settings["initial_scale"])]
+            return [math.log(self.settings["initial_scale"])] * self.settings["scale_size"]
         return [math.log(self.settings["initial_scale"]), math.log(rotational)]
 
     @property
@@ -356,3 +356,32 @@ def load_nedo_checkpoint(path: str | os.PathLike[str], model: str = "NeDODeforma
         newton=manifest.get("newton"),
         state={name: value.contiguous() for name, value in state.items()},
     )
+
+
+def load_standalone_checkpoint(path: str | os.PathLike[str]) -> NedoCheckpoint:
+    """Read zhojyu/nedo's three-axis inference weights without converting or averaging the scale head."""
+    path = Path(path)
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("network"), dict):
+        raise TypeError(f"{path}: expected standalone NeDO network and config. Use a released standalone .pt file.")
+    config = payload.get("config", {})
+    network = config.get("network") if isinstance(config, dict) else None
+    if not isinstance(network, dict) or network.get("width") != 96 or network.get("depth") != 1:
+        raise ValueError(f"{path}: expected a width 96, depth 1 standalone network, got {network!r}.")
+    scale = network.get("initial_scale")
+    if type(scale) not in (int, float) or not math.isfinite(scale) or scale <= 0:
+        raise ValueError(f"{path}: expected finite positive initial_scale, got {scale!r}.")
+    settings = {
+        "width": 96,
+        "depth": 1,
+        "input_size": 9,
+        "vector_size": 3,
+        "scale_size": 3,
+        "initial_scale": scale,
+        "initial_rotational_scale": None,
+        "scale_carry_ratio": None,
+        "history_window": 1,
+        "scale_response": "original",
+    }
+    check_state(path, payload["network"], settings)
+    return NedoCheckpoint(path, "NeDOStandalone", settings, {}, None, None, payload["network"])
