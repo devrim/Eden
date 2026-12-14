@@ -20,9 +20,8 @@ import genesis as gs
 import numpy as np
 import torch
 import trimesh
-from genesis.engine.entities.base_entity import Entity
+from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.entities.rigid_entity.description import RigidEntityDescription
-from genesis.options.surfaces import Surface
 from genesis.utils import element as gs_element
 from genesis.utils import mesh as gs_mesh
 
@@ -35,7 +34,6 @@ if TYPE_CHECKING:
     from genesis.engine.scene import Scene
 
     from eden.engine.solvers.nedo.solver import NedoSolver
-    from eden.engine.solvers.nedo.specs import NedoClothSpec, NedoRigidSpec, NedoSolidSpec
 
 
 class NedoEntity(Entity):
@@ -47,24 +45,25 @@ class NedoEntity(Entity):
     :class:`NedoSolidEntity` from the spec.
     """
 
+    _description_cls = EntityDescription
+
     def __init__(
         self,
         idx: int,
         scene: "Scene",
         solver: "NedoSolver",
-        surface: Surface,
-        spec: "NedoClothSpec | NedoSolidSpec",
+        desc: EntityDescription,
         idx_in_solver: int,
         particle_start: int,
     ):
-        super().__init__(idx, scene, solver, surface, spec)
+        super().__init__(idx, scene, solver, desc)
         self._idx_in_solver = idx_in_solver
         self._particle_start = particle_start
         try:
             mesh = self._make_mesh()
         except ValueError as error:
             gs.raise_exception_from(f"NeDO entity '{self.name}' cannot be simulated: {error}", error)
-        self._mesh = self._fix_particles(mesh, spec.fixed_particles)
+        self._mesh = self._fix_particles(mesh, self._spec.fixed_particles)
 
     def _get_morph_identifier(self) -> str:
         return f"nedo_{type(self._morph).__name__.lower()}"
@@ -158,7 +157,7 @@ class NedoEntity(Entity):
                 f"`particle_idx` {idx.flatten().tolist()[:10]} is out of the {self.n_particles} particles of NeDO "
                 f"entity '{self.name}' [0, {self.n_particles}): it indexes the entity's own particles."
             )
-        return idx + self.particle_start
+        return idx.astype(np.int64, copy=False) + self.particle_start
 
     @gs.assert_built
     def get_pin_targets(self, particle_idx=None, envs_idx=None) -> torch.Tensor:
@@ -338,36 +337,35 @@ class NedoRigidEntity(Entity):
     environments and ``(n_envs, n_links, k)`` otherwise, ``n_links`` counting the bodies of the entity.
     """
 
+    _description_cls = RigidEntityDescription
+
     def __init__(
         self,
         idx: int,
         scene: "Scene",
         solver: "NedoSolver",
-        surface: Surface,
-        spec: "NedoRigidSpec",
+        desc: RigidEntityDescription,
         idx_in_solver: int,
         body_start: int,
-        rigid_options,
     ):
-        super().__init__(idx, scene, solver, surface, spec)
+        super().__init__(idx, scene, solver, desc)
         self._idx_in_solver = idx_in_solver
         self._body_start = body_start
         # Coordinates of the entity's revolute and prismatic joints among the solver's, set by the solver's build
         self._target_coords: torch.Tensor | None = None
-        self._description = RigidEntityDescription.resolve(self._spec, surface, rigid_options, False)
-        if self._description.equalities:
+        if self.desc.equalities:
             gs.raise_exception(
                 f"NeDO rigid entity '{self.name}' has equality constraints "
-                f"{[eq.name for eq in self._description.equalities]}, which NeDO bodies do not hold (Newton's joints "
+                f"{[eq.name for eq in self.desc.equalities]}, which NeDO bodies do not hold (Newton's joints "
                 "only). Remove them from the asset, or simulate the entity with the RigidSolver."
             )
-        links = rigid_model.authored_links(self._description)
+        links = rigid_model.authored_links(self.desc)
         material = self.material
         self._source = rigid_model.RigidEntitySource(
             name=self.name,
             entity_idx=idx_in_solver,
             links=links,
-            kinematic=spec.kinematic,
+            kinematic=self._spec.kinematic,
             ke=material.contact_ke,
             kd=material.contact_kd,
             margin=material.contact_margin,
@@ -487,7 +485,7 @@ class NedoRigidEntity(Entity):
     @property
     def description(self) -> "RigidEntityDescription":
         """The rigid description Genesis resolved from the spec."""
-        return self._description
+        return self.desc
 
     @property
     def source(self) -> "rigid_model.RigidEntitySource":

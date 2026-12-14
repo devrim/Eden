@@ -54,6 +54,8 @@ import genesis as gs
 import numpy as np
 import quadrants as qd
 import torch
+from genesis.engine.entities.base_entity import EntityDescription
+from genesis.engine.entities.rigid_entity.description import RigidEntityDescription
 from genesis.engine.render_context import (
     ArrayRef,
     DynamicMesh,
@@ -95,7 +97,6 @@ from eden.engine.solvers.nedo.rigid_model import NedoRigidModel
 from eden.engine.solvers.nedo.specs import NedoClothSpec, NedoRigidSpec, NedoSolidSpec
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import EntityDescription
     from genesis.engine.entities.rigid_entity import RigidEntity
     from genesis.options.surfaces import Surface
 
@@ -266,15 +267,15 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         if desc is not None:
             spec = desc.spec
         if isinstance(spec, NedoRigidSpec):
+            if desc is None:
+                desc = RigidEntityDescription.resolve(spec, surface, self._sim.rigid_solver._options, False)
             entity = NedoRigidEntity(
                 idx=idx,
                 scene=self._sim.scene,
                 solver=self,
-                surface=surface,
-                spec=spec,
+                desc=desc,
                 idx_in_solver=self.n_entities,
                 body_start=self._n_bodies,
-                rigid_options=self._sim.rigid_solver._options,
             )
             if entity.n_links == 0:
                 gs.raise_exception(
@@ -298,8 +299,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             idx=idx,
             scene=self._sim.scene,
             solver=self,
-            surface=surface,
-            spec=spec,
+            desc=EntityDescription(spec, surface) if desc is None else desc,
             idx_in_solver=self.n_entities,
             particle_start=self._n_particles,
         )
@@ -523,6 +523,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                         rigid_model.StaticShapeSource(
                             name=f"{entity.name}/{link.name}",
                             collider=i_collider,
+                            contype=geom.contype,
+                            conaffinity=geom.conaffinity,
                             type=geom.type,
                             data=geom.data,
                             pos=pos,

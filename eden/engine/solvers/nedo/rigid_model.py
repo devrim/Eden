@@ -234,6 +234,8 @@ class AuthoredGeom:
     data: np.ndarray | None
     pos: np.ndarray
     quat: np.ndarray
+    contype: int
+    conaffinity: int
     friction: float = 0.0
     mesh: "gs.Mesh | None" = None
 
@@ -343,11 +345,13 @@ def authored_links(description: "RigidEntityDescription") -> tuple[AuthoredLink,
         for geom in link.geoms:
             g_pos, g_quat = gu.transform_pos_quat_by_trans_quat(_f64(geom.pos), _f64(geom.quat), *move)
             data = None if geom.data is None else _f64(geom.data)
-            geoms.append(AuthoredGeom(int(geom.type), data, g_pos, g_quat, float(geom.friction)))
+            geoms.append(
+                AuthoredGeom(int(geom.type), data, g_pos, g_quat, geom.contype, geom.conaffinity, float(geom.friction))
+            )
         vgeoms = []
         for vgeom in link.vgeoms:
             g_pos, g_quat = gu.transform_pos_quat_by_trans_quat(_f64(vgeom.pos), _f64(vgeom.quat), *move)
-            vgeoms.append(AuthoredGeom(int(gs.GEOM_TYPE.MESH), None, g_pos, g_quat, mesh=vgeom.vmesh))
+            vgeoms.append(AuthoredGeom(int(gs.GEOM_TYPE.MESH), None, g_pos, g_quat, 0, 0, mesh=vgeom.vmesh))
         out.append(
             AuthoredLink(
                 name=link.name,
@@ -402,6 +406,8 @@ class StaticShapeSource:
     data: np.ndarray | None
     pos: np.ndarray
     quat: np.ndarray
+    contype: int
+    conaffinity: int
     ke: float
     kd: float
     mu: float
@@ -514,12 +520,26 @@ class _Builder:
         self.target_q = []
         self.shape = {
             k: []
-            for k in ("type", "body", "transform", "scale", "radius", "margin", "gap", "ke", "kd", "mu", "collider")
+            for k in (
+                "type",
+                "body",
+                "transform",
+                "scale",
+                "radius",
+                "margin",
+                "gap",
+                "ke",
+                "kd",
+                "mu",
+                "collider",
+                "contype",
+                "conaffinity",
+            )
         }
         self.n_articulations = 0
         self.welded_linked: set[tuple[int, int]] = set()
 
-    def add_shape(self, geo, body, transform, scale, *, ke, kd, mu, margin, gap, collider):
+    def add_shape(self, geo, body, transform, scale, *, ke, kd, mu, margin, gap, collider, contype, conaffinity):
         for key, value in (
             ("type", geo),
             ("body", body),
@@ -532,6 +552,8 @@ class _Builder:
             ("margin", margin),
             ("gap", gap),
             ("collider", collider),
+            ("contype", contype),
+            ("conaffinity", conaffinity),
         ):
             self.shape[key].append(value)
 
@@ -558,7 +580,17 @@ class _Builder:
                     g_pos, g_quat = gu.transform_pos_quat_by_trans_quat(
                         geom.pos, geom.quat, link.world_pos, link.world_quat
                     )
-                    self.add_static(owner, geom.type, geom.data, g_pos, g_quat, mu=geom.friction, **material)
+                    self.add_static(
+                        owner,
+                        geom.type,
+                        geom.data,
+                        g_pos,
+                        g_quat,
+                        mu=geom.friction,
+                        contype=geom.contype,
+                        conaffinity=geom.conaffinity,
+                        **material,
+                    )
                 welded_shapes[i_l] = list(range(start, len(self.shape["type"])))
                 continue
             if len(link.joints) > 1:
@@ -589,7 +621,16 @@ class _Builder:
                 if geo == GEO_PLANE:
                     raise ValueError(f"{owner} carries a plane, which only the world may carry. Make the plane fixed.")
                 s_pos, s_quat = gu.transform_pos_quat_by_trans_quat(np.zeros(3), rotation, geom.pos, geom.quat)
-                self.add_shape(geo, body, _transform(s_pos, s_quat), scale, mu=geom.friction, **material)
+                self.add_shape(
+                    geo,
+                    body,
+                    _transform(s_pos, s_quat),
+                    scale,
+                    mu=geom.friction,
+                    contype=geom.contype,
+                    conaffinity=geom.conaffinity,
+                    **material,
+                )
             self.body["shape_end"].append(len(self.shape["type"]))
 
     def _add_joint(self, owner, source, link, links, welded, body, parent_body):
@@ -743,6 +784,8 @@ def build_rigid_model(
                 margin=source.margin,
                 gap=source.gap,
                 collider=source.collider,
+                contype=source.contype,
+                conaffinity=source.conaffinity,
             )
         else:
             builder.add_entity(source)
@@ -776,17 +819,18 @@ def _finalize(builder: _Builder, scale_by: str) -> NedoRigidModel:
     joint_parent = ints(joint["parent"], n_bodies)
     joint_child = ints(joint["child"], n_bodies)
 
-    # Newton's `shape_contact_pairs`: every pair of shapes but those on one body (static shapes included) and those of
-    # a joint's parent and child
+    # Keep Newton's body and joint exclusions. Genesis allows contact if either geom accepts the other's type.
     shape_body = ints(shape["body"], n_shapes)
     linked = {(int(p), int(c)) for p, c in zip(joint_parent, joint_child, strict=True) if p >= 0}
     linked |= {(c, p) for p, c in linked}
     welded_linked = builder.welded_linked
+    contype, conaffinity = shape["contype"], shape["conaffinity"]
     pairs = [
         (s0, s1)
         for s0 in range(n_shapes)
         for s1 in range(s0 + 1, n_shapes)
         if shape_body[s0] != shape_body[s1]
+        and ((contype[s0] & conaffinity[s1]) or (contype[s1] & conaffinity[s0]))
         and (int(shape_body[s0]), int(shape_body[s1])) not in linked
         and (s0, int(shape_body[s1])) not in welded_linked
         and (s1, int(shape_body[s0])) not in welded_linked

@@ -895,3 +895,35 @@ def test_welded_nedo_rigid_link_collides_with_cloth_not_child_and_fixed_joint_no
         assert int(contacts.records.count.to_numpy().sum()) > 0
     finally:
         scene.destroy()
+
+
+def test_rigid_contact_pairs_respect_both_directions_of_genesis_masks():
+    scene = _scene()
+    try:
+        scene.add_entity(gs.morphs.Plane(contype=1, conaffinity=1))
+        for contype, conaffinity in ((2, 2), (4, 1), (2, 4)):
+            scene.add_entity(
+                gs.morphs.Box(size=(0.2, 0.2, 0.2), contype=contype, conaffinity=conaffinity), material=NedoRigid()
+            )
+        scene.build()
+        # Plane -> second box, third box -> first box, second box -> third box.
+        np.testing.assert_array_equal(scene.nedo_solver.rigid_model.shape_contact_pairs, [[0, 2], [1, 3], [2, 3]])
+    finally:
+        scene.destroy()
+
+
+def test_small_integer_pin_indices_do_not_wrap_into_another_cloth():
+    scene = _scene()
+    try:
+        first, second = [
+            scene.add_entity(NedoClothGrid(dim_x=19, dim_y=9, cell_x=0.1, cell_y=0.1), material=NedoCloth())
+            for _ in range(2)
+        ]
+        scene.build()
+        before = first.get_pin_targets()
+        target = torch.tensor([[2.0, 3.0, 4.0]])
+        second.set_pin_targets(target, particle_idx=np.array([100], dtype=np.uint8))
+        torch.testing.assert_close(second.get_pin_targets([100]), target)
+        torch.testing.assert_close(first.get_pin_targets(), before)
+    finally:
+        scene.destroy()
