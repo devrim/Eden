@@ -96,6 +96,7 @@ def test_episode_to_audit_record_quantizes_and_filters_padded_contacts():
     assert s0["obj_vel_mm_s"] == [200, 0, 0]
     assert s0["max_joint_torque_mn_m"] == 24000
     assert s0["actuator_work_mj"] == 50
+    assert s0["obj_quat_milli"] == [1000, 0, 0, 0]
     assert s0["upright_milli"] == 1000
     # Invalid 3rd padded contact slot must be dropped.
     assert len(s0["contacts"]) == 2
@@ -131,6 +132,7 @@ def test_upright_milli_tracks_humanoid_tilt():
         episode_id="humanoid_tilt",
     )
     assert abs(rec["steps"][0]["upright_milli"] - 866) <= 1
+    assert rec["steps"][0]["obj_quat_milli"] == [966, 0, 259, 0]
 
 
 def test_export_audit_jsonl_writes_valid_lines(tmp_path: Path):

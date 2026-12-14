@@ -40,6 +40,20 @@ def _upright_milli_from_wxyz(quat_wxyz: Sequence[float]) -> int:
     return int(round(r_zz * 1000.0))
 
 
+def _unit_quat_milli(quat_wxyz: Sequence[float]) -> list[int]:
+    """Normalize a ``(w, x, y, z)`` quaternion and quantize to exact integer milli-units."""
+    w, x, y, z = (float(quat_wxyz[0]), float(quat_wxyz[1]), float(quat_wxyz[2]), float(quat_wxyz[3]))
+    norm = math.sqrt(w * w + x * x + y * y + z * z)
+    if norm <= 1e-12:
+        return [1000, 0, 0, 0]
+    return [
+        int(round((w / norm) * 1000.0)),
+        int(round((x / norm) * 1000.0)),
+        int(round((y / norm) * 1000.0)),
+        int(round((z / norm) * 1000.0)),
+    ]
+
+
 def _unit_normal_milli(vec: Sequence[float]) -> list[int]:
     vx, vy, vz = float(vec[0]), float(vec[1]), float(vec[2])
     norm = math.sqrt(vx * vx + vy * vy + vz * vz)
@@ -207,6 +221,7 @@ def episode_to_audit_record(
                 "obj_next_pos_mm": _q_vec3(next_pos_seq[t], 1000.0),
                 "obj_vel_mm_s": _q_vec3(vel_seq[t], 1000.0),
                 "obj_next_vel_mm_s": _q_vec3(next_vel_seq[t], 1000.0),
+                "obj_quat_milli": _unit_quat_milli(quat_seq[t]) if quat_seq is not None else [1000, 0, 0, 0],
                 "obj_ang_vel_mrad_s": _q_vec3(ang_seq[t], 1000.0) if ang_seq is not None else [0, 0, 0],
                 "obj_next_ang_vel_mrad_s": _q_vec3(next_ang_seq[t], 1000.0) if next_ang_seq is not None else [0, 0, 0],
                 "upright_milli": _upright_milli_from_wxyz(quat_seq[t]) if quat_seq is not None else 1000,
