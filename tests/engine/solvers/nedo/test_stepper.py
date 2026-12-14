@@ -29,6 +29,8 @@ from tests.engine.solvers.nedo.recorded_scenes import (
     max_distance,
     nedo_step,
     run_drag,
+    step_arrays,
+    use_module_by_module_step,
     weights_path,
 )
 
@@ -350,23 +352,31 @@ def test_multipass_p4_dat_tracks_fast_cloth_and_preserves_batch_independence():
     vel[0, :, 2] = 3.0  # 25 mm/substep > 4.25 mm cap -> triggers multiple P4 refresh passes
     vel[1, :, 2] = 0.1  # 0.83 mm/substep < 4.25 mm cap -> finishes in pass 0
 
-    def run(envs, **options):
+    def run(envs, module_by_module: bool = False, **options):
         scene, solver = _cloths_on_box(n_envs=len(envs), **options)
+        if module_by_module:
+            use_module_by_module_step(scene)
         try:
             solver.set_particles_vel(vel[envs])
             for _ in range(2):
                 nedo_step(scene)
-            return solver.get_particles_pos(), solver.get_particles_vel()
+            return solver.get_particles_pos(), solver.get_particles_vel(), step_arrays(scene)
         finally:
             scene.destroy()
 
-    batch_pos, batch_vel = run([0, 1])
-    single_pass_pos, _ = run([0], dat_init_max_passes=1)
+    batch_pos, batch_vel, batch_arrays = run([0, 1])
+    ref_pos, ref_vel, ref_arrays = run([0, 1], module_by_module=True)
+    single_pass_pos, _, _ = run([0], dat_init_max_passes=1)
     # Multi-pass P4 advances fast env 0 substantially further than the 1-pass cap allows
     assert float(batch_pos[0, :, 2].mean() - single_pass_pos[0, :, 2].mean()) > 0.015
+    # Folded graph=True P4 refresh kernels match step_module_by_module bit for bit when refresh actually fires
+    differ = [name for name in ref_arrays if not np.array_equal(batch_arrays[name], ref_arrays[name], equal_nan=True)]
+    assert not differ, f"folded multi-pass P4 step differs from module-by-module in {differ}"
+    torch.testing.assert_close(batch_pos, ref_pos, rtol=0.0, atol=0.0)
+    torch.testing.assert_close(batch_vel, ref_vel, rtol=0.0, atol=0.0)
     # Batch independence: env 0 (multi-pass) and env 1 (single-pass) each match their 1-env run bit for bit
     for env in (0, 1):
-        alone_pos, alone_vel = run([env])
+        alone_pos, alone_vel, _ = run([env])
         torch.testing.assert_close(batch_pos[env], alone_pos[0], rtol=0.0, atol=0.0)
         torch.testing.assert_close(batch_vel[env], alone_vel[0], rtol=0.0, atol=0.0)
 

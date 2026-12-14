@@ -5,19 +5,22 @@ This ports ``SolverVBD._penetration_free_truncation`` (``NW/vbd:3605-3715``) for
 float32, with no float atomic.
 
 The displacement of a particle is counted from its position at the last self-contact detection, ``ref_pos``
-(Newton's ``pos_prev_collision_detection``): ``displacement`` holds the sum of the updates since then. A truncation
+(Newton's ``pos_prev_collision_detection``): ``displacement`` holds the displacement from ``ref_pos``, and
+``max_displacement`` is ``(margin + gap) * dat_conservative_bound_relaxation * 0.5`` with self-contact on and
+infinite without (:func:`max_displacement`).
 
-1. sets ``t = 1`` per particle;
-2. with self-contact, takes for each stored pair of the detection (:class:`~.self_contact.NedoSelfContactPairs`) a plane
-   between the two primitives at ``ref_pos``, placed by how fast each side moves toward it, and lowers the ``t`` of
-   each of the pair's vertices to the share of its displacement that keeps it on its side (:func:`func_planar_t`);
-   each particle keeps the smallest ``t`` of its pairs;
-3. scales each displacement by its ``t``, caps its length at ``max_displacement``, writes it back and sets
-   ``pos = ref_pos + displacement``.
+Two truncation modes share the same separating-plane solver (:func:`func_planar_truncation_from`):
 
-Step 3 shortens the whole displacement since the detection, and stays: the next iteration adds its update to the
-shortened one. ``max_displacement`` is ``(margin + gap) * dat_conservative_bound_relaxation * 0.5`` with self-contact
-on and infinite without (:func:`max_displacement`).
+- **Single-pass / P4 pass (:meth:`Truncation.truncate`, :meth:`Truncation.truncate_p4_pass`)**: builds each pair's
+  separating plane at ``ref_pos`` for ``displacement``, scales ``displacement`` by the smallest ``t`` of its pairs,
+  and caps length at ``max_displacement``. During P4 initialization with ``dat_init_max_passes > 1``, environments
+  where any particle hits ``max_displacement`` flag ``refresh_a`` / ``refresh_b`` and run masked detection + refresh
+  passes toward ``target`` (matching original NeDO's 8-pass ``prepare()``) with no host readback.
+- **Incremental P7 (:meth:`Truncation.truncate_incremental`)**: builds each pair's separating plane at the current
+  iterate ``origin`` (``pos_before``) for the iteration's update ``delta``, then clamps ``origin + t * delta`` along
+  the ray to stay inside the detection ball ``|pos - ref_pos| <= max_displacement`` (matching original NeDO's
+  ``dat.py:_apply_truncation``). This preserves intersection-freedom without trapping co-moving cloth layers behind a
+  stale P6 ``ref_pos``.
 
 Plane of a pair (``create_*_division_plane_closest_pt``, ``NW/pk:2195-2275``): a separating axis certified on the
 complete primitives at the reference, the first that keeps a gap of ``2 eps`` among Newton's candidates (closest
@@ -753,11 +756,15 @@ class Truncation:
         self, pos: qd.Tensor, next_refresh: qd.Tensor, active_envs: qd.Tensor | None = None
     ) -> None:
         """One P4 DAT pass (unmasked on pass 0, masked on refresh passes), setting ``next_refresh[b] = 1`` if any
-        particle in environment ``b`` hit ``max_displacement``.
+        particle in environment ``b`` hit ``max_displacement``. On pass 0 (``active_envs is None``), clears
+        ``next_refresh`` first; on masked passes, callers clear ``next_refresh`` via :meth:`p4_prepare_pass`.
         """
+        if self.self_contact is None:
+            raise ValueError("truncate_p4_pass requires self_contact to be enabled.")
         with without_fast_math():
             sc = self.self_contact
             if active_envs is None:
+                next_refresh.fill(0)
                 kernel_planar_truncation(sc.sizes, sc.topology_data, sc.pairs, self.state, self.relaxation)
                 kernel_apply_p4_truncation(self.sizes, self.state, pos, self.max_displacement, next_refresh)
             else:

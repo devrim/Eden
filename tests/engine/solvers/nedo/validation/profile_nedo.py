@@ -65,6 +65,9 @@ def instrument(stepper) -> None:
         ("kernel_nedo_step_start_with_bodies", "P2/P4 step start"),
         ("kernel_nedo_truncate", "P4 truncation"),
         ("kernel_nedo_self_contact_restart", "P4/P6 truncation, detection, first self-contact force"),
+        ("kernel_nedo_p4_pass0", "P4/P6 truncation, detection, first self-contact force"),
+        ("kernel_nedo_p4_refresh_pass", "P4/P6 truncation, detection, first self-contact force"),
+        ("kernel_nedo_p6_restart", "P4/P6 truncation, detection, first self-contact force"),
         ("kernel_nedo_iteration_inputs", "P7 inputs"),
         ("kernel_nedo_iteration_inputs_with_bodies", "P7 inputs"),
         ("kernel_nedo_iteration_update", "P7 update"),
@@ -77,6 +80,9 @@ def instrument(stepper) -> None:
         ("_launch_detect_pairs", "P2 self-contact detection"),
         ("_launch_truncate", "P4 truncation"),
         ("_launch_restart", "P4/P6 truncation, detection, first self-contact force"),
+        ("_launch_p4_pass0", "P4/P6 truncation, detection, first self-contact force"),
+        ("_launch_p4_refresh", "P4/P6 truncation, detection, first self-contact force"),
+        ("_launch_p6_restart", "P4/P6 truncation, detection, first self-contact force"),
         ("_launch_inputs", "P7 inputs"),
         ("_launch_update", "P7 update"),
         ("_launch_commit", "P7 commit"),
@@ -85,6 +91,8 @@ def instrument(stepper) -> None:
         launch = getattr(stepper, attribute, None)
         if isinstance(launch, dict):
             setattr(stepper, attribute, {key: _nvtx(name, call) for key, call in launch.items()})
+        elif isinstance(launch, tuple):
+            setattr(stepper, attribute, tuple(_nvtx(name, call) for call in launch))
         elif launch is not None:
             setattr(stepper, attribute, _nvtx(name, launch))
     stepper.step = _nvtx("stepper", stepper.step)

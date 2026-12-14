@@ -17,12 +17,17 @@ P4 initialization (:meth:`NedoOptimizer.initialize`): ``pos_prev`` (Newton's ``p
    mass 0) moves to its pin target (:func:`~eden.engine.solvers.nedo.solver.func_nedo_pinned_position`): its iterate,
    inertial target and reference become that position, with no displacement, so every truncation of the step leaves
    it there. The truncation then writes the iterate ``pos = reference + displacement``
-   (:class:`~eden.engine.solvers.nedo.collision.truncation.Truncation`).
+   (:class:`~eden.engine.solvers.nedo.collision.truncation.Truncation`); with self-contact and
+   ``dat_init_max_passes > 1``, environments whose inertial prediction hits ``max_displacement`` run up to
+   ``dat_init_max_passes - 1`` masked self-contact detection + truncation refresh passes toward ``target`` with no host
+   readback.
 P6 detection, with self-contact only: the pairs again at the iterate, and the reference reset to it.
 P7 ``NedoOptions.iterations`` iterations, each: the contact forces at the iterate, the force pass
    (:class:`~eden.engine.solvers.nedo.forces.NedoForcePass`); on the first iteration ``history_at_step_start``; the
-   optimizer's inputs, the network, the update; ``displacement += update``, the truncation (which writes the
-   iterate), the applied change ``pos - pos_before`` and the optimizer's commit of the history.
+   optimizer's inputs, the network, the update; truncation (without self-contact ``displacement += update``; with
+   self-contact incremental planar DAT from ``pos_before`` along ``update`` ray-clamped into ``B(ref_pos,
+   max_displacement)``), the applied change ``pos - pos_before`` and the optimizer's commit of the history (clamping
+   ``log_scale <= log(max_displacement)`` under self-contact).
 P9 the adaptive scale of the next step (``"inertia-adaptive"`` only), from the step-start velocity.
 P10 the velocity ``(pos - pos_prev) / dt``; an environment with a position that is not finite flags
    ``NEDO_NON_FINITE``, which Genesis raises at the start of the next step. A self-contact detection that drops pairs
@@ -64,8 +69,9 @@ replay), the update, and the commit (truncation, applied change, optimizer commi
 self-contact force of the next iteration). The truncation and the self-contact force compile without fast math
 (:func:`~.collision.self_contact.without_fast_math`) and a kernel has one setting, so the update and the commit are two
 kernels. Per step: with self-contact the P2 detection of the pairs; the start (body contact detection, truncation
-reference, initialization, pins); the truncation, and with self-contact the P6 detection, its reference and the first
-iteration's self-contact force in the same kernel; and the end (adaptive scale, velocity). With NeDO bodies the
+reference, initialization, pins); P4 truncation (single-pass restart when ``dat_init_max_passes == 1``, else pass 0,
+replayed masked refresh passes, and P6 detection + reference reset + first self-contact force); and the end (adaptive
+scale, velocity). With NeDO bodies the
 body modules and the particle-body contact forces launch one kernel each, and the particle inputs run without the
 collider contact forces folded in (spec 12.2; task S3.8 folds them).
 """

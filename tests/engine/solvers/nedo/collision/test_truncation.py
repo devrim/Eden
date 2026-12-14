@@ -255,8 +255,8 @@ def test_p4_refresh_pass_is_masked_per_environment():
     d1[:, 0] = 0.001  # < cap, done in pass 0
     _set(truncation.state.displacement, d0, d1)
     _set(truncation.state.target, x + d0, x + d1)
-    truncation.state.refresh_a.fill(0)
-    truncation.state.refresh_b.fill(0)
+    # Seed stale 1s in refresh_b to verify pass 0 clears it before flagging active envs
+    truncation.state.refresh_b.fill(1)
 
     truncation.truncate_p4_pass(pos, truncation.state.refresh_b)
     np.testing.assert_array_equal(truncation.state.refresh_b.to_numpy(), [1, 0])
@@ -271,6 +271,10 @@ def test_p4_refresh_pass_is_masked_per_environment():
     np.testing.assert_array_equal(truncation.state.refresh_a.to_numpy(), [1, 0])
     np.testing.assert_allclose(pos.to_numpy()[:, 0, 0] - x[:, 0], 2.0 * cap, rtol=1e-5)
     np.testing.assert_array_equal(pos.to_numpy()[:, 1], env1_after_pass0)
+
+    free = Truncation(model.particle_count, 2, None, GAMMA)
+    with pytest.raises(ValueError, match="requires self_contact"):
+        free.truncate_p4_pass(pos, free.state.refresh_b)
 
 
 # ----------------------------------------------------------------------------------------------------------------
