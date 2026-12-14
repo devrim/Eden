@@ -560,7 +560,10 @@ def _finish(
         change = 2.0 * libdevice.tanh(0.5 * control) - 1.0
     at = (g * B + b) * S + o
     old = tl.load(log_scale + at, mask=o < S, other=0.0)
-    tl.store(new_log_scale + at, old + change, mask=o < S)
+    value = old + change
+    if S == 3:
+        value = tl.maximum(value, -20.0)
+    tl.store(new_log_scale + at, value, mask=o < S)
 
 
 def _pad(value: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:

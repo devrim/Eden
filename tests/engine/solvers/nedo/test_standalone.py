@@ -1,5 +1,6 @@
 """Standalone NeDO inference, asset import, constraints and rollout tests on CPU."""
 
+import json
 import os
 from pathlib import Path
 
@@ -11,13 +12,29 @@ import trimesh
 import yaml
 
 import eden as en
-from eden.engine.solvers.nedo import ClothMesh, NedoElastic, NedoMesh, NedoOptions, SolidMesh, create_nedo_scene
+from eden.engine.solvers.nedo import (
+    ClothMesh,
+    NedoCloth,
+    NedoElastic,
+    NedoMesh,
+    NedoOptions,
+    SolidMesh,
+    create_nedo_scene,
+)
 from eden.engine.solvers.nedo.checkpoint import expected_state_shapes, load_standalone_checkpoint
 from eden.engine.solvers.nedo.collision.animated import AnimatedContact
 from eden.engine.solvers.nedo.constraints import GarmentConstraints
 from eden.engine.solvers.nedo.model import build_model
 from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology
-from eden.engine.solvers.nedo.standalone import Example, _align, _morton_order, _trajectory, load_example, rollout
+from eden.engine.solvers.nedo.standalone import (
+    Example,
+    _align,
+    _contact_capacities,
+    _morton_order,
+    _trajectory,
+    load_example,
+    rollout,
+)
 from tests.engine.solvers.nedo.test_network import run_quadrants, torch_forward
 from tests.engine.solvers.nedo.test_optimizer import vectors
 
@@ -115,7 +132,8 @@ def test_flat_bending_and_mesh_validation():
         NedoMesh(mesh=mesh, initial_positions=rest[:2])
 
 
-def test_solid_iterations_refresh_contact_reference(weights):
+@pytest.mark.parametrize("solid", [False, True])
+def test_iterations_refresh_contact_reference(weights, solid):
     # Force two translations longer than the search budget. The second must be able to
     # move beyond the first detection sphere after contacts are rebuilt.
     data = torch.load(weights, weights_only=True)
@@ -136,7 +154,11 @@ def test_solid_iterations_refresh_contact_reference(weights):
     scene = create_nedo_scene(
         nedo_options=options, sim_options=gs.options.SimOptions(gravity=(0, 0, 0)), show_viewer=False
     )
-    entity = scene.add_entity(NedoMesh(mesh=mesh), material=NedoElastic())
+    if solid:
+        entity = scene.add_entity(NedoMesh(mesh=mesh), material=NedoElastic())
+    else:
+        sheet = ClothMesh(mesh.positions[:3], np.array([[0, 1, 2]]), density=1)
+        entity = scene.add_entity(NedoMesh(mesh=sheet), material=NedoCloth())
     scene.build()
     try:
         scene.step(update_visualizer=False)
@@ -212,6 +234,7 @@ def test_export_and_reset(tmp_path, weights):
         "base_config": "base.yaml",
         "sequence": ".",
         "save_stride": 2,
+        "check_stride": 1,
         "body_motion": {"pair_contact_radius": 0.002, "pair_contact_stiffness": 1000.0},
     }
     path = tmp_path / "test.yaml"
@@ -263,6 +286,62 @@ def test_export_and_reset(tmp_path, weights):
         np.testing.assert_allclose(data["positions"][0], initial)
         np.testing.assert_allclose(data["body_positions"][-1], box.vertices + [0, 0.01, 0], atol=1e-6)
 
+    metrics = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert [row["step"] for row in metrics] == [1, 2, 3]
+    assert all(row["edge_max"] >= row["edge_p99"] > 0 for row in metrics)
+    assert all(row["energy"]["pair_contact"] >= 0 for row in metrics)
+
+    # Read the same plan without the joint projector. Fail at the final target, after two good steps.
+    del example.plan["body_motion"]
+    example.plan["solver"].update(dat=False, cuda_graph=False, initialization="inertial", iterations=2)
+    body_at = example.body_at
+    example.body_at = lambda time: body_at(time) if time < 0.025 else np.full_like(box.vertices, np.nan)
+    with pytest.raises(ValueError, match="finite frame"):
+        rollout(example, weights, tmp_path)
+    result = json.loads((tmp_path / "result.json").read_text())
+    assert result["status"] == "failed" and result["steps"] == 2
+    assert result["initialization"] == "inertia-velocity-only"
+    assert not result["cuda_graph"] and not result["dat"]
+    with np.load(tmp_path / "rollout.npz") as data:
+        np.testing.assert_array_equal(data["saved_steps"], [0, 2])
+        assert np.isfinite(data["positions"]).all()
+
+
+def test_contact_reserves():
+    mesh = ClothMesh(np.eye(3), np.array([[0, 1, 2]]), density=1)
+    config = {"grid_row_reserve": [16, 32], "graph_pair_reserve": [50, 90]}
+    assert _contact_capacities(config, mesh, 1) == (17, 32)
+    assert _contact_capacities(config | {"vt_buffer_size": 4, "ee_buffer_size": 8}, mesh, 1) == (4, 8)
+    with pytest.raises(ValueError, match="grid_row_reserve"):
+        _contact_capacities({"grid_row_reserve": [3]}, mesh, 1)
+
+
+def test_multi_step_matches_single(tmp_path, weights):
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
+    mesh = SolidMesh(vertices, np.array([[0, 1, 2, 3]]))
+    plan = {
+        "physics": {
+            "dt": 0.01,
+            "gravity": 9.81,
+            "body_contact_radius": 0.002,
+            "cloth_contact_radius": 0.002,
+            "cloth_contact_stiffness": 0,
+            "body_contact_stiffness": 0,
+            "friction_eps": 0.01,
+        },
+        "solver": {"iterations": 2, "query_radius": 0.02, "filter_rings": 2, "edge_eps": 1e-5, "dat": False},
+        "material": {"friction": 0.6},
+        "save_stride": 3,
+        "check_stride": 2,
+    }
+    example = Example(plan, mesh, vertices, np.zeros(4, dtype=int), 0.05)
+    rollout(example, weights, tmp_path / "single")
+    rollout(example, weights, tmp_path / "multi", multi_step=True)
+    with np.load(tmp_path / "single/rollout.npz") as a, np.load(tmp_path / "multi/rollout.npz") as b:
+        np.testing.assert_array_equal(b["saved_steps"], [0, 3, 5])
+        np.testing.assert_allclose(b["positions"], a["positions"], atol=1e-6)
+        assert not np.array_equal(b["positions"][0], b["positions"][-1])
+
 
 @pytest.mark.parametrize(
     "name",
@@ -296,3 +375,38 @@ def test_real_example(name, tmp_path):
         assert data["faces"].max() < data["positions"].shape[1]
         if len(data["body_faces"]):
             assert data["body_faces"].max() < data["body_positions"].shape[1]
+
+
+def test_reuse_refreshes_moving_layers(tmp_path, weights):
+    # No learned correction. The lower triangle advances 4 mm/step toward the upper one.
+    # Its first two steps stay inside the original 8.5 mm budget. Step three must
+    # rebuild at the boundary, discover the upper triangle and finish the remaining motion.
+    data = torch.load(weights, weights_only=True)
+    for value in data["network"].values():
+        value.zero_()
+    torch.save(data, weights)
+    lower = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float)
+    x = np.vstack((lower, lower + [0, 0, 0.027]))
+    velocity = np.zeros_like(x)
+    velocity[:3, 2] = 0.4
+    mesh = ClothMesh(x, np.arange(6).reshape(2, 3), density=1, velocity=velocity)
+    plan = {
+        "physics": {
+            "dt": 0.01,
+            "gravity": 0.0,
+            "body_contact_radius": 0.002,
+            "cloth_contact_radius": 0.002,
+            "cloth_contact_stiffness": 1000,
+            "body_contact_stiffness": 0,
+            "friction_eps": 0.01,
+        },
+        "solver": {"iterations": 1, "query_radius": 0.02, "filter_rings": 1, "edge_eps": 1e-5, "reuse_contacts": True},
+        "material": {"friction": 0.6},
+        "save_stride": 1,
+    }
+    example = Example(plan, mesh, x, np.repeat([0, 1], 3), 0.03)
+    rollout(example, weights, tmp_path)
+    with np.load(tmp_path / "rollout.npz") as result:
+        np.testing.assert_allclose(result["positions"][:, 0, 2], [0, 0.004, 0.008, 0.012], atol=1e-7)
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert [row["vt_max_candidates"] for row in rows] == [0, 0, 1]

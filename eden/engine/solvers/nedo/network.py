@@ -370,8 +370,7 @@ def _layer_norm(sizes: qd.template(), x: qd.template(), y: qd.template(), gain: 
             y[i, b, c] = (x[i, b, c] - mean) * rstd * gain[c] + bias[c]
 
 
-@qd.kernel(graph=True)
-def _kernel_forward(
+def _forward_impl(
     sizes: qd.template(),
     weights: NetworkWeights,
     graph: NetworkGraph,
@@ -474,6 +473,11 @@ def _kernel_forward(
 # ----------------------------------------------------------------------------------------------------------------
 
 
+func_forward = qd.func(_forward_impl)
+_kernel_forward = qd.kernel(graph=True)(_forward_impl)
+_eager_forward = qd.kernel(graph=False)(_forward_impl)
+
+
 class NedoNetwork:
     """The float32 quadrants network of one checkpoint over one graph and ``n_envs`` environments.
 
@@ -536,13 +540,14 @@ class NedoNetwork:
             scale_hidden=_array(qd.f32, (groups, envs, width)),
         )
 
+    use_graph = True
+
     def forward(self, features: qd.Tensor, log_scale: qd.Tensor, direction: qd.Tensor, new_log_scale: qd.Tensor):
         """Write ``direction`` (N, B, V) in (-1, 1) and ``new_log_scale`` (G, B, S) from ``features`` (N, B, IN) and
         ``log_scale`` (G, B, S); float32 quadrants arrays.
         """
-        _kernel_forward(
-            self.sizes, self.weights, self.graph, self.buffers, features, log_scale, direction, new_log_scale
-        )
+        launch = _kernel_forward if self.use_graph else _eager_forward
+        launch(self.sizes, self.weights, self.graph, self.buffers, features, log_scale, direction, new_log_scale)
 
 
 def _padded(values: np.ndarray) -> np.ndarray:

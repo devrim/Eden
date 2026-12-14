@@ -1,6 +1,6 @@
 # Standalone NeDO inference in Eden
 
-The runner reads the 15 example plans from [zhojyu/nedo at 8124a20](https://github.com/zhojyu/nedo/tree/8124a20d8c7964363c15894e8ec17691702f2ab3) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants. Standalone training, Warp and Triton are outside this inference path. Existing Newton checkpoints keep the default one-scale deformable path.
+The runner reads the 15 example plans from [zhojyu/nedo at 8124a20](https://github.com/zhojyu/nedo/tree/8124a20d8c7964363c15894e8ec17691702f2ab3) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants by default. The optional Triton network requires CUDA. Inference needs neither Warp nor training code. Existing Newton checkpoints keep the default one-scale deformable path.
 
 ## Run one scene
 
@@ -17,7 +17,7 @@ uv run python -m eden.engine.solvers.nedo.standalone \
 
 Add `--steps 1` to export the initial and first frames for a quick check. Omit the flag for the duration from the plan. `--backend cuda` selects the Quadrants GPU backend. Dense garment scenes and the 76,309-vertex ball require considerable memory. For the supplied plans, the runner reserves 128 vertex candidates by default, 384 for Squishy Ball, 640 for dense prescribed garments and 1,536 for the coupled Kick scene. Each edge gets twice the vertex capacity. The runner checks contact overflow and non-finite results. If a folded garment fills its contact lists, increase `vertex_contact_buffer_size` and `edge_contact_buffer_size` through the Python API.
 
-Each output directory receives `plan.yaml`, `rollout.npz` and `result.json`. The archive contains saved step numbers and times, deformable and body positions, display faces, and component labels. The last interval may be shorter than the recording stride. Use the original rendering environment with `python render.py /absolute/path/to/outputs/beam` from the standalone checkout. This export handles the teapot surface skin and the full display mesh for bodies whose hands are excluded from contact. Genesis cameras also display the embedded teapot skin and animated bodies. The body uses a separate display mesh with the same entity segmentation ID as the deformable.
+Each output directory receives `plan.yaml`, `rollout.npz`, `metrics.jsonl` and `result.json`. The archive contains saved step numbers and times, deformable and body positions, display faces, and component labels. The last interval may be shorter than the recording stride. Use the original rendering environment with `python render.py /absolute/path/to/outputs/beam` from the standalone checkout. This export handles the teapot surface skin and the full display mesh for bodies whose hands are excluded from contact. Genesis cameras also display the embedded teapot skin and animated bodies. The body uses a separate display mesh with the same entity segmentation ID as the deformable.
 
 ## Python API
 
@@ -68,11 +68,35 @@ The command checks the saved steps, times, shapes and finite coordinates. It rep
 
 Pass `--morton` or `rollout(..., morton=True)` to spatially reorder unpinned meshes for simulation. Exports keep their original vertex and face order. Pinned meshes keep their simulation order as well. The `morton` field in `result.json` indicates whether reordering ran. Changing element order can change floating-point reductions and the resulting motion.
 
+## Inference options
+
+- Leave the backend at Quadrants FP32 for reference comparisons. On CUDA with ndarray storage, `--network-backend triton` selects the fused network with TF32 products. Add `--precision fp32` to disable TF32. Mechanics and contact stay in Quadrants.
+- `solver.cuda_graph` controls replay of the particle step kernels and network. When false, the kernels use ordinary launches. With graphs enabled, `--multi-step` batches steps between export and diagnostic events for the two beams and two teapots. It uses a private scene without callbacks, changing targets or contacts. The CLI rejects unsupported scenes. Other plans use the normal scene loop.
+- The plan selects `solver.initialization` from `inertial`, `gravity` and `adaptive`. With `solver.dat: false`, self-contact forces can still run, but updates have no displacement bound. Joint body projection requires DAT.
+- With DAT, learned updates trigger a masked refresh when particles exhaust the search radius. The mask stays on the device. `solver.reuse_contacts` lets the solver keep valid pairs through initialization. Continuous unpinned rollouts without joint projection or Genesis colliders can also retain the snapshot across steps. Interactive advancement starts a new query each step so restored or edited state cannot reuse stale pairs. To isolate sensitivity to contact reuse, repeat the CLI run with `--fresh-contacts`. This overrides the plan without changing its YAML.
+- Quadrants stores pairs in fixed rows. `grid_row_reserve` sets minimum row lengths and `graph_pair_reserve` sets minimum aggregate slot counts, rounded up per row. Explicit `vt_buffer_size` and `ee_buffer_size` take precedence. The two entries correspond to vertex-triangle and edge-edge contacts. `--compact` tries default rows of 128 and 256 before applying reservations. If an implicit row overflows, the runner destroys the scene and replays once from step zero with the usual capacities. An overflow of an explicit limit is an error. See `contact_rows` and `compact` in the result for the final allocation.
+
+## Diagnostics and recovery
+
+Each `check_stride` and the final step produce a JSON line with elapsed time, edge stretch ratios and energy terms. Contact scenes also report candidate counts, dropped pairs at the last query and, when a body is present, penetration depth in millimetres. Kick includes body target errors. These diagnostics sample the accepted simulation mesh before skinning. They require host reads and affect elapsed time. They are estimates from Eden's contact geometry and force model.
+
+If advancement or measurement raises after a frame was recorded, the runner exports the recorded prefix, marks the result `failed`, records the error and re-raises it. Check `status` and compare `steps` with `requested_steps` before using an archive. This recovery handles Python exceptions and keyboard interrupts. A process kill or device crash can leave only the flushed metrics. Partial archives are for inspection and do not contain the optimizer state for resuming.
+
 ## Scope and tests
 
 - Ballet, Jump, Two Layers, Basketball, Breakdancing, Rumba and Kick use interpolated vertex trajectories. The solver refits a hierarchy per body component. It derives tangential motion from the closest point's barycentric coordinates. Rumba and Kick have finite-stiffness seams. Kick also limits cloth and body movement together. Franka replays recorded geometry including the hold.
 - Sphere uses five rotated grids, an animated sphere and a static ground mesh. Twist prescribes its end rows before each step.
-- The beams carry alternating tet properties. Both teapots use distinct starting and rest positions. Squishy Ball uses a fixed Genesis box. Standalone solid self-contact tests boundary vertices and edges, excluding internal particles. During an impact the solver refreshes contacts when a learned update reaches the displacement limit. It checks the refresh flag on the host between iterations.
-- The Quadrants network uses kernel-level graph replay on CUDA. Upstream uses a fused mixed-precision inference network and can capture multiple steps together. The port uses float32 and does not implement upstream multi-step capture, memory reservation settings or training metrics. The independent contact implementation, signed-distance queries near open boundaries and floating-point reduction order can change trajectories. Check long runs against a reference before relying on quantitative equivalence.
+- The beams carry alternating tet properties. Both teapots use distinct starting and rest positions. Squishy Ball uses a fixed Genesis box. Standalone solid self-contact tests boundary vertices and edges, excluding internal particles.
+
+Contact geometry near open boundaries and floating-point reduction order can change long trajectories. Successful export alone does not establish numerical equivalence.
+
+To run all plans on CUDA with the four supported multi-step scenes, use
+
+```bash
+uv run python -m tests.engine.solvers.nedo.validation.run_standalone \
+    ../nedo ../nedo/checkpoints/2026-12-05.pt outputs/suite --multi-step
+```
+
+Use `--steps 2` for a smoke test or `--only basketball sphere two-layers` to select plans. The runner checks the saved timeline, finite coordinates, face indices, diagnostic cadence and overflow reports. It writes `summary.jsonl` and exits unsuccessfully if a plan fails. Pass `--reference DIR` to compare against `DIR/<plan>/rollout.npz` for each plan. Add `--max-rms-mm N` for a peak world-space deformable RMS limit.
 
 Run `uv run pytest tests/engine/solvers/nedo/test_standalone.py` for synthetic tests. Set `NEDO_STANDALONE_ROOT` to the absolute standalone checkout path and optionally `NEDO_EXAMPLES` to the asset root to enable one-step integration tests for all 15 plans. These use the released December 8 checkpoint. They check simulation and the exported mesh arrays. They do not establish full-trajectory parity.

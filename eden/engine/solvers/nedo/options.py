@@ -99,6 +99,12 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         Self-contact pairs closer than this distance in m in the rest shape are ignored. Defaults to 0.
     dat_conservative_bound_relaxation : float, optional
         Scale in (0, 1) of the bound Divide and Truncate puts on a displacement. Defaults to 0.85.
+    dat : bool, optional
+        Apply displacement-aware truncation. Standalone plans can disable this and still evaluate contact forces.
+    reuse_contacts : bool, optional
+        Retain valid standalone DAT queries across initialization passes and continuous, unpinned rollouts.
+    cuda_graph : bool, optional
+        Enable graph replay of the learned particle step kernels and network on CUDA. Defaults to True.
     dat_init_max_passes : int, optional
         Maximum number of Divide-and-Truncate refresh passes during P4 initialization when self-contact is enabled.
         A single pass caps each particle's inertial prediction at ``0.5 * (self_contact_margin + self_contact_gap) *
@@ -122,7 +128,7 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         PR 8's file.
     network_backend : str, optional
         What runs the network: "quadrants" (float32 reference), "triton" (CUDA only) or "auto" (Triton on CUDA,
-        quadrants elsewhere). Defaults to "auto".
+        quadrants elsewhere). Standalone checkpoints default to Quadrants even on CUDA.
     precision : str, optional
         Number format of the network products: "fp32", "tf32" (the Triton network only; the quadrants network raises
         at build) or "auto" (TF32 with the Triton network, the PR's default, and float32 with the quadrants one).
@@ -187,6 +193,9 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
     initialization: Literal["inertia-adaptive", "inertia-full", "inertia-velocity-only"] = "inertia-adaptive"
     contact_penalty: Literal["cubic", "quadratic"] = "cubic"
     enable_self_contact: StrictBool = False
+    dat: StrictBool = True
+    reuse_contacts: StrictBool = False
+    cuda_graph: StrictBool = True
     self_contact_margin: PositiveFloat = 0.2
     self_contact_gap: NonNegativeFloat = 0.0
     vertex_contact_buffer_size: PositiveInt = 32

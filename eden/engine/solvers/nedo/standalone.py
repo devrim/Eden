@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from itertools import permutations
@@ -24,7 +25,35 @@ from eden.engine.solvers.nedo import (
     SolidMesh,
     create_nedo_scene,
 )
+from eden.engine.solvers.nedo.metrics import measure
+from eden.engine.solvers.nedo.model import bending_edges
 from eden.engine.solvers.nedo.motion import MotionStepper
+from eden.engine.solvers.nedo.solver import NedoErrorCode
+
+
+def _contact_capacities(config, mesh, default):
+    """Map row and aggregate reservations to Quadrants' single fixed-stride pair store."""
+
+    def reserve(key):
+        pair = config.get(key)
+        if pair is None:
+            return (0, 0)
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2 or any(type(x) is not int or x < 0 for x in pair):
+            raise ValueError(f"{key} must contain two nonnegative integers.")
+        return pair
+
+    vt, ee = reserve("grid_row_reserve")
+    total_vt, total_ee = reserve("graph_pair_reserve")
+    if total_ee and config.get("ee_buffer_size") is None:
+        faces = mesh.faces if isinstance(mesh, ClothMesh) else mesh.surface
+        edges = max(1, len(bending_edges(faces, contact_only=True)))
+        ee = max(ee, (total_ee + edges - 1) // edges)
+    vertices = len(mesh.positions)
+    vt = max(vt, (total_vt + vertices - 1) // vertices)
+    return (
+        max(default, vt) if config.get("vt_buffer_size") is None else config["vt_buffer_size"],
+        max(2 * default, ee) if config.get("ee_buffer_size") is None else config["ee_buffer_size"],
+    )
 
 
 @dataclass
@@ -48,7 +77,7 @@ class Example:
     def steps(self):
         return self.plan.get("steps", int(np.floor(self.duration / self.dt + 1e-7)))
 
-    def build(self, weights, *, camera=None, **overrides):
+    def build(self, weights, *, camera=None, compact=False, **overrides):
         ph, m, c = (self.plan[k] for k in ("physics", "material", "solver"))
         margin = ph["cloth_contact_radius"]
         ke = ph["cloth_contact_stiffness"]
@@ -57,7 +86,18 @@ class Example:
             # Deep folds in the recorded dances exceed 320 vertex candidates at a 2 cm radius.
             # Joint motion also allocates a separate body contact workspace.
             capacity = 1536 if "body_motion" in self.plan else 640
+        vt, ee = _contact_capacities(c, self.mesh, min(128, capacity) if compact else capacity)
+        modes = {"adaptive": "inertia-adaptive", "gravity": "inertia-full", "inertial": "inertia-velocity-only"}
+        mode = c.get("initialization", "adaptive")
+        if mode not in modes:
+            raise ValueError(f"Unknown initialization {mode!r}. Choose one of {tuple(modes)}.")
+        if "body_motion" in self.plan and not c.get("dat", True):
+            raise ValueError("Joint body motion requires solver.dat=true.")
         opts = {
+            "initialization": modes[mode],
+            "dat": c.get("dat", True),
+            "reuse_contacts": c.get("reuse_contacts", False),
+            "cuda_graph": c.get("cuda_graph", True),
             "checkpoint": str(Path(weights).resolve()),
             "checkpoint_format": "standalone",
             "network_backend": "quadrants",
@@ -74,8 +114,8 @@ class Example:
             "rest_shape_contact_exclusion_radius": c.get("rest_exclusion_radius", 0),
             "dat_conservative_bound_relaxation": c.get("dat_gamma", 0.85),
             "friction_epsilon": ph["friction_eps"],
-            "vertex_contact_buffer_size": capacity,
-            "edge_contact_buffer_size": 2 * capacity,
+            "vertex_contact_buffer_size": vt,
+            "edge_contact_buffer_size": ee,
             "self_contact_force_storage": "gather",
             "collider_contact": NedoColliderContact(
                 ke=ph["body_contact_stiffness"] or 1000, mu=m["friction"], margin=0
@@ -375,17 +415,33 @@ def _morton_order(example):
     ), inverse
 
 
-def rollout(example, weights, output, steps=None, *, morton=False, **overrides):
-    """Export saved frames, including frame zero, for the standalone render.py."""
+class _RetryWithFullRows(Exception):
+    """A compact trial exceeded the implicit row size."""
+
+
+def rollout(example, weights, output, steps=None, *, morton=False, multi_step=False, compact=False, **overrides):
+    """Export saved frames. A compact trial can replay once from frame zero with the usual capacities."""
+    if compact:
+        try:
+            return _rollout(example, weights, output, steps, morton, multi_step, True, overrides)
+        except _RetryWithFullRows:
+            # Leave the exception scope to release the failed scene and its buffers before rebuilding.
+            pass
+    return _rollout(example, weights, output, steps, morton, multi_step, False, overrides)
+
+
+def _rollout(example, weights, output, steps, morton, multi_step, compact, overrides):
     count = example.steps if steps is None else steps
     if not 0 <= count <= example.steps:
         raise ValueError(f"Expected steps in [0, {example.steps}], got {count}.")
     output = Path(output)
     output.mkdir(exist_ok=True, parents=True)
     stride = example.plan["save_stride"]
+    if stride <= 0 or example.plan.get("check_stride", stride) <= 0:
+        raise ValueError("save_stride and check_stride must be positive.")
     saved = np.unique(np.append(np.arange(0, count, stride, dtype=int), count))
     simulation, inverse = _morton_order(example) if morton else (example, None)
-    scene, entity, motion = simulation.build(weights, **overrides)
+    scene, entity, motion = simulation.build(weights, compact=compact, **overrides)
     try:
         skin = example.skin
         faces = example.mesh.faces if isinstance(example.mesh, ClothMesh) else example.mesh.surface
@@ -394,55 +450,143 @@ def rollout(example, weights, output, steps=None, *, morton=False, **overrides):
         body_faces = example.body_faces if example.body_faces is not None else np.empty((0, 3), dtype=int)
         positions = np.empty((len(saved), len(example.components), 3), dtype=np.float32)
         bodies = np.empty((len(saved), 0 if example.body_at is None else len(example.body_at(0)), 3), dtype=np.float32)
-        for step in range(count + 1):
-            if step:
-                simulation.advance(scene, motion, step)
-            if step % stride and step != count:
-                continue
-            scene.nedo_solver.check_errno()
-            index = (step + stride - 1) // stride
-            pos = entity.get_particles_pos().cpu().numpy()
-            if inverse is not None:
-                pos = pos[inverse]
-            if skin is not None:
-                pos = np.einsum("ijk,ij->ik", pos[skin["skin_tets"]], skin["skin_weights"])
-            positions[index] = pos
-            if motion is not None:
-                bodies[index] = motion.body.pos.to_numpy()[:, 0]
-            elif example.body_at is not None:
-                bodies[index] = example.body_at(step * example.dt)
-            if not np.isfinite(positions[index]).all() or not np.isfinite(bodies[index]).all():
-                raise FloatingPointError(f"Non-finite frame at step {step}.")
-        extra = {}
-        sc = example.plan.get("scene", {})
-        if sc.get("type") == "layered_beam":
-            axis = int(sc["vertical"])
-            dist = np.abs(example.start[faces, axis]).mean(1)
-            extra["face_component_id"] = (
-                np.minimum((dist * sc["bands"] / np.abs(example.start[:, axis]).max()).astype(int), sc["bands"] - 1) % 2
-            )
-        result = {
-            "steps": count,
-            "morton": inverse is not None,
-            "total_steps": example.steps,
-            "checkpoint": str(weights),
-            "iterations": scene.nedo_solver.options.iterations,
-        }
-        np.savez(
-            output / "rollout.npz",
-            positions=positions,
-            body_positions=bodies,
-            faces=faces,
-            body_faces=body_faces,
-            component_id=example.components,
-            saved_steps=saved,
-            times=saved * example.dt,
-            dt=example.dt * stride,
-            metadata_json=json.dumps(result),
-            **extra,
+        check_stride = example.plan.get("check_stride", stride)
+        solver = scene.nedo_solver
+        continuous = (
+            solver.options.reuse_contacts
+            and solver.options.dat
+            and solver.options.dat_init_max_passes > 1
+            and solver.stepper.self_contact is not None
+            and solver.stepper.body_contacts is None
+            and (motion is None or motion.joint is None)
+            and bool(np.all(solver.model.particle_free))
         )
-        (output / "plan.yaml").write_text(yaml.safe_dump(example.plan))
-        (output / "result.json").write_text(json.dumps(result, indent=2))
+        graph = None
+        events = range(count + 1)
+        if multi_step:
+            from eden.engine.solvers.nedo.solid_graph import SolidGraph
+
+            if (
+                not isinstance(simulation.mesh, SolidMesh)
+                or motion is not None
+                or solver.stepper.self_contact is not None
+                or solver.stepper.body_contacts is not None
+                or simulation.plan.get("scene", {}).get("type") in ("twist", "squishy_ball")
+                or solver.stepper.network_backend != "quadrants"
+                or not solver.options.cuda_graph
+                or not gs.use_ndarray
+            ):
+                raise ValueError(
+                    "Multi-step requires autonomous contact-free Quadrants solids with graphs and ndarrays."
+                )
+            graph = SolidGraph(solver)
+            events = np.union1d(saved, np.arange(0, count, check_stride, dtype=int)).tolist()
+        last = 0
+        started = time.monotonic()
+        recorded = 0
+        failure = None
+        try:
+            with (output / "metrics.jsonl").open("w") as log:
+                for step in events:
+                    if step and graph is not None:
+                        graph.advance(step - last)
+                        solver.update_errno()
+                        last = step
+                    elif step:
+                        # This private scene has no state restores, edits or callbacks between steps.
+                        solver.stepper._continuous = continuous and step > 1
+                        simulation.advance(scene, motion, step)
+                    record = step == saved[recorded]
+                    check = step > 0 and (step % check_stride == 0 or step == count)
+                    if not (record or check):
+                        continue
+                    scene.nedo_solver.check_errno()
+                    pos = entity.get_particles_pos().cpu().numpy()
+                    body = None
+                    if motion is not None:
+                        body = motion.body.pos.to_numpy()[:, 0]
+                    elif example.body_at is not None:
+                        body = example.body_at(step * example.dt)
+                    if not np.isfinite(pos).all() or (body is not None and not np.isfinite(body).all()):
+                        raise FloatingPointError(f"Non-finite frame at step {step}.")
+                    if record:
+                        display = pos[inverse] if inverse is not None else pos
+                        if skin is not None:
+                            display = np.einsum("ijk,ij->ik", display[skin["skin_tets"]], skin["skin_weights"])
+                        if not np.isfinite(display).all():
+                            raise FloatingPointError(f"Non-finite display mesh at step {step}.")
+                        positions[recorded] = display
+                        if body is not None:
+                            bodies[recorded] = body
+                        recorded += 1
+                    if check:
+                        row = measure(
+                            simulation, scene.nedo_solver, motion, step, time.monotonic() - started, pos, body
+                        )
+                        print(json.dumps(row, allow_nan=False), file=log, flush=True)
+        except (Exception, KeyboardInterrupt) as exc:
+            failure = f"{type(exc).__name__}: {exc}"
+            if compact and isinstance(exc, gs.GenesisException):
+                config = example.plan["solver"]
+                for code, key, option in (
+                    (NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW, "vt_buffer_size", "vertex_contact_buffer_size"),
+                    (NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW, "ee_buffer_size", "edge_contact_buffer_size"),
+                ):
+                    if config.get(key) is None and option not in overrides and solver._flagged_envs(code):
+                        raise _RetryWithFullRows from exc
+            raise
+        finally:
+            if recorded:
+                extra = {}
+                sc = example.plan.get("scene", {})
+                if sc.get("type") == "layered_beam":
+                    axis = int(sc["vertical"])
+                    dist = np.abs(example.start[faces, axis]).mean(1)
+                    extra["face_component_id"] = (
+                        np.minimum(
+                            (dist * sc["bands"] / np.abs(example.start[:, axis]).max()).astype(int), sc["bands"] - 1
+                        )
+                        % 2
+                    )
+                result = {
+                    "steps": int(saved[recorded - 1]),
+                    "status": "complete" if failure is None else "failed",
+                    "failure": failure,
+                    "requested_steps": count,
+                    "seconds": time.monotonic() - started,
+                    "network_backend": scene.nedo_solver.stepper.network_backend,
+                    "precision": scene.nedo_solver.stepper.precision,
+                    "compact": compact,
+                    "contact_rows": [
+                        solver.options.vertex_contact_buffer_size,
+                        solver.options.edge_contact_buffer_size,
+                    ],
+                    "cuda_graph": solver.options.cuda_graph,
+                    "dat": solver.options.dat,
+                    "reuse_contacts": solver.options.reuse_contacts,
+                    "initialization": solver.options.initialization,
+                    "continuous_contacts": continuous,
+                    "multi_step": multi_step,
+                    "morton": inverse is not None,
+                    "total_steps": example.steps,
+                    "checkpoint": str(weights),
+                    "iterations": scene.nedo_solver.options.iterations,
+                }
+                np.savez(
+                    output / "rollout.npz",
+                    positions=positions[:recorded],
+                    body_positions=bodies[:recorded],
+                    faces=faces,
+                    body_faces=body_faces,
+                    component_id=example.components,
+                    saved_steps=saved[:recorded],
+                    times=saved[:recorded] * example.dt,
+                    dt=example.dt * stride,
+                    metadata_json=json.dumps(result),
+                    **extra,
+                )
+                (output / "plan.yaml").write_text(yaml.safe_dump(example.plan))
+                (output / "result.json").write_text(json.dumps(result, indent=2))
     finally:
         scene.destroy()
 
@@ -452,7 +596,16 @@ def main():
     for key in ("config", "weights", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--assets", type=Path)
+    parser.add_argument(
+        "--multi-step", action="store_true", help="Batch autonomous contact-free solids between samples."
+    )
+    parser.add_argument("--compact", action="store_true", help="Try smaller pair buffers and replay on overflow.")
+    parser.add_argument(
+        "--fresh-contacts", action="store_true", help="Override solver.reuse_contacts and rebuild at every step."
+    )
     parser.add_argument("--steps", type=int)
+    parser.add_argument("--network-backend", choices=("quadrants", "triton"), default="quadrants")
+    parser.add_argument("--precision", choices=("auto", "fp32", "tf32"), default="auto")
     parser.add_argument(
         "--morton", action="store_true", help="Spatially order unpinned meshes while preserving exported vertex order."
     )
@@ -460,7 +613,18 @@ def main():
     args = parser.parse_args()
     eden.init(backend=gs.cpu if args.backend == "cpu" else gs.cuda)
     try:
-        rollout(load_example(args.config, args.assets), args.weights, args.output, args.steps, morton=args.morton)
+        rollout(
+            load_example(args.config, args.assets),
+            args.weights,
+            args.output,
+            args.steps,
+            morton=args.morton,
+            multi_step=args.multi_step,
+            compact=args.compact,
+            network_backend=args.network_backend,
+            precision=args.precision,
+            **({"reuse_contacts": False} if args.fresh_contacts else {}),
+        )
     finally:
         gs.destroy()
 

@@ -16,7 +16,7 @@ from eden.engine.solvers.nedo.collision.truncation import (
 )
 from eden.engine.solvers.nedo.constraints import GarmentConstraints, stitched_topology
 from eden.engine.solvers.nedo.model import bending_edges
-from eden.engine.solvers.nedo.stepper import NedoLearnedStepper, kernel_nedo_step_start
+from eden.engine.solvers.nedo.stepper import NedoLearnedStepper
 
 VERTICES = Size("motion_vertices")
 COMBINED = Size("combined_vertices")
@@ -46,8 +46,25 @@ def _advance(body: MotionState, count: qd.template(), joint: qd.template()):
 
 @qd.kernel
 def _pack(
-    n: qd.template(), total: qd.template(), joint: JointScratch, body: MotionState, pos: qd.Tensor, prev: qd.Tensor
+    n: qd.template(),
+    total: qd.template(),
+    joint: JointScratch,
+    body: MotionState,
+    pos: qd.Tensor,
+    prev: qd.Tensor,
+    ref: qd.Tensor,
+    refresh: qd.Tensor,
+    age: qd.Tensor,
+    initial: qd.template(),
+    interval: qd.i32,
 ):
+    if qd.static(initial):
+        refresh[0] = 1
+    if interval > 0 and age[0] >= interval:
+        refresh[0] = 1
+    if refresh[0] != 0:
+        age[0] = 0
+    age[0] += 1
     for i in range(total):
         if i < n:
             joint.origin[i, 0] = pos[i, 0]
@@ -55,6 +72,8 @@ def _pack(
         else:
             joint.origin[i, 0] = body.pos[i - n, 0]
             joint.previous[i, 0] = body.previous[i - n, 0]
+        if refresh[0] != 0:
+            ref[i, 0] = joint.origin[i, 0]
 
 
 @qd.kernel
@@ -153,12 +172,24 @@ class JointProjection:
         solver.register_struct("motion_projection", self.trunc.state)
         solver.register_struct("motion_workspace", self.data)
 
-    def prepare(self, body, pos, prev, cloth, errors, refresh):
-        _pack(self.n, self.total, self.data, body, pos, prev)
-        if refresh:
-            cloth.detect(pos, *errors)
-            self.contacts.detect(self.data.origin, *errors)
-            self.trunc.reset_reference(self.data.origin)
+    def prepare(self, body, pos, prev, cloth, errors, initial):
+        # The second P4 flag is unused by the joint projector. Keep its detection age on device.
+        state = self.trunc.state
+        _pack(
+            self.n,
+            self.total,
+            self.data,
+            body,
+            pos,
+            prev,
+            state.ref_pos,
+            state.refresh_a,
+            state.refresh_b,
+            initial,
+            self.interval or 0,
+        )
+        cloth.detect(pos, *errors, active_envs=state.refresh_a)
+        self.contacts.detect(self.data.origin, *errors, active_envs=state.refresh_a)
 
     def project(self, body, pos, update, initial, cloth, cloth_state, applied):
         with without_fast_math():
@@ -182,7 +213,6 @@ class JointProjection:
             _unpack(
                 self.n, self.total, self.data, body, pos, applied, state.ref_pos, state.refresh_a, radius * (1 - 1e-6)
             )
-        return bool(state.refresh_a.to_numpy()[0])
 
     def pressure(self, out, dt, mu, epsilon):
         self.contacts.force(
@@ -296,19 +326,15 @@ class MotionStepper(NedoLearnedStepper):
 
         joint = self.joint
         errors = (solver.nedo_state.errno, self._vt_overflow_code, self._ee_overflow_code)
-        kernel_nedo_step_start(*self._start, solver.pin_steps_left)
+        self._start_kernel(*self._start, solver.pin_steps_left)
         cloth = self.self_contact
         state = self.truncation.state
         applied = self.scratch.applied
         options = solver.options
         joint.prepare(self.body, self._pos, self._pos_prev, cloth, errors, True)
-        refresh = joint.project(self.body, self._pos, state.displacement, True, cloth, state, applied)
-        age = 1
+        joint.project(self.body, self._pos, state.displacement, True, cloth, state, applied)
         for k in range(self._iterations):
-            if refresh or (joint.interval is not None and age >= joint.interval):
-                refresh = True
-                age = 0
-            joint.prepare(self.body, self._pos, self._pos_prev, cloth, errors, refresh)
+            joint.prepare(self.body, self._pos, self._pos_prev, cloth, errors, False)
             self._query(self._pos)
             self._particle_contact_forces()
             joint.pressure(self.forces.buffers.body_contact, self._dt, self.friction, self.epsilon)
@@ -325,8 +351,7 @@ class MotionStepper(NedoLearnedStepper):
             self._launch_inputs[k == 0]()
             self._network()
             update = self.optimizer.evaluate_update(solver.nedo_info.particles)
-            refresh = joint.project(self.body, self._pos, update, False, cloth, state, applied)
-            age += 1
+            joint.project(self.body, self._pos, update, False, cloth, state, applied)
             with without_fast_math():
                 self.optimizer.commit(solver.nedo_info.particles, applied, math.log(joint.trunc.max_displacement))
         self._launch_end()
