@@ -205,6 +205,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
     def __init__(self, sim: "Simulator", options: NedoOptions) -> None:
         super().__init__(sim, options)
         self._options: NedoOptions = options
+        self._destroyed = False
         self._n_particles = 0
         self._n_bodies = 0
         # None until the build picks the NeDO step, unless `set_stepper` sets one first
@@ -240,6 +241,11 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         """Release the stepper (network weights, CUDA graphs) and any partially-built arrays not freed by
         ``Simulator.destroy``.
         """
+        # Simulator.destroy clears its active systems after freeing their arrays. A second call must not
+        # inspect those arrays as if this solver had only been partially built.
+        if self._destroyed:
+            return
+        self._destroyed = True
         super().destroy()
         self._stepper = None
         if self not in self._sim._active_systems:
