@@ -167,6 +167,7 @@ nav:
           - Robots: guides/robots.md
           - Scenes, Objects and Terrains: guides/scenes-and-terrains.md
           - Physics and Solvers: guides/physics.md
+          - Standalone NeDO Inference: guides/nedo.md
           - Sensors and Rendering: guides/sensors-and-rendering.md
           - Engine Add-ons: guides/engine-addons.md
       - Motion and Data:

@@ -1,6 +1,7 @@
 """NeDO, the Neural Dynamics Optimizer solver, hosted by Eden on stock Genesis.
 
-The optional standalone inference runner is documented in STANDALONE.md.
+The optional standalone inference runner is documented in docs/guides/nedo.md.
+
 A port to quadrants of the particle side of ``SolverNeDO`` from newton-physics/newton-neural pull request 8 (head
 ``64911417``, Apache-2.0): the step of Newton's ``SolverVBD`` whose iterations are a force pass and a learned
 optimizer (NeDO deformable) for cloth and tetrahedral solids, coupled one way to Genesis' rigid bodies.
