@@ -6,17 +6,25 @@ import genesis as gs
 import numpy as np
 import quadrants as qd
 from genesis.utils.data import ENVS, Data, DataKind, Size, field
+from genesis.utils.misc import qd_to_torch
 
 from eden.engine.solvers.nedo.collision.animated import AnimatedContact
-from eden.engine.solvers.nedo.collision.self_contact import SelfContact, SelfContactTopology, without_fast_math
+from eden.engine.solvers.nedo.collision.self_contact import (
+    NedoSelfContactPairs,
+    NedoSelfContactTopology,
+    SelfContact,
+    SelfContactTopology,
+    without_fast_math,
+)
 from eden.engine.solvers.nedo.collision.truncation import (
+    NedoTruncationState,
     Truncation,
-    kernel_apply_incremental_truncation,
-    kernel_planar_truncation_from,
+    func_apply_incremental_truncation,
+    func_planar_truncation_from,
 )
 from eden.engine.solvers.nedo.constraints import GarmentConstraints, stitched_topology
 from eden.engine.solvers.nedo.model import bending_edges
-from eden.engine.solvers.nedo.stepper import NedoLearnedStepper
+from eden.engine.solvers.nedo.stepper import NedoLearnedStepper, _step_kernel
 
 VERTICES = Size("motion_vertices")
 COMBINED = Size("combined_vertices")
@@ -95,41 +103,46 @@ def _propose(
             joint.delta[i, 0] = delta
 
 
-@qd.kernel
-def _merge_limits(n: qd.template(), limits: qd.Tensor, cloth: qd.Tensor):
-    # Fractions are non-negative IEEE 754 bits, ordered as integers.
-    for i in range(n):
-        limits[i, 0] = qd.min(limits[i, 0], cloth[i, 0])
-
-
-@qd.kernel
-def _unpack(
-    n: qd.template(),
-    total: qd.template(),
+@_step_kernel
+def _project(
+    cloth: qd.template(),
+    combined: qd.template(),
+    cloth_topology: NedoSelfContactTopology,
+    cloth_pairs: NedoSelfContactPairs,
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    cloth_limits: qd.Tensor,
+    state: NedoTruncationState,
     joint: JointScratch,
     body: MotionState,
     pos: qd.Tensor,
     applied: qd.Tensor,
-    ref: qd.Tensor,
-    refresh: qd.Tensor,
-    limit: qd.f32,
+    gamma: qd.template(),
+    radius: qd.template(),
 ):
-    refresh[0] = 0
-    for i in range(total):
+    """Intersect both DAT limits before advancing either surface. One strict graph replay."""
+    func_planar_truncation_from(cloth, cloth_topology, cloth_pairs, joint.origin, joint.delta, cloth_limits, gamma)
+    func_planar_truncation_from(combined, topology, pairs, joint.origin, joint.delta, state.ts_bits, gamma)
+    for i in range(cloth.particles):
+        # Nonnegative float fractions are ordered by their integer bits.
+        state.ts_bits[i, 0] = qd.min(state.ts_bits[i, 0], cloth_limits[i, 0])
+    func_apply_incremental_truncation(combined, state, joint.origin, joint.delta, joint.projected, radius, True)
+    for i in range(combined.particles):
         x = joint.projected[i, 0]
-        if (x - ref[i, 0]).norm_sqr() >= limit * limit:
-            qd.atomic_max(refresh[0], 1)
-        if i < n:
+        if i < cloth.particles:
             pos[i, 0] = x
             applied[i, 0] = x - joint.origin[i, 0]
         else:
-            body.pos[i - n, 0] = x
+            body.pos[i - cloth.particles, 0] = x
 
 
 @qd.kernel
-def _add_pressure(n: qd.template(), joint: JointScratch, out: qd.Tensor):
+def _add_pressure(n: qd.template(), joint: JointScratch, out: qd.Tensor, bilateral: qd.template()):
     for i in range(n):
-        out[i, 0] += joint.force[i, 0]
+        if qd.static(bilateral):
+            out[i, 0] = joint.force[i, 0]
+        else:
+            out[i, 0] += joint.force[i, 0]
 
 
 class JointProjection:
@@ -140,6 +153,7 @@ class JointProjection:
     """
 
     def __init__(self, solver, vertices, faces, config, *, bilateral=False):
+        self._project = _project if solver.options.cuda_graph else _project.eager
         self.n = solver.n_particles
         self.total = self.n + len(vertices)
         options = solver.options
@@ -164,16 +178,27 @@ class JointProjection:
             cross_split=self.n,
             counting=options.collision_backend == "counting",
             bilateral=bilateral,
+            standalone=bilateral,
+            scatter=bilateral,
             body_self_contact=config.get("self_contact", False),
             force_storage="gather",
             edge_parallel_epsilon=options.edge_parallel_epsilon,
         )
         self.trunc = Truncation(self.total, 1, self.contacts, options.dat_conservative_bound_relaxation)
+        self._refresh = None
+        if bilateral and gs.backend == gs.cuda and gs.use_ndarray:
+            # A persistent view avoids staging a new NumPy array at every iteration.
+            self._refresh = qd_to_torch(self.trunc.state.refresh_a, copy=False)
         self.data = JointScratch(sizes={"combined_vertices": self.total, "envs": 1}, env_first=False)
         solver.register_struct("motion_pairs", self.contacts.pairs)
         solver.register_struct("motion_topology", self.contacts.topology_data)
         solver.register_struct("motion_projection", self.trunc.state)
         solver.register_struct("motion_workspace", self.data)
+
+    def refresh_pending(self):
+        if self._refresh is not None:
+            return self._refresh.item() != 0
+        return self.trunc.state.refresh_a.to_numpy()[0] != 0
 
     def prepare(self, body, pos, prev, cloth, errors, initial):
         # The second P4 flag is unused by the joint projector. Keep its detection age on device.
@@ -191,6 +216,8 @@ class JointProjection:
             initial,
             self.interval or 0,
         )
+        if self.contacts.sizes.bilateral and not initial and not self.refresh_pending():
+            return
         cloth.detect(pos, *errors, active_envs=state.refresh_a)
         self.contacts.detect(self.data.origin, *errors, active_envs=state.refresh_a)
 
@@ -198,24 +225,21 @@ class JointProjection:
         with without_fast_math():
             if update is not None:
                 _propose(self.n, self.total, self.data, body, update, initial)
-            state = self.trunc.state
-            for pairs, workspace in ((cloth, cloth_state), (self.contacts, state)):
-                kernel_planar_truncation_from(
-                    pairs.sizes,
-                    pairs.topology_data,
-                    pairs.pairs,
-                    self.data.origin,
-                    self.data.delta,
-                    workspace,
-                    self.trunc.relaxation,
-                )
-            _merge_limits(self.n, state.ts_bits, cloth_state.ts_bits)
-            radius = self.trunc.max_displacement
-            kernel_apply_incremental_truncation(
-                self.trunc.sizes, state, self.data.origin, self.data.delta, self.data.projected, radius
-            )
-            _unpack(
-                self.n, self.total, self.data, body, pos, applied, state.ref_pos, state.refresh_a, radius * (1 - 1e-6)
+            self._project(
+                cloth.sizes,
+                self.contacts.sizes,
+                cloth.topology_data,
+                cloth.pairs,
+                self.contacts.topology_data,
+                self.contacts.pairs,
+                cloth_state.ts_bits,
+                self.trunc.state,
+                self.data,
+                body,
+                pos,
+                applied,
+                self.trunc.relaxation,
+                self.trunc.max_displacement,
             )
 
     def pressure(self, out, dt, mu, epsilon):
@@ -229,7 +253,7 @@ class JointProjection:
             mu=mu,
             friction_epsilon=epsilon,
         )
-        _add_pressure(self.n, self.data, out)
+        _add_pressure(self.n, self.data, out, self.contacts.sizes.bilateral)
 
 
 class MotionStepper(NedoLearnedStepper):
@@ -267,6 +291,7 @@ class MotionStepper(NedoLearnedStepper):
         self.plan = plan
         self.garment = garment
         self._shape_contacts = True
+        self._scatter_contacts = plan.get("deformable_body") not in (None, False)
         self.joint = None
         self.deformable = None
         self.contact_graph = None
@@ -308,6 +333,7 @@ class MotionStepper(NedoLearnedStepper):
         self.contact = AnimatedContact(self.vertices, self.faces, solver.n_particles, gs.device)
         physics = self.plan["physics"]
         self.radius = float(physics["body_contact_radius"])
+        self.query_reach = max(0.05, self.radius + self.plan["solver"]["query_radius"])
         self.stiffness = float(physics["body_contact_stiffness"])
         self.friction = float(self.plan["material"]["friction"])
         self.epsilon = solver.options.friction_epsilon
@@ -328,7 +354,7 @@ class MotionStepper(NedoLearnedStepper):
         self.body.target.from_numpy(vertices[:, None, :].copy())
 
     def _query(self, pos):
-        self.contact.query(pos, self.body.previous, self.body.pos, max(0.01, 4 * self.radius))
+        self.contact.query(pos, self.body.previous, self.body.pos, self.query_reach)
 
     def _particle_contact_forces(self):
         out = self.forces.buffers.body_contact

@@ -10,7 +10,7 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     NedoSelfContactTopology,
     func_closest_point_edge_edge,
     func_partner,
-    func_triangle_closest_point,
+    func_standalone_closest_point,
 )
 
 
@@ -49,7 +49,7 @@ def _pair_work(
             for k in range(qd.min(pairs.vt_count[i, 0], sizes.vt_capacity)):
                 face = func_partner(pairs.vt_tri, pairs.vt_offset, sizes.vt_stride, sizes.counting, i, k, 0)
                 a, b, c = mesh.tri_indices[face, 0], mesh.tri_indices[face, 1], mesh.tri_indices[face, 2]
-                point, w = func_triangle_closest_point(x[a, 0], x[b, 0], x[c, 0], x[i, 0])
+                point, w = func_standalone_closest_point(x[a, 0], x[b, 0], x[c, 0], x[i, 0])
                 gap = x[i, 0] - point
                 old = prev[i, 0] - (w[0] * prev[a, 0] + w[1] * prev[b, 0] + w[2] * prev[c, 0])
                 work += _work(gap, gap - old, radius, eps)

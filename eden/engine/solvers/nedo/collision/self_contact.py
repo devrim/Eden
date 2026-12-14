@@ -2,7 +2,10 @@
 
 This ports what PR 8's ``SolverNeDO`` runs for self-contact (spec 2.9): Newton 1.8.0's ``TriMeshCollisionDetector``
 (``NW/gk:1518-1830``, filters ``NW/tmc:211-277``) and PR 8's ``accumulate_self_contact_force`` (``PR/K:1091-1202``),
-for ``B`` environments of one model, environment last, float32, with no float atomic.
+for ``B`` environments of one model, environment last, float32. Newton's path uses no floating-point atomics.
+The coupled standalone runner can specialize counted queries for unordered, symmetric scatter. That specialization
+stores one copy of each edge pair and skips the reverse index. The force kernel sums with floating-point atomics.
+The sorted list and bitwise repeatability guarantees below apply to the ordinary gather and per-slot paths.
 
 Detection
 ---------
@@ -113,6 +116,7 @@ from eden.engine.solvers.nedo.forces import (
     CONTACT_PENALTY_QUADRATIC,
     func_contact_load,
     func_projected_isotropic_friction,
+    func_standalone_friction,
 )
 
 #: Bit of ``NedoSelfContactPairs.overflow`` set when a vertex row found more pairs than ``vt_capacity``.
@@ -469,6 +473,9 @@ class SelfContactSizes(Config):
     span_cap: int = SPAN_CAP
     cross_split: int = 0
     bilateral: bool = False
+    standalone: bool = False
+    scatter: bool = False
+    levels: int = 1
     body_self_contact: bool = False
     surface_only: bool = False
 
@@ -590,6 +597,44 @@ def _array(dtype, shape, values: np.ndarray | None = None) -> qd.Tensor:
 # ----------------------------------------------------------------------------------------------------------------
 # Geometry: Newton's and Warp's functions, operation for operation
 # ----------------------------------------------------------------------------------------------------------------
+
+
+@qd.func
+def func_standalone_closest_point(a, b, c, p):
+    """Plane projection followed by clamped edge projections, including collapsed faces."""
+    ab, ac = b - a, c - a
+    normal = ab.cross(ac)
+    area2 = normal.norm_sqr()
+    closest = a
+    bary = qd.Vector([1.0, 0.0, 0.0])
+    inside = False
+    if area2 > 0.0:
+        v = (p - a).cross(ac).dot(normal) / area2
+        w = ab.cross(p - a).dot(normal) / area2
+        u = 1.0 - v - w
+        if qd.min(u, v, w) >= 0.0:
+            inside = True
+            bary = qd.Vector([u, v, w])
+            closest = a + v * ab + w * ac
+    if not inside:
+        best = (p - a).norm_sqr()
+        vertices = qd.Matrix.rows([a, b, c])
+        for i in qd.static(range(3)):
+            j = qd.static((i + 1) % 3)
+            start = vertices[i, :]
+            edge = vertices[j, :] - start
+            length2 = edge.norm_sqr()
+            if length2 > 0.0:
+                t = qd.min(1.0, qd.max(0.0, (p - start).dot(edge) / length2))
+                point = start + t * edge
+                distance = (p - point).norm_sqr()
+                if distance < best:
+                    best = distance
+                    closest = point
+                    bary = qd.Vector.zero(qd.f32, 3)
+                    bary[i] = 1.0 - t
+                    bary[j] = t
+    return closest, bary
 
 
 @qd.func
@@ -867,6 +912,8 @@ def _ee_pair(
         allowed = (a0 < sizes.cross_split) != (b0 < sizes.cross_split)
         if qd.static(sizes.body_self_contact):
             allowed = allowed or (a0 >= sizes.cross_split and b0 >= sizes.cross_split)
+    if qd.static(sizes.scatter):
+        allowed = allowed and e < f
     if allowed and a0 != b0 and a0 != b1 and a1 != b0 and a1 != b1:
         pb0 = pos[b0, b]
         pb1 = pos[b1, b]
@@ -874,7 +921,7 @@ def _ee_pair(
         if not _boxes_apart(lower, upper, qd.min(pb0, pb1), qd.max(pb0, pb1)):  # noqa: SIM102
             if not _in_sorted(topology.ee_filter, topology.ee_filter_offsets[e], topology.ee_filter_offsets[e + 1], f):
                 u, v, w, z = pa0, pa1, pb0, pb1
-                if qd.static(sizes.bilateral):  # noqa: SIM102 - specialize the common one-sided path
+                if qd.static(sizes.bilateral or sizes.standalone):  # noqa: SIM102 - specialize the common one-sided path
                     if e > f:
                         u, v, w, z = pb0, pb1, pa0, pa1
                 _s, _t, d = func_closest_point_edge_edge(u, v, w, z, edge_parallel_epsilon)
@@ -1015,6 +1062,23 @@ def _sort_row(row: qd.template(), r, b, n):
 
 
 @qd.func
+def _search_boxes(sizes: qd.template(), lo, hi, radius, extent_bits, inv_cell):
+    extent = qd.bit_cast(extent_bits, qd.f32)
+    reach = radius * qd.f32(1.0001) + extent * qd.f32(1.0001)
+    if qd.static(sizes.levels == 2):
+        reach = 2.0 * radius * qd.f32(1.0001)
+    first, last, ok = _query_cells(lo, hi, reach, inv_cell, sizes.span_cap)
+    coarse_first, coarse_last = first, last
+    if qd.static(sizes.levels == 2):
+        coarse_first, coarse_last, valid = _query_cells(
+            lo, hi, (radius + extent) * qd.f32(1.0001), inv_cell * 0.25, sizes.span_cap
+        )
+        # Fall back once for the whole query if either level exceeds the span cap.
+        ok = ok and valid
+    return first, last, coarse_first, coarse_last, ok
+
+
+@qd.func
 def _vt_row(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -1041,54 +1105,57 @@ def _vt_row(
     min_dist = query_radius
     scan_all = True
     if qd.static(sizes.grid):
-        reach = qd.bit_cast(pairs.tri_extent_bits[b], qd.f32) * qd.f32(1.0001)
-        lo, hi, ok = _query_cells(x, x, query_radius * qd.f32(1.0001) + reach, inv_cell, sizes.span_cap)
+        lo, hi, coarse_lo, coarse_hi, ok = _search_boxes(sizes, x, x, query_radius, pairs.tri_extent_bits[b], inv_cell)
         if ok:
             scan_all = False
             # Visit index of the first entry of the next bucket, over the buckets of the query in its order
             seen = 0
-            for cx in range(lo[0], hi[0] + 1):
-                for cy in range(lo[1], hi[1] + 1):
-                    for cz in range(lo[2], hi[2] + 1):
-                        k = _bucket_of(qd.Vector([cx, cy, cz], dt=qd.i32), sizes.tri_buckets - 1)
-                        start = pairs.tri_bucket_offsets[k, b]
-                        end = pairs.tri_bucket_offsets[k + 1, b]
-                        j = start + (lane + lanes - seen % lanes) % lanes
-                        seen += end - start
-                        while j < end:
-                            cell = pairs.tri_sorted_cell[j, b]
-                            if (
-                                cell[0] == cx
-                                and cell[1] == cy
-                                and cell[2] == cz
-                                and not _boxes_apart(
-                                    lower, upper, pairs.tri_sorted_lower[j, b], pairs.tri_sorted_upper[j, b]
-                                )
-                            ):
-                                t = pairs.tri_bucket_items[j, b]
-                                hit, d = _vt_pair(
-                                    sizes, topology, pos, v, b, t, x, lower, upper, query_radius, exclusion_radius
-                                )
-                                if hit:
-                                    if qd.static(lanes == 1):
-                                        min_dist = qd.min(min_dist, d)
-                                        _keep(pairs.vt_tri, v, b, count, t, sizes.vt_capacity)
-                                        count += 1
-                                    else:
-                                        _emit(
-                                            pairs.vt_tri,
-                                            pairs.vt_offset,
-                                            pairs.vt_count,
-                                            pairs.vt_min_bits,
-                                            sizes.vt_stride,
-                                            sizes.counting,
-                                            scatter,
-                                            v,
-                                            b,
-                                            t,
-                                            d,
-                                        )
-                            j += lanes
+            for level in qd.static(range(sizes.levels)):
+                if qd.static(level == 1):
+                    lo, hi = coarse_lo, coarse_hi
+                for cx in range(lo[0], hi[0] + 1):
+                    tag = cx * sizes.levels + level
+                    for cy in range(lo[1], hi[1] + 1):
+                        for cz in range(lo[2], hi[2] + 1):
+                            k = _bucket_of(qd.Vector([tag, cy, cz], dt=qd.i32), sizes.tri_buckets - 1)
+                            start = pairs.tri_bucket_offsets[k, b]
+                            end = pairs.tri_bucket_offsets[k + 1, b]
+                            j = start + (lane + lanes - seen % lanes) % lanes
+                            seen += end - start
+                            while j < end:
+                                cell = pairs.tri_sorted_cell[j, b]
+                                if (
+                                    cell[0] == tag
+                                    and cell[1] == cy
+                                    and cell[2] == cz
+                                    and not _boxes_apart(
+                                        lower, upper, pairs.tri_sorted_lower[j, b], pairs.tri_sorted_upper[j, b]
+                                    )
+                                ):
+                                    t = pairs.tri_bucket_items[j, b]
+                                    hit, d = _vt_pair(
+                                        sizes, topology, pos, v, b, t, x, lower, upper, query_radius, exclusion_radius
+                                    )
+                                    if hit:
+                                        if qd.static(lanes == 1):
+                                            min_dist = qd.min(min_dist, d)
+                                            _keep(pairs.vt_tri, v, b, count, t, sizes.vt_capacity)
+                                            count += 1
+                                        else:
+                                            _emit(
+                                                pairs.vt_tri,
+                                                pairs.vt_offset,
+                                                pairs.vt_count,
+                                                pairs.vt_min_bits,
+                                                sizes.vt_stride,
+                                                sizes.counting,
+                                                scatter,
+                                                v,
+                                                b,
+                                                t,
+                                                d,
+                                            )
+                                j += lanes
     if scan_all:
         t = lane
         while t < sizes.tris:
@@ -1147,65 +1214,70 @@ def _ee_row(
     min_dist = query_radius
     scan_all = True
     if qd.static(sizes.grid):
-        reach = qd.bit_cast(pairs.edge_extent_bits[b], qd.f32) * qd.f32(1.0001)
-        lo, hi, ok = _query_cells(box_lower, box_upper, query_radius * qd.f32(1.0001) + reach, inv_cell, sizes.span_cap)
+        lo, hi, coarse_lo, coarse_hi, ok = _search_boxes(
+            sizes, box_lower, box_upper, query_radius, pairs.edge_extent_bits[b], inv_cell
+        )
         if ok:
             scan_all = False
             seen = 0
-            for cx in range(lo[0], hi[0] + 1):
-                for cy in range(lo[1], hi[1] + 1):
-                    for cz in range(lo[2], hi[2] + 1):
-                        k = _bucket_of(qd.Vector([cx, cy, cz], dt=qd.i32), sizes.edge_buckets - 1)
-                        start = pairs.edge_bucket_offsets[k, b]
-                        end = pairs.edge_bucket_offsets[k + 1, b]
-                        j = start + (lane + lanes - seen % lanes) % lanes
-                        seen += end - start
-                        while j < end:
-                            cell = pairs.edge_sorted_cell[j, b]
-                            if (
-                                cell[0] == cx
-                                and cell[1] == cy
-                                and cell[2] == cz
-                                and not _boxes_apart(
-                                    lower, upper, pairs.edge_sorted_lower[j, b], pairs.edge_sorted_upper[j, b]
-                                )
-                            ):
-                                f = pairs.edge_bucket_items[j, b]
-                                hit, d = _ee_pair(
-                                    sizes,
-                                    topology,
-                                    pos,
-                                    e,
-                                    b,
-                                    f,
-                                    pa0,
-                                    pa1,
-                                    lower,
-                                    upper,
-                                    query_radius,
-                                    exclusion_radius,
-                                    edge_parallel_epsilon,
-                                )
-                                if hit:
-                                    if qd.static(lanes == 1):
-                                        min_dist = qd.min(min_dist, d)
-                                        _keep(pairs.ee_edge, e, b, count, f, sizes.ee_capacity)
-                                        count += 1
-                                    else:
-                                        _emit(
-                                            pairs.ee_edge,
-                                            pairs.ee_offset,
-                                            pairs.ee_count,
-                                            pairs.ee_min_bits,
-                                            sizes.ee_stride,
-                                            sizes.counting,
-                                            scatter,
-                                            e,
-                                            b,
-                                            f,
-                                            d,
-                                        )
-                            j += lanes
+            for level in qd.static(range(sizes.levels)):
+                if qd.static(level == 1):
+                    lo, hi = coarse_lo, coarse_hi
+                for cx in range(lo[0], hi[0] + 1):
+                    tag = cx * sizes.levels + level
+                    for cy in range(lo[1], hi[1] + 1):
+                        for cz in range(lo[2], hi[2] + 1):
+                            k = _bucket_of(qd.Vector([tag, cy, cz], dt=qd.i32), sizes.edge_buckets - 1)
+                            start = pairs.edge_bucket_offsets[k, b]
+                            end = pairs.edge_bucket_offsets[k + 1, b]
+                            j = start + (lane + lanes - seen % lanes) % lanes
+                            seen += end - start
+                            while j < end:
+                                cell = pairs.edge_sorted_cell[j, b]
+                                if (
+                                    cell[0] == tag
+                                    and cell[1] == cy
+                                    and cell[2] == cz
+                                    and not _boxes_apart(
+                                        lower, upper, pairs.edge_sorted_lower[j, b], pairs.edge_sorted_upper[j, b]
+                                    )
+                                ):
+                                    f = pairs.edge_bucket_items[j, b]
+                                    hit, d = _ee_pair(
+                                        sizes,
+                                        topology,
+                                        pos,
+                                        e,
+                                        b,
+                                        f,
+                                        pa0,
+                                        pa1,
+                                        lower,
+                                        upper,
+                                        query_radius,
+                                        exclusion_radius,
+                                        edge_parallel_epsilon,
+                                    )
+                                    if hit:
+                                        if qd.static(lanes == 1):
+                                            min_dist = qd.min(min_dist, d)
+                                            _keep(pairs.ee_edge, e, b, count, f, sizes.ee_capacity)
+                                            count += 1
+                                        else:
+                                            _emit(
+                                                pairs.ee_edge,
+                                                pairs.ee_offset,
+                                                pairs.ee_count,
+                                                pairs.ee_min_bits,
+                                                sizes.ee_stride,
+                                                sizes.counting,
+                                                scatter,
+                                                e,
+                                                b,
+                                                f,
+                                                d,
+                                            )
+                                j += lanes
     if scan_all:
         f = lane
         while f < sizes.edges:
@@ -1458,7 +1530,15 @@ def func_detect_prepare(
                     upper = qd.max(p0, p1)
                 half = (upper - lower) * qd.f32(0.5)
                 cell = _cell_of((lower + upper) * qd.f32(0.5), inv_cell)
-                extent = qd.bit_cast(qd.max(qd.max(half[0], half[1]), half[2]), qd.i32)
+                largest = qd.max(qd.max(half[0], half[1]), half[2])
+                extent = qd.bit_cast(largest, qd.i32)
+                if qd.static(sizes.levels == 2):
+                    # Tag the x coordinate with the level. Both grids then share
+                    # the same hash, scans and storage without duplicate entries.
+                    level = qd.cast(largest > query_radius, qd.i32)
+                    if level == 1:
+                        cell = _cell_of((lower + upper) * qd.f32(0.5), inv_cell * 0.25)
+                    cell[0] = 2 * cell[0] + level
                 if i < sizes.tris:
                     pairs.tri_cell[i, b] = cell
                     qd.atomic_add(pairs.tri_bucket_count[_bucket_of(cell, sizes.tri_buckets - 1), b], 1)
@@ -1627,9 +1707,9 @@ def func_detect_pairs(
                             sizes, topology, pairs, pos, v, b, 0, 1, query_radius, exclusion_radius, inv_cell
                         )
                     else:
-                        if qd.static(sizes.counting):
+                        if qd.static(sizes.counting and not sizes.scatter):
                             _sort_span(pairs.vt_tri, pairs.vt_offset, sizes.vt_stride, v, b, count)
-                        else:
+                        elif qd.static(not sizes.counting):
                             _sort_row(pairs.vt_tri, v, b, count)
                 if count > sizes.vt_capacity:
                     qd.atomic_or(pairs.overflow[b], VT_OVERFLOW)
@@ -1637,13 +1717,14 @@ def func_detect_pairs(
                 pairs.vt_count[v, b] = count
                 pairs.vt_min_dist[v, b] = min_dist
                 # Counts of the reverse index (vertex-triangle pairs by triangle), scanned next
-                for k in range(qd.min(count, sizes.vt_capacity)):
-                    qd.atomic_add(
-                        pairs.tri_rev_count[
-                            func_partner(pairs.vt_tri, pairs.vt_offset, sizes.vt_stride, sizes.counting, v, k, b), b
-                        ],
-                        1,
-                    )
+                if qd.static(not sizes.scatter):
+                    for k in range(qd.min(count, sizes.vt_capacity)):
+                        qd.atomic_add(
+                            pairs.tri_rev_count[
+                                func_partner(pairs.vt_tri, pairs.vt_offset, sizes.vt_stride, sizes.counting, v, k, b), b
+                            ],
+                            1,
+                        )
             else:
                 e = i - sizes.particles
                 count = 0
@@ -1682,9 +1763,9 @@ def func_detect_pairs(
                             inv_cell,
                         )
                     else:
-                        if qd.static(sizes.counting):
+                        if qd.static(sizes.counting and not sizes.scatter):
                             _sort_span(pairs.ee_edge, pairs.ee_offset, sizes.ee_stride, e, b, count)
-                        else:
+                        elif qd.static(not sizes.counting):
                             _sort_row(pairs.ee_edge, e, b, count)
                 if count > sizes.ee_capacity:
                     qd.atomic_or(pairs.overflow[b], EE_OVERFLOW)
@@ -1788,22 +1869,23 @@ def func_detect_self_contact(
         masked,
         active_envs,
     )
-    if qd.static(sizes.tris > 0):
-        if qd.static(sizes.simt_scan):
-            func_scan_reverse_index(sizes, pairs, masked, active_envs)
-        else:
-            func_block_scan(
-                sizes.tris,
-                sizes.rev_scan_blocks,
-                sizes.rev_scan_block,
-                sizes.envs,
-                pairs.tri_rev_count,
-                pairs.tri_rev_offsets,
-                pairs.scan_sums,
-                masked,
-                active_envs,
-            )
-    func_build_reverse_index(sizes, pairs, masked, active_envs)
+    if qd.static(not sizes.scatter):
+        if qd.static(sizes.tris > 0):
+            if qd.static(sizes.simt_scan):
+                func_scan_reverse_index(sizes, pairs, masked, active_envs)
+            else:
+                func_block_scan(
+                    sizes.tris,
+                    sizes.rev_scan_blocks,
+                    sizes.rev_scan_block,
+                    sizes.envs,
+                    pairs.tri_rev_count,
+                    pairs.tri_rev_offsets,
+                    pairs.scan_sums,
+                    masked,
+                    active_envs,
+                )
+        func_build_reverse_index(sizes, pairs, masked, active_envs)
 
 
 @ieee_kernel
@@ -1870,6 +1952,13 @@ def kernel_detect_self_contact(
 
 
 @qd.func
+def _standalone_pair_force(dis, band, n, dx, ke, mu, eps_u, dt):
+    penetration = band - dis
+    load = ke * (penetration / band) * penetration
+    return load * n + func_standalone_friction(mu, load, n, dx, eps_u), n.dot(dx) / dt
+
+
+@qd.func
 def func_self_contact_ee_contribution(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -1888,6 +1977,8 @@ def func_self_contact_ee_contribution(
     mu,
     eps_u,
     edge_parallel_epsilon,
+    scatter: qd.template() = None,
+    distribute: qd.template() = False,
 ):
     """The force of edge-edge slot ``k`` of edge ``e1`` on its own edge's vertex ``end`` (0 or 1) in environment
     ``b``: what the per-slot loop of :func:`func_self_contact_force` stores in ``ee_force[e1, k, end, b]``, with the
@@ -1897,7 +1988,7 @@ def func_self_contact_ee_contribution(
     e2 = func_partner(pairs.ee_edge, pairs.ee_offset, sizes.ee_stride, sizes.counting, e1, k, b)
     # The two gathers must use the same closest points, even for nearly parallel edges.
     left, right = e1, e2
-    if qd.static(sizes.bilateral):
+    if qd.static(sizes.bilateral or sizes.standalone):
         left, right = qd.min(e1, e2), qd.max(e1, e2)
     a1 = topology.edge_vertices[left, 0]
     a2 = topology.edge_vertices[left, 1]
@@ -1913,14 +2004,28 @@ def func_self_contact_ee_contribution(
         c1_prev = pos_prev[a1, b] + (pos_prev[a2, b] - pos_prev[a1, b]) * s
         c2_prev = pos_prev[b1, b] + (pos_prev[b2, b] - pos_prev[b1, b]) * t
         dx = (c1 - c1_prev) - (c2 - c2_prev)
-        force, gap_rate = func_self_contact_pair_force(contact_penalty, dis, band, n, dx, ke, mu, eps_u, dt)
+        if qd.static(sizes.standalone):
+            dx = (1.0 - s) * (pos[a1, b] - pos_prev[a1, b]) + s * (pos[a2, b] - pos_prev[a2, b])
+            dx += (t - 1.0) * (pos[b1, b] - pos_prev[b1, b])
+            dx -= t * (pos[b2, b] - pos_prev[b2, b])
+        force = zero
+        gap_rate = qd.f32(0.0)
+        if qd.static(sizes.standalone):
+            force, gap_rate = _standalone_pair_force(dis, band, n, dx, ke, mu, eps_u, dt)
+        else:
+            force, gap_rate = func_self_contact_pair_force(contact_penalty, dis, band, n, dx, ke, mu, eps_u, dt)
         w0 = qd.f32(1.0) - s
         w1 = s
-        if qd.static(sizes.bilateral):  # noqa: SIM102 - specialize the common one-sided path
+        if qd.static(sizes.bilateral or sizes.standalone):  # noqa: SIM102 - specialize the common one-sided path
             if e1 > e2:
                 w0, w1 = t - 1.0, -t
         f0 = w0 * force + func_damp_collision(gap_rate, w0, n, kd)
         f1 = w1 * force + func_damp_collision(gap_rate, w1, n, kd)
+        if qd.static(distribute):
+            scatter[a1, b] += f0
+            scatter[a2, b] += f1
+            scatter[b1, b] += (t - 1.0) * force + func_damp_collision(gap_rate, t - 1.0, n, kd)
+            scatter[b2, b] += -t * force + func_damp_collision(gap_rate, -t, n, kd)
     out = f0
     if end == 1:
         out = f1
@@ -1945,6 +2050,8 @@ def func_self_contact_vt_contribution(
     kd,
     mu,
     eps_u,
+    scatter: qd.template() = None,
+    distribute: qd.template() = False,
 ):
     """The force of vertex-triangle slot ``k`` of vertex ``v`` in environment ``b`` on the vertex (``which`` 0) or
     the triangle's corner ``which - 1``: what the per-slot loop of :func:`func_self_contact_force` stores in
@@ -1959,18 +2066,37 @@ def func_self_contact_vt_contribution(
     fa = zero
     fb = zero
     fc = zero
-    closest, bary = func_triangle_closest_point(pos[ta, b], pos[tb, b], pos[tc, b], pos[v, b])
+    closest, bary = zero, zero
+    if qd.static(sizes.standalone):
+        closest, bary = func_standalone_closest_point(pos[ta, b], pos[tb, b], pos[tc, b], pos[v, b])
+    else:
+        closest, bary = func_triangle_closest_point(pos[ta, b], pos[tb, b], pos[tc, b], pos[v, b])
     diff = pos[v, b] - closest
     dis = qd.sqrt(diff.norm_sqr())
     if qd.f32(0.0) < dis < band:
         n = diff / dis
         closest_prev = bary[0] * pos_prev[ta, b] + bary[1] * pos_prev[tb, b] + bary[2] * pos_prev[tc, b]
         dx = (pos[v, b] - pos_prev[v, b]) - (closest - closest_prev)
-        force, gap_rate = func_self_contact_pair_force(contact_penalty, dis, band, n, dx, ke, mu, eps_u, dt)
+        if qd.static(sizes.standalone):
+            dx = pos[v, b] - pos_prev[v, b]
+            dx -= bary[0] * (pos[ta, b] - pos_prev[ta, b])
+            dx -= bary[1] * (pos[tb, b] - pos_prev[tb, b])
+            dx -= bary[2] * (pos[tc, b] - pos_prev[tc, b])
+        force = zero
+        gap_rate = qd.f32(0.0)
+        if qd.static(sizes.standalone):
+            force, gap_rate = _standalone_pair_force(dis, band, n, dx, ke, mu, eps_u, dt)
+        else:
+            force, gap_rate = func_self_contact_pair_force(contact_penalty, dis, band, n, dx, ke, mu, eps_u, dt)
         fa = -bary[0] * force + func_damp_collision(gap_rate, -bary[0], n, kd)
         fb = -bary[1] * force + func_damp_collision(gap_rate, -bary[1], n, kd)
         fc = -bary[2] * force + func_damp_collision(gap_rate, -bary[2], n, kd)
         fv = force + func_damp_collision(gap_rate, qd.f32(1.0), n, kd)
+        if qd.static(distribute):
+            scatter[v, b] += fv
+            scatter[ta, b] += fa
+            scatter[tb, b] += fb
+            scatter[tc, b] += fc
     out = fv
     if which == 1:
         out = fa
@@ -2160,6 +2286,80 @@ def func_self_contact_force(
 
 @ieee_kernel
 @qd.kernel
+def kernel_scatter_contact_force(
+    sizes: qd.template(),
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    pos: qd.Tensor,
+    pos_prev: qd.Tensor,
+    out: qd.Tensor,
+    contact_penalty: qd.i32,
+    dt: qd.f32,
+    band: qd.f32,
+    ke: qd.f32,
+    kd: qd.f32,
+    mu: qd.f32,
+    friction_epsilon: qd.f32,
+    edge_parallel_epsilon: qd.f32,
+):
+    """Counted, symmetric NeDO contacts. Atomic accumulation can change the last bits."""
+    for p, b in qd.ndrange(sizes.particles, sizes.envs):
+        out[p, b] = qd.Vector.zero(qd.f32, 3)
+    for j, b in qd.ndrange(sizes.edges * sizes.ee_lanes, sizes.envs):
+        e = j // sizes.ee_lanes
+        k = j % sizes.ee_lanes
+        while k < qd.min(pairs.ee_count[e, b], sizes.ee_capacity):
+            func_self_contact_ee_contribution(
+                sizes,
+                topology,
+                pairs,
+                pos,
+                pos_prev,
+                e,
+                k,
+                0,
+                b,
+                contact_penalty,
+                dt,
+                band,
+                ke,
+                kd,
+                mu,
+                friction_epsilon * dt,
+                edge_parallel_epsilon,
+                out,
+                True,
+            )
+            k += sizes.ee_lanes
+    for j, b in qd.ndrange(sizes.particles * sizes.vt_lanes, sizes.envs):
+        v = j // sizes.vt_lanes
+        k = j % sizes.vt_lanes
+        while k < qd.min(pairs.vt_count[v, b], sizes.vt_capacity):
+            func_self_contact_vt_contribution(
+                sizes,
+                topology,
+                pairs,
+                pos,
+                pos_prev,
+                v,
+                k,
+                0,
+                b,
+                contact_penalty,
+                dt,
+                band,
+                ke,
+                kd,
+                mu,
+                friction_epsilon * dt,
+                out,
+                True,
+            )
+            k += sizes.vt_lanes
+
+
+@ieee_kernel
+@qd.kernel
 def kernel_self_contact_force(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -2324,6 +2524,8 @@ class SelfContact:
         force_storage: str = "auto",
         cross_split: int = 0,
         bilateral: bool = False,
+        standalone: bool = False,
+        scatter: bool = False,
         body_self_contact: bool = False,
         surface_only: bool = False,
         counting: bool = False,
@@ -2340,6 +2542,15 @@ class SelfContact:
                 f"contact_penalty is {contact_penalty!r}; it must be one of {sorted(CONTACT_PENALTY)}.\n"
                 "Fix: pass NedoOptions.contact_penalty."
             )
+        # Only the coupled runner consumes unordered contacts. It distributes
+        # each pair to all four endpoints and needs no triangle reverse index.
+        scatter = bool(
+            scatter
+            and standalone
+            and counting
+            and not rest_shape_contact_exclusion_radius
+            and (not cross_split or bilateral)
+        )
         if query_lanes is None:
             query_lanes = 1
             if gs.backend != gs.cpu:
@@ -2356,6 +2567,8 @@ class SelfContact:
                 raise ValueError(f"{name} is {value}; it must be at least 1.")
         if counting:
             query_lanes = max(2, query_lanes)
+        # The legacy per-slot kernel implements Newton's friction and geometry.
+        if counting or standalone:
             force_storage = "gather"
         self.topology = topology
         self.n_envs = int(n_envs)
@@ -2378,6 +2591,13 @@ class SelfContact:
         extent = _largest_half_extent(topology)
         self.cell_size = 2.0 * (self.query_radius + extent) if self.query_radius + extent > 0.0 else 1.0
         #: ``1 / cell_size``, the ``inv_cell`` argument of :func:`func_detect_self_contact` (cast to float32 there)
+        levels = 1
+        if scatter and self.query_radius > 0:
+            # Smaller cells trade more bucket visits for fewer rejected partners in dense folds.
+            self.cell_size = self.query_radius + extent
+            if extent > 2 * self.query_radius:
+                levels = 2
+                self.cell_size = 2 * self.query_radius
         self.inv_cell = 1.0 / self.cell_size
         # About one bucket per element: a cell holds several elements, so most buckets hold one cell
         tri_buckets = _power_of_two(topology.tri_count)
@@ -2389,6 +2609,9 @@ class SelfContact:
         self.sizes = SelfContactSizes(
             cross_split=cross_split,
             bilateral=bilateral,
+            standalone=standalone,
+            scatter=scatter,
+            levels=levels,
             body_self_contact=body_self_contact,
             surface_only=surface_only,
             particles=topology.particle_count,
@@ -2484,6 +2707,9 @@ class SelfContact:
     ) -> None:
         """Find the pairs at ``pos`` ([N, B] vectors) and index them by triangle.
 
+        Coupled scatter stores each undirected edge pair once, skips sorting
+        and omits the reverse triangle index. It requires symmetric filters.
+
         A row that finds more pairs than it keeps sets its bit of ``pairs.overflow[b]`` and, when ``errno`` ((B,)
         int32, the solver's ``nedo_state.errno``) is given, ORs ``vt_error`` or ``ee_error`` into ``errno[b]``.
         When ``active_envs`` ((B,) int32) is given, environments with ``active_envs[b] == 0`` are left untouched.
@@ -2542,7 +2768,8 @@ class SelfContact:
             self._force(pos, pos_prev, out, dt, ke, kd, mu, friction_epsilon)
 
     def _force(self, pos, pos_prev, out, dt, ke, kd, mu, friction_epsilon) -> None:
-        kernel_self_contact_force(
+        kernel = kernel_scatter_contact_force if self.sizes.scatter else kernel_self_contact_force
+        kernel(
             self.sizes,
             self.topology_data,
             self.pairs,

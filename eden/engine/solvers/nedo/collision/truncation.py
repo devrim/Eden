@@ -381,6 +381,16 @@ def _trunc_env_active(masked: qd.template(), active_envs: qd.template(), b):
 
 
 @qd.func
+def _swept_overlap(lo, hi, other_lo, other_hi, move2, other_move2, scale, eps):
+    # NeDO DAT expands both primitive boxes by their longest proposed motion,
+    # allowing for the 5% minimum plane share, feature extent and FP32 error.
+    gap = qd.max(lo - other_hi, other_lo - hi)
+    extent = (hi - lo).max() + (other_hi - other_lo).max()
+    pad = (qd.sqrt(move2) + qd.sqrt(other_move2) + 48.0 * eps + 0.01 * extent) / 0.94 + 2e-5 * scale
+    return gap.max() <= pad
+
+
+@qd.func
 def func_planar_truncation_from(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -424,16 +434,30 @@ def func_planar_truncation_from(
                     dy1 = delta[j1, b]
                     dy2 = delta[j2, b]
                     # create_edge_edge_division_plane_closest_pt (NW/pk:2234-2275): n points toward edge e1
-                    eps = func_dat_separation_epsilon(_coordinate_scale(x1, x2, y1, y2))
-                    valid, n, edge1_support, gap = func_edge_edge_separator(x1, x2, y1, y2, eps)
-                    if valid:
-                        approach_e1 = qd.max(qd.max(-n.dot(dx1), -n.dot(dx2)), qd.f32(0.0))
-                        approach_e2 = qd.max(qd.max(n.dot(dy1), n.dot(dy2)), qd.f32(0.0))
-                        d = func_place_division_plane(n, edge1_support, gap, approach_e1, approach_e2, eps)
-                        _lower_t(ts_bits, i1, b, func_planar_t(x1, dx1, n, d, gamma, eps))
-                        _lower_t(ts_bits, i2, b, func_planar_t(x2, dx2, n, d, gamma, eps))
-                        _lower_t(ts_bits, j1, b, func_planar_t(y1, dy1, -n, d, gamma, eps))
-                        _lower_t(ts_bits, j2, b, func_planar_t(y2, dy2, -n, d, gamma, eps))
+                    scale = _coordinate_scale(x1, x2, y1, y2)
+                    eps = func_dat_separation_epsilon(scale)
+                    check = True
+                    if qd.static(sizes.standalone and sizes.counting):
+                        check = _swept_overlap(
+                            qd.min(x1, x2),
+                            qd.max(x1, x2),
+                            qd.min(y1, y2),
+                            qd.max(y1, y2),
+                            qd.max(dx1.norm_sqr(), dx2.norm_sqr()),
+                            qd.max(dy1.norm_sqr(), dy2.norm_sqr()),
+                            scale,
+                            eps,
+                        )
+                    if check:
+                        valid, n, edge1_support, gap = func_edge_edge_separator(x1, x2, y1, y2, eps)
+                        if valid:
+                            approach_e1 = qd.max(qd.max(-n.dot(dx1), -n.dot(dx2)), qd.f32(0.0))
+                            approach_e2 = qd.max(qd.max(n.dot(dy1), n.dot(dy2)), qd.f32(0.0))
+                            d = func_place_division_plane(n, edge1_support, gap, approach_e1, approach_e2, eps)
+                            _lower_t(ts_bits, i1, b, func_planar_t(x1, dx1, n, d, gamma, eps))
+                            _lower_t(ts_bits, i2, b, func_planar_t(x2, dx2, n, d, gamma, eps))
+                            _lower_t(ts_bits, j1, b, func_planar_t(y1, dy1, -n, d, gamma, eps))
+                            _lower_t(ts_bits, j2, b, func_planar_t(y2, dy2, -n, d, gamma, eps))
                     k += sizes.ee_lanes
             if j < sizes.particles * sizes.vt_lanes:
                 v = j // sizes.vt_lanes
@@ -452,16 +476,30 @@ def func_planar_truncation_from(
                     d2 = delta[tb, b]
                     d3 = delta[tc, b]
                     # create_vertex_triangle_division_plane_closest_pt (NW/pk:2195-2231): n points toward the vertex
-                    eps = func_dat_separation_epsilon(_coordinate_scale(x, t1, t2, t3))
-                    valid, n, triangle_support, gap = func_vertex_triangle_separator(x, t1, t2, t3, eps)
-                    if valid:
-                        approach_v = qd.max(-n.dot(dx), qd.f32(0.0))
-                        approach_t = qd.max(qd.max(qd.max(n.dot(d1), n.dot(d2)), n.dot(d3)), qd.f32(0.0))
-                        d = func_place_division_plane(n, triangle_support, gap, approach_v, approach_t, eps)
-                        _lower_t(ts_bits, v, b, func_planar_t(x, dx, n, d, gamma, eps))
-                        _lower_t(ts_bits, ta, b, func_planar_t(t1, d1, -n, d, gamma, eps))
-                        _lower_t(ts_bits, tb, b, func_planar_t(t2, d2, -n, d, gamma, eps))
-                        _lower_t(ts_bits, tc, b, func_planar_t(t3, d3, -n, d, gamma, eps))
+                    scale = _coordinate_scale(x, t1, t2, t3)
+                    eps = func_dat_separation_epsilon(scale)
+                    check = True
+                    if qd.static(sizes.standalone and sizes.counting):
+                        check = _swept_overlap(
+                            x,
+                            x,
+                            qd.min(t1, qd.min(t2, t3)),
+                            qd.max(t1, qd.max(t2, t3)),
+                            dx.norm_sqr(),
+                            qd.max(d1.norm_sqr(), qd.max(d2.norm_sqr(), d3.norm_sqr())),
+                            scale,
+                            eps,
+                        )
+                    if check:
+                        valid, n, triangle_support, gap = func_vertex_triangle_separator(x, t1, t2, t3, eps)
+                        if valid:
+                            approach_v = qd.max(-n.dot(dx), qd.f32(0.0))
+                            approach_t = qd.max(qd.max(qd.max(n.dot(d1), n.dot(d2)), n.dot(d3)), qd.f32(0.0))
+                            d = func_place_division_plane(n, triangle_support, gap, approach_v, approach_t, eps)
+                            _lower_t(ts_bits, v, b, func_planar_t(x, dx, n, d, gamma, eps))
+                            _lower_t(ts_bits, ta, b, func_planar_t(t1, d1, -n, d, gamma, eps))
+                            _lower_t(ts_bits, tb, b, func_planar_t(t2, d2, -n, d, gamma, eps))
+                            _lower_t(ts_bits, tc, b, func_planar_t(t3, d3, -n, d, gamma, eps))
                     k += sizes.vt_lanes
 
 

@@ -100,7 +100,9 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
     dat_conservative_bound_relaxation : float, optional
         Scale in (0, 1) of the bound Divide and Truncate puts on a displacement. Defaults to 0.85.
     collision_backend : str, optional
-        Use fixed grid rows or a counted pool of contacts with gather forces.
+        Use fixed grid rows or a counted contact pool. The standalone solver uses gather storage for both.
+        Coupled counting runs with symmetric contacts and no rest exclusion scatter each force to its four
+        endpoints with atomic additions. Summation order can vary on the GPU.
     dat : bool, optional
         Apply displacement-aware truncation. Standalone plans can disable this and still evaluate contact forces.
     reuse_contacts : bool, optional
@@ -132,9 +134,8 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         What runs the network: "quadrants" (float32 reference), "triton" (CUDA only) or "auto" (Triton on CUDA,
         quadrants elsewhere). Standalone checkpoints default to Quadrants even on CUDA.
     precision : str, optional
-        Number format of the network products: "fp32", "tf32" (the Triton network only; the quadrants network raises
-        at build) or "auto" (TF32 with the Triton network, the PR's default, and float32 with the quadrants one).
-        Defaults to "auto".
+        Network product format. Both networks support "fp32". The Triton network also supports "tf32" and
+        "fp16" with float32 accumulation. The default "auto" selects TF32 for Triton and FP32 for Quadrants.
     subcycles : int, optional
         NeDO steps per Genesis substep. The rigid colliders move linearly between the substep's start and end poses
         over them. Defaults to 1.
@@ -216,7 +217,7 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
     damping_rate: NonNegativeFloat = 0.0
     checkpoint: str = "nedo/nedo_deformable.pt"
     network_backend: Literal["auto", "quadrants", "triton"] = "auto"
-    precision: Literal["auto", "fp32", "tf32"] = "auto"
+    precision: Literal["auto", "fp32", "tf32", "fp16"] = "auto"
     subcycles: PositiveInt = 1
     soft_contact_ke: PositiveFloat = 1.0e3
     soft_contact_kd: NonNegativeFloat = 0.0

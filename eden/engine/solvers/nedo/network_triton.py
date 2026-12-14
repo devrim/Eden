@@ -1,7 +1,10 @@
 """The NeDO network in Triton on CUDA: the fast path of the computation that :mod:`eden.engine.solvers.nedo.network`
 defines in float32 quadrants.
 
-Two precisions, both float32 tensors throughout:
+Three precisions with float32 inputs, outputs and accumulation:
+
+- ``"fp16"`` uses half products and hidden buffers with LayerNorm folded into the
+  following linears as in standalone NeDO. Pooling and the scale head stay float32.
 
 - ``"tf32"`` (the PR's default precision): the matrix products run on tensor cores in TF32 (10-bit mantissa inputs,
   float32 accumulation). The PR accepts 2e-2 of the output against IEEE float32 for this precision.
@@ -31,7 +34,7 @@ the other). A copy in place of a view would make the network read stale features
 in the optimizer's array. The network reads nothing back to the host, so its three launches can go in the step's
 CUDA stream or a CUDA graph; a captured replay gives the bits of the eager call.
 
-Either precision is deterministic and batch-invariant: two calls on the same inputs give the same bits, and environment
+The FP32 and TF32 paths are deterministic and batch-invariant: two calls on the same inputs give the same bits, and environment
 ``b`` alone gives the bits it gives in a batch, whatever the number of environments per program. Every sum has a fixed
 order:
 
@@ -114,8 +117,8 @@ except ImportError as error:  # pragma: no cover - depends on the environment
 from eden.engine.solvers.nedo.checkpoint import NedoCheckpoint
 from eden.engine.solvers.nedo.network import LAYER_NORM_EPS, SCALE_RESPONSES, NetworkTopology, transposed_weights
 
-#: Precisions of the Triton network and the ``input_precision`` of ``tl.dot`` each uses.
-PRECISIONS = {"fp32": "ieee", "tf32": "tf32"}
+#: FP16 selects half operands. The other entries select the input precision of float32 products.
+PRECISIONS = {"fp16": "fp16", "fp32": "ieee", "tf32": "tf32"}
 #: Tile partials per block of the scale head's fixed-order pool, at most FINISH_WIDTH padded channels.
 POOL_BLOCK = 64
 #: Padded width up to which ``_finish`` holds the scale head's first weight whole (the deformable 128); a wider one (the
@@ -133,14 +136,14 @@ PRODUCT_ROWS = 16
 SMALL_GROUP = 8
 #: The (tile rows, warps) the network chooses from for each precision, largest tile first: it takes the first that
 #: gives at least TILES_PER_SM tiles per SM, else the last. Measured on an RTX 3080 at 1,089, 10,201 and 100,489 nodes.
-TILE_CHOICES = {"tf32": ((64, 4), (16, 4)), "fp32": ((32, 4), (16, 4))}
+TILE_CHOICES = {"fp16": ((64, 4), (32, 2)), "tf32": ((64, 4), (16, 4)), "fp32": ((32, 4), (16, 4))}
 TILES_PER_SM = 4
 #: Environments per block-kernel program for each precision: the program runs its tile's nodes for this many
 #: environments, each environment its own rows, with every weight block loaded once for all of them. Measured on an
 #: RTX 3080 at 1,089 nodes: 4 in TF32 (15.1 against 17.7 ms per call at 1,024 environments). IEEE float32 must keep 1
 #: (see the module docstring); 2 was slower there anyway (40.8 against 35.9 ms). The table applies to programs of at most CHOSEN_PROGRAM_ROWS rows, the
 #: size measured; programs of larger tiles take one environment.
-ENVS_PER_PROGRAM = {"tf32": 4, "fp32": 1}
+ENVS_PER_PROGRAM = {"fp16": 1, "tf32": 4, "fp32": 1}
 CHOSEN_PROGRAM_ROWS = 64
 #: The width CHOSEN_PROGRAM_ROWS was measured at: a wider network allows proportionally fewer rows per program.
 CHOSEN_PROGRAM_WIDTH = 96
@@ -148,7 +151,11 @@ CHOSEN_PROGRAM_WIDTH = 96
 #: memory. :func:`max_program_rows` scales it to other widths.
 MAX_PROGRAM_ROWS = 128
 #: Warps per program of the encoder and the block kernel for a tile asked for by ``tile_rows=``.
-NUM_WARPS = {"tf32": {4: 4, 8: 4, 16: 4, 32: 2, 64: 4, 128: 8}, "fp32": {4: 4, 8: 4, 16: 4, 32: 4, 64: 16, 128: 16}}
+NUM_WARPS = {
+    "fp16": {4: 4, 8: 4, 16: 4, 32: 2, 64: 4, 128: 8},
+    "tf32": {4: 4, 8: 4, 16: 4, 32: 2, 64: 4, 128: 8},
+    "fp32": {4: 4, 8: 4, 16: 4, 32: 4, 64: 16, 128: 16},
+}
 
 
 @triton.jit
@@ -280,7 +287,10 @@ def _weights(wt, row0, ROWS: tl.constexpr, col0, COLS: tl.constexpr, STRIDE: tl.
 @triton.jit
 def _product(a, b, acc, PRECISION: tl.constexpr):
     """``acc + a @ b`` with ``a`` already rounded to TF32 in TF32 (see :func:`_tf32`)."""
-    return tl.dot(a, b, acc, input_precision=PRECISION)
+    if PRECISION == "fp16":
+        return tl.dot(a.to(tl.float16), b.to(tl.float16), acc, out_dtype=tl.float32)
+    else:
+        return tl.dot(a, b, acc, input_precision=PRECISION)
 
 
 @triton.jit
@@ -567,9 +577,22 @@ def _finish(
 
 
 def _pad(value: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
-    out = np.zeros(shape, dtype=np.float32)
+    out = np.zeros(shape, dtype=value.dtype)
     out[tuple(slice(0, n) for n in value.shape)] = value
     return out
+
+
+def _fold_norms(weights: dict[str, np.ndarray]) -> None:
+    """Absorb affine LayerNorm parameters before rounding the matrix operands."""
+    for norm, layers in (("norm2", ("mlp1",)), ("out", ("dir1", "sc1"))):
+        gain = weights[norm + "_g"].astype(np.float64)
+        shift = weights[norm + "_b"].astype(np.float64)
+        for layer in layers:
+            matrix = weights[layer + "_wt"].astype(np.float64)
+            weights[layer + "_b"] = (weights[layer + "_b"] + shift @ matrix).astype(np.float32)
+            weights[layer + "_wt"] = (gain[:, None] * matrix).astype(np.float32)
+        weights[norm + "_g"].fill(1)
+        weights[norm + "_b"].fill(0)
 
 
 def _round_tf32_host(value: np.ndarray) -> np.ndarray:
@@ -636,7 +659,7 @@ def envs_per_program_for(
     if least > 1:
         # tiles under 16 rows: the fewest environments that fill a product, or for TF32 the most that fit and keep
         # TILES_PER_SM programs per SM
-        if precision == "fp32":
+        if precision in ("fp32", "fp16"):
             return least
         per_program = min(8, rows // tile_rows)
         while per_program > least and tiles * -(-n_envs // per_program) < TILES_PER_SM * sms:
@@ -658,7 +681,7 @@ class NedoTritonNetwork:
         checkpoint: A checked checkpoint of either optimizer.
         topology: The graph and the groups of the model.
         n_envs: Environments B of every array.
-        precision: ``"tf32"`` (default, the PR's) or ``"fp32"`` (IEEE); see the module docstring.
+        precision: ``"tf32"`` (default), ``"fp16"`` or ``"fp32"`` (IEEE); see the module docstring.
         device: The CUDA device.
         tile_rows: Rows per tile, one of :data:`TILE_ROWS`; ``None`` picks the tile and the warps by
             :func:`tile_rows_for`.
@@ -685,7 +708,7 @@ class NedoTritonNetwork:
         if precision not in PRECISIONS:
             raise ValueError(
                 f"NedoTritonNetwork: precision={precision!r}; supported: {sorted(PRECISIONS)}.\n"
-                "Fix: precision='tf32' (TF32 tensor-core products) or precision='fp32' (IEEE float32)."
+                "Fix: use precision='fp16', 'tf32' or 'fp32'."
             )
         device = torch.device(device)
         if device.type != "cuda" or not torch.cuda.is_available():
@@ -755,6 +778,12 @@ class NedoTritonNetwork:
             "sc2_wt": (wp, sp),
             "sc2_b": (sp,),
         }
+        if precision == "fp16":
+            _fold_norms(host)
+            host = {
+                name: value.astype(np.float16) if name.endswith("_wt") and not name.startswith("sc") else value
+                for name, value in host.items()
+            }
         if precision == "tf32":
             host = {name: _round_tf32_host(value) if name.endswith("_wt") else value for name, value in host.items()}
         self.weights = {
@@ -769,9 +798,9 @@ class NedoTritonNetwork:
                 self.tile_count, self.tile_rows, self.n_envs, device, precision, width
             )
         least = min_envs_per_program(self.tile_rows)
-        if precision == "fp32" and envs_per_program != least:
+        if precision in ("fp32", "fp16") and envs_per_program != least:
             raise ValueError(
-                f"NedoTritonNetwork: envs_per_program={envs_per_program!r} with precision='fp32'; IEEE float32 runs "
+                f"NedoTritonNetwork: envs_per_program={envs_per_program!r} with precision={precision!r}; this precision runs "
                 f"{'one environment' if least == 1 else f'{least} environments'} per program with tiles of "
                 f"{self.tile_rows} rows (the fewest that fill a 16-row product), whose LayerNorm sums follow the "
                 "program's layout, so another count would change a row's bits with the batch.\nFix: leave envs_per_program=None, or use precision='tf32'. "
@@ -804,7 +833,9 @@ class NedoTritonNetwork:
             "inv_group_size": tensor(topology.inv_group_size, torch.float32),
         }
         nodes, envs = max(topology.node_count, 1), self.n_envs
-        self.hidden = torch.zeros((nodes, envs, width), dtype=torch.float32, device=device)
+        self.hidden = torch.zeros(
+            (nodes, envs, width), dtype=torch.float16 if precision == "fp16" else torch.float32, device=device
+        )
         self.normed = torch.zeros_like(self.hidden)
         self.partial = torch.zeros((max(self.tile_count, 1), envs, wp), dtype=torch.float32, device=device)
 

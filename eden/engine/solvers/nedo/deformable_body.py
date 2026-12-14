@@ -228,13 +228,16 @@ class DeformableBody:
         _predict(self.count, self.ids, motion.body, self.surface, self.scratch)
         prepare = (self.surface, motion._pos, motion._pos_prev, motion.self_contact, errors)
         for i in range(cfg.init_substeps):
-            self.joint.prepare(*prepare, i == 0)
+            self.joint.prepare(*prepare, i == 0 and not motion._continuous)
             self.project(motion, motion.truncation.state.target, self.scratch.prediction, True)
+            # A separation plane can stop the predictor without exhausting the
+            # query budget. Only the latter warrants another projection.
+            if i + 1 < cfg.init_substeps and not self.joint.refresh_pending():
+                break
         cap = math.log(self.joint.trunc.max_displacement)
         for k in range(motion._iterations):
             self.joint.prepare(*prepare, False)
             buffers = motion.forces.buffers
-            buffers.body_contact.fill(0)
             self.joint.pressure(buffers.body_contact, motion._dt, motion.friction, motion.epsilon)
             motion.constraints.apply(motion._pos, motion.body.pos, buffers.body_contact)
             motion.self_contact.force(

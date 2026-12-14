@@ -52,3 +52,13 @@ def test_validate_checks_all_diagnostic_intervals(tmp_path):
     path.write_text('{"step": 3, "ee_dropped_last_query": 1}\n{"step": 5}\n')
     with pytest.raises(ValueError, match="overflow"):
         validate(tmp_path, plan, 5)
+
+
+def test_iteration_trace_checks_shapes_and_vector_rms():
+    from tests.engine.solvers.nedo.validation.trace_standalone import differences
+
+    x = np.zeros((2, 3), dtype=np.float32)
+    assert differences(x, x + [0.003, 0.004, 0.0]) == pytest.approx(0.005)
+    for invalid in (x.ravel(), x + np.nan, x + np.inf):
+        with pytest.raises(ValueError, match="trace tensors"):
+            differences(x, invalid)

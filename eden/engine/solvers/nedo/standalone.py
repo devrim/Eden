@@ -34,7 +34,8 @@ from eden.engine.solvers.nedo.solver import NedoErrorCode
 def _reuse_contacts(plan):
     """Moving garment attachments can pull panels far from a cached contact configuration."""
     if plan.get("deformable_body") not in (None, False):
-        return False
+        # Joint DAT bounds both surfaces relative to the shared query snapshot.
+        return plan["solver"].get("reuse_contacts", False)
     if plan.get("attachment_stiffness", 0) > 0 and "body_motion" not in plan:
         return False
     return plan["solver"].get("reuse_contacts", False)
@@ -137,7 +138,7 @@ class Example:
             "damping_rate": ph.get("damping_rate", 0),
             "enable_self_contact": ke > 0,
             "soft_contact_ke": ke or 1000,
-            "soft_contact_mu": m.get("cloth_friction", m["friction"]),
+            "soft_contact_mu": m["friction"] if m.get("cloth_friction") is None else m["cloth_friction"],
             "self_contact_margin": margin,
             "self_contact_gap": query_radius - margin,
             "edge_parallel_epsilon": c["edge_eps"],
@@ -514,7 +515,7 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
             and solver.options.dat_init_max_passes > 1
             and solver.stepper.self_contact is not None
             and solver.stepper.body_contacts is None
-            and (motion is None or motion.joint is None)
+            and (motion is None or motion.joint is None or motion.deformable is not None)
             and bool(np.all(solver.model.particle_free))
         )
         graph = None
@@ -666,7 +667,7 @@ def main():
     parser.set_defaults(reuse=None)
     parser.add_argument("--steps", type=int)
     parser.add_argument("--network-backend", choices=("quadrants", "triton"), default="quadrants")
-    parser.add_argument("--precision", choices=("auto", "fp32", "tf32"), default="auto")
+    parser.add_argument("--precision", choices=("auto", "fp32", "tf32", "fp16"), default="auto")
     parser.add_argument(
         "--morton", action="store_true", help="Spatially order unpinned meshes while preserving exported vertex order."
     )

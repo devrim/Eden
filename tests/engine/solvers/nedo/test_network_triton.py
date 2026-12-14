@@ -189,8 +189,8 @@ def test_tile_choice_depends_on_the_mesh_alone(checkpoint):  # noqa: F811
 
 def test_refuses_an_unknown_precision_and_misshaped_inputs(checkpoint, parity):  # noqa: F811
     topology = parity_topology(parity)
-    with pytest.raises(ValueError, match="precision='fp16'; supported: \\['fp32', 'tf32'\\]"):
-        NedoTritonNetwork(checkpoint, topology, 1, precision="fp16")
+    with pytest.raises(ValueError, match="precision='bf16'; supported"):
+        NedoTritonNetwork(checkpoint, topology, 1, precision="bf16")
     network = NedoTritonNetwork(checkpoint, topology, 2)
     features = torch.zeros((topology.node_count, 1, 9), device="cuda")
     log_scale = torch.zeros((topology.group_count, 2, 1), device="cuda")
@@ -368,3 +368,24 @@ def test_nan_in_one_environment_does_not_contaminate_other_environments(checkpoi
         assert torch.isfinite(got_scale[:, b]).all()
         assert torch.equal(got_dir[:, b], clean_dir[:, b])
         assert torch.equal(got_scale[:, b], clean_scale[:, b])
+
+
+def test_half_network_folds_both_heads_before_casting():
+    rng = np.random.default_rng(17)
+    weights = {}
+    x = rng.normal(size=(8, 96)).astype(np.float32)
+    expected = {}
+    for norm, layers in (("norm2", ("mlp1",)), ("out", ("dir1", "sc1"))):
+        gain = weights[norm + "_g"] = rng.normal(size=96).astype(np.float32)
+        shift = weights[norm + "_b"] = rng.normal(size=96).astype(np.float32)
+        for name in layers:
+            w = weights[name + "_wt"] = rng.normal(size=(96, 32)).astype(np.float32)
+            b = weights[name + "_b"] = rng.normal(size=32).astype(np.float32)
+            expected[name] = (x.astype(float) * gain + shift) @ w + b
+    network_triton._fold_norms(weights)
+    for norm in ("norm2", "out"):
+        np.testing.assert_array_equal(weights[norm + "_g"], 1)
+        np.testing.assert_array_equal(weights[norm + "_b"], 0)
+    for name, target in expected.items():
+        result = x.astype(float) @ weights[name + "_wt"] + weights[name + "_b"]
+        np.testing.assert_allclose(result, target, atol=3e-6)

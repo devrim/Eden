@@ -277,7 +277,9 @@ def test_coupled_body(recorded, weights, regularization):
         motion.set_target(box.vertices + [0, 0, 0.007])
         scene.step(update_visualizer=False)
         scene.nedo_solver.check_errno()
-        assert db.scratch.detections.to_numpy()[0] == 4
+        # The sweep hit a separation plane but stayed inside the query radius.
+        # One predictor pass and two learned iterations, each with interval 1.
+        assert db.scratch.detections.to_numpy()[0] == 3
         assert np.isfinite(db.scratch.force.to_numpy()).all()
         assert np.linalg.norm(db.joint.data.force.to_numpy()) > 0
         np.testing.assert_allclose(db.joint.data.force.to_numpy().sum(axis=0), 0, atol=1e-5)
@@ -287,6 +289,26 @@ def test_coupled_body(recorded, weights, regularization):
         np.testing.assert_allclose(entity.get_particles_pos().numpy(), initial)
         for tensor in (db.surface.pos, db.surface.target):
             np.testing.assert_allclose(tensor.to_numpy()[:, 0], box.vertices[db.indices])
+    finally:
+        scene.destroy()
+
+
+def test_coupled_cache_reuse_and_reset(recorded, weights):
+    example, box, _ = recorded
+    del example.plan["body_motion"]
+    example.plan["deformable_body"] = {"regularization": "none"}
+    example.plan["solver"].update(collision_backend="counting", reuse_contacts=True)
+    example.plan["physics"]["gravity"] = 0
+    scene, _, motion = example.build(weights)
+    try:
+        for continuous, count in ((False, 1), (True, 0), (False, 1)):
+            if not continuous:
+                scene.reset()
+            motion._continuous = continuous
+            motion.set_target(box.vertices)
+            scene.step(update_visualizer=False)
+            scene.nedo_solver.check_errno()
+            assert motion.deformable.scratch.detections.to_numpy()[0] == count
     finally:
         scene.destroy()
 
@@ -379,6 +401,7 @@ def test_moving_attachment_contact_policy():
     assert _reuse_contacts(plan)
     assert _reuse_contacts(plan | {"attachment_stiffness": 0})
     assert not _reuse_contacts(plan | {"attachment_stiffness": 1000})
+    assert _reuse_contacts(plan | {"attachment_stiffness": 1000, "deformable_body": {}})
     assert not _reuse_contacts({"solver": {"reuse_contacts": False}})
 
 
@@ -508,3 +531,18 @@ def test_reuse_refreshes_moving_layers(tmp_path, weights):
     with pytest.raises(gs.GenesisException, match="edge-edge"):
         rollout(example, weights, tmp_path, edge_contact_buffer_size=256)
     assert json.loads((tmp_path / "result.json").read_text())["contact_retries"] == []
+
+
+def test_cuda_column_layout_matches_scalar_network(weights):
+    checkpoint = load_standalone_checkpoint(weights)
+    graph = NetworkTopology(np.roll(np.arange(7), 1), np.arange(8), np.zeros(7, dtype=int))
+    network = NedoNetwork(checkpoint, graph, 1)
+    features = torch.linspace(-2, 2, 63).reshape(7, 1, 9)
+    scales = torch.tensor([[[-4.0, -7.0, -12.0]]])
+    expected = run_quadrants(network, features, scales)
+    # Exercise the CUDA specialization on CPU, including the tail of a short mesh.
+    values = {name: getattr(network.sizes, name) for name in type(network.sizes).__annotations__}
+    network.sizes = type(network.sizes)(**(values | {"columns": 3, "unroll": 4}))
+    actual = run_quadrants(network, features, scales)
+    for x, y in zip(actual, expected, strict=True):
+        torch.testing.assert_close(x, y, atol=2e-6, rtol=2e-6)

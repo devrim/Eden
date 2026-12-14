@@ -948,3 +948,73 @@ def test_counting_matches_grid_with_shared_pool():
         np.testing.assert_array_equal(contact.pair_lists(0)[key], value)
     assert not contact.pair_lists(1)["vt_pairs"].size
     assert not contact.pair_lists(1)["ee_pairs"].size
+
+
+def test_coupled_scatter_matches_gather_and_dat():
+    model = _two_sheets()
+    topology = SelfContactTopology.from_model(model)
+    x = model.particle_q
+    pos = _positions(x)
+    prev = x.copy()
+    prev[9:, 0] -= 0.0001
+    delta = np.zeros_like(x)
+    delta[9:, 2] = -0.004
+    results = []
+    for counting, scatter in ((False, False), (True, True)):
+        sc = SelfContact(
+            topology,
+            1,
+            margin=0.005,
+            gap=0.012,
+            broadphase="grid",
+            standalone=True,
+            force_storage="gather",
+            counting=counting,
+            scatter=scatter,
+        )
+        sc.detect(pos)
+        pairs = sc.pair_lists()
+        assert not pairs["overflow"] and pairs["ee_pairs"].size and pairs["vt_pairs"].size
+        out = _array(vec3, (model.particle_count, 1))
+        sc.force(pos, _positions(prev), out, dt=1 / 300, ke=1000, kd=0, mu=0.6, friction_epsilon=0.01)
+        trunc = truncation_module.Truncation(model.particle_count, 1, sc)
+        trunc.reset_reference(pos)
+        projected = _positions(x)
+        trunc.truncate_incremental(projected, pos, _positions(delta))
+        results.append((out.to_numpy(), projected.to_numpy(), pairs))
+    (force, projected, original), (actual, moved, compact) = results
+    assert np.linalg.norm(force) > 0
+    assert np.any(projected[:, 0, 2] > (x + delta)[:, 2])
+    np.testing.assert_allclose(actual, force, atol=2e-6, rtol=2e-6)
+    np.testing.assert_allclose(moved, projected, atol=1e-7, rtol=0)
+    for key in ("ee_pairs", "vt_pairs"):
+        expected = {tuple(row) for row in original[key] if key == "vt_pairs" or row[0] < row[1]}
+        assert expected == set(map(tuple, compact[key]))
+
+
+def test_two_level_grid_matches_exhaustive_detection():
+    floor = morphs.cloth_grid(dim_x=2, dim_y=2, cell_x=0.25, cell_y=0.25, mass=0.01, label="floor")
+    patch = morphs.cloth_grid(
+        dim_x=2, dim_y=2, cell_x=0.012, cell_y=0.012, mass=0.01, pos=(0.242, 0.242, 0.003), label="patch"
+    )
+    model = build_model([floor, patch])
+    topology = SelfContactTopology.from_model(model)
+    contacts = [
+        SelfContact(
+            topology, 1, margin=0.005, gap=0.019, broadphase=method, standalone=True, counting=True, scatter=True
+        )
+        for method in ("brute_force", "grid")
+    ]
+    assert contacts[1].sizes.levels == 2
+    for scale in (1.0, 0.1, 5.0):
+        x = model.particle_q.copy()
+        x[:9] *= scale
+        x[9:, :2] += 0.25 * (scale - 1.0)
+        pos = _positions(x)
+        for contact in contacts:
+            contact.detect(pos)
+        reference, actual = (c.pair_lists() for c in contacts)
+        assert not actual["overflow"]
+        for key in ("vt_pairs", "ee_pairs"):
+            assert len(reference[key]) and len(reference[key]) == len(actual[key])
+            assert _pair_set(reference[key]) == _pair_set(actual[key])

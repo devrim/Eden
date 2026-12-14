@@ -1004,6 +1004,7 @@ class NedoLearnedStepper(NedoStepper):
         self.scratch: NedoStepperScratch | None = None
         self.rigid: NedoRigidStep | None = None
         self._shape_contacts = False
+        self._scatter_contacts = False
         self.network_backend: str | None = None
         self.precision: str | None = None
         self._network = None
@@ -1068,6 +1069,7 @@ class NedoLearnedStepper(NedoStepper):
             n_envs,
             body_contact=solver.n_colliders > 0 or self._shape_contacts,
             self_contact=options.enable_self_contact,
+            standalone=standalone,
         )
         self.optimizer = NedoOptimizer.from_model(
             model,
@@ -1095,6 +1097,8 @@ class NedoLearnedStepper(NedoStepper):
                 force_storage=options.self_contact_force_storage,
                 surface_only=standalone and model.tet_count > 0,
                 counting=options.collision_backend == "counting",
+                standalone=standalone and options.contact_penalty == "cubic",
+                scatter=self._scatter_contacts,
             )
         self.truncation = Truncation(
             solver.n_particles,
@@ -1174,11 +1178,11 @@ class NedoLearnedStepper(NedoStepper):
         precision = options.precision
         if precision == "auto":
             precision = "tf32" if backend == "triton" else "fp32"
-        if precision == "tf32" and backend != "triton":
+        if precision in ("tf32", "fp16") and backend != "triton":
             gs.raise_exception(
-                "NedoOptions(precision='tf32') is a precision of the Triton network, and the network runs in "
+                f"NedoOptions(precision={precision!r}) is a precision of the Triton network, and the network runs in "
                 f"quadrants here (network_backend={options.network_backend!r} on {gs.backend}).\n"
-                "Fix: precision='fp32' or 'auto' with the quadrants network; TF32 needs network_backend='triton' on "
+                "Fix: precision='fp32' or 'auto' with the quadrants network; reduced precision needs network_backend='triton' on "
                 "CUDA."
             )
         return backend, precision

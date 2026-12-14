@@ -12,7 +12,7 @@ from scipy import sparse
 
 from eden.engine.solvers.nedo.collision.colliders import func_ray_hits_triangle
 from eden.engine.solvers.nedo.collision.self_contact import func_triangle_closest_point
-from eden.engine.solvers.nedo.forces import func_contact_load, func_projected_isotropic_friction
+from eden.engine.solvers.nedo.forces import func_contact_load, func_standalone_friction
 
 
 def _forest(vertices, faces):
@@ -132,14 +132,16 @@ def _query(
         p = pos[v, 0]
         root = roots[c]
         i = root
-        best = reach * reach
+        best = qd.f32(1.0e16)
         winner = -1
         point = p
         weights = qd.Vector.zero(qd.f32, 3)
         low, high = _row(lo, i), _row(hi, i)
         enclosed = ((p >= low) & (p <= high)).all()
-        if enclosed:
-            best = qd.f32(3.0e38)
+        # Cull whole components. Within a retained box upstream searches the
+        # entire component, including open sheets with a distant closest face.
+        if (p < low - reach).any() or (p > high + reach).any():
+            i = nodes[root, 0]
         while i < nodes[root, 0]:
             delta = p - qd.max(_row(lo, i), qd.min(_row(hi, i), p))
             nxt = nodes[i, 0]
@@ -187,6 +189,7 @@ def _evaluate(
 ):
     for v in range(planes.shape[0]):
         total = qd.Vector.zero(qd.f32, 3)
+        friction = qd.Vector.zero(qd.f32, 3)
         for c in range(planes.shape[1]):
             point = qd.Vector([planes[v, c, 0], planes[v, c, 1], planes[v, c, 2]], dt=qd.f32)
             normal = qd.Vector([planes[v, c, 3], planes[v, c, 4], planes[v, c, 5]], dt=qd.f32)
@@ -195,8 +198,9 @@ def _evaluate(
                 load = func_contact_load(0, normal.dot(pos[v, 0] - point), radius, stiffness)
                 if load > 0:
                     slip = pos[v, 0] - prev[v, 0] - motion
-                    total += load * normal + func_projected_isotropic_friction(mu, load, normal, slip, eps)
-        out[v, 0] = total
+                    total += load * normal
+                    friction += func_standalone_friction(mu, load, normal, slip, eps)
+        out[v, 0] = total + friction
 
 
 class AnimatedContact:

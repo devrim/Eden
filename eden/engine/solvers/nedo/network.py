@@ -222,6 +222,8 @@ class NetworkSizes(Config):
     scales: int
     #: The scale response: ``"log_reciprocal"`` (True) or ``"original"`` (False).
     log_reciprocal: bool = False
+    columns: int = 1
+    unroll: int = 1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -370,6 +372,41 @@ def _layer_norm(sizes: qd.template(), x: qd.template(), y: qd.template(), gain: 
             y[i, b, c] = (x[i, b, c] - mean) * rstd * gain[c] + bias[c]
 
 
+@qd.func
+def _linear(
+    sizes: qd.template(),
+    inputs: qd.template(),
+    outputs: qd.template(),
+    x: qd.template(),
+    wt: qd.template(),
+    bias: qd.template(),
+    y: qd.template(),
+    activation: qd.template(),
+):
+    # A CUDA warp covers 96 output channels. Each lane reuses the input across
+    # three independent dot products, preserving the serial reduction order.
+    for i, b, tile in qd.ndrange(sizes.nodes, sizes.envs, outputs // sizes.columns):
+        acc = qd.Vector.zero(qd.f32, sizes.columns)
+        for j in qd.static(range(sizes.columns)):
+            acc[j] = bias[tile + j * (outputs // sizes.columns)]
+        for block in range(inputs // sizes.unroll):
+            for offset in qd.static(range(sizes.unroll)):
+                k = block * sizes.unroll + offset
+                value = x[i, b, k]
+                for j in qd.static(range(sizes.columns)):
+                    acc[j] = acc[j] + value * wt[k, tile + j * (outputs // sizes.columns)]
+        for j in qd.static(range(sizes.columns)):
+            o = tile + j * (outputs // sizes.columns)
+            value = acc[j]
+            if qd.static(activation == "silu"):
+                value = _silu(value)
+            elif qd.static(activation == "gelu"):
+                value = _gelu(value)
+            elif qd.static(activation == "residual"):
+                value = y[i, b, o] + value
+            y[i, b, o] = value
+
+
 def _forward_impl(
     sizes: qd.template(),
     weights: NetworkWeights,
@@ -387,11 +424,9 @@ def _forward_impl(
         for k in range(sizes.inputs):
             acc = acc + features[i, b, k] * weights.enc1_wt[k, o]
         buffers.normed[i, b, o] = _silu(acc)
-    for i, b, o in qd.ndrange(sizes.nodes, sizes.envs, sizes.width):
-        acc = weights.enc2_b[o]
-        for k in range(sizes.width):
-            acc = acc + buffers.normed[i, b, k] * weights.enc2_wt[k, o]
-        buffers.hidden[i, b, o] = acc
+    _linear(
+        sizes, sizes.width, sizes.width, buffers.normed, weights.enc2_wt, weights.enc2_b, buffers.hidden, "identity"
+    )
 
     # block: neighbour mean of LN1(hidden) into wide[..., :width], then hidden += P(mean)
     _layer_norm(sizes, buffers.hidden, buffers.normed, weights.norm1_g, weights.norm1_b)
@@ -400,34 +435,18 @@ def _forward_impl(
         for e in range(graph.row_ptr[i], graph.row_ptr[i + 1]):
             acc = acc + buffers.normed[graph.source[e], b, c]
         buffers.wide[i, b, c] = acc * graph.inv_degree[i]
-    for i, b, o in qd.ndrange(sizes.nodes, sizes.envs, sizes.width):
-        acc = weights.proj_b[o]
-        for k in range(sizes.width):
-            acc = acc + buffers.wide[i, b, k] * weights.proj_wt[k, o]
-        buffers.hidden[i, b, o] = buffers.hidden[i, b, o] + acc
+    _linear(sizes, sizes.width, sizes.width, buffers.wide, weights.proj_wt, weights.proj_b, buffers.hidden, "residual")
 
     # block: hidden += M2(GELU(M1(LN2(hidden))))
     _layer_norm(sizes, buffers.hidden, buffers.normed, weights.norm2_g, weights.norm2_b)
-    for i, b, o in qd.ndrange(sizes.nodes, sizes.envs, sizes.hidden):
-        acc = weights.mlp1_b[o]
-        for k in range(sizes.width):
-            acc = acc + buffers.normed[i, b, k] * weights.mlp1_wt[k, o]
-        buffers.wide[i, b, o] = _gelu(acc)
-    for i, b, o in qd.ndrange(sizes.nodes, sizes.envs, sizes.width):
-        acc = weights.mlp2_b[o]
-        for k in range(sizes.hidden):
-            acc = acc + buffers.wide[i, b, k] * weights.mlp2_wt[k, o]
-        buffers.hidden[i, b, o] = buffers.hidden[i, b, o] + acc
+    _linear(sizes, sizes.width, sizes.hidden, buffers.normed, weights.mlp1_wt, weights.mlp1_b, buffers.wide, "gelu")
+    _linear(sizes, sizes.hidden, sizes.width, buffers.wide, weights.mlp2_wt, weights.mlp2_b, buffers.hidden, "residual")
 
     # output norm into hidden (z), direction head through normed
     _layer_norm(sizes, buffers.hidden, buffers.normed, weights.out_g, weights.out_b)
     for i, b, c in qd.ndrange(sizes.nodes, sizes.envs, sizes.width):
         buffers.hidden[i, b, c] = buffers.normed[i, b, c]
-    for i, b, o in qd.ndrange(sizes.nodes, sizes.envs, sizes.width):
-        acc = weights.dir1_b[o]
-        for k in range(sizes.width):
-            acc = acc + buffers.hidden[i, b, k] * weights.dir1_wt[k, o]
-        buffers.normed[i, b, o] = _silu(acc)
+    _linear(sizes, sizes.width, sizes.width, buffers.hidden, weights.dir1_wt, weights.dir1_b, buffers.normed, "silu")
     for i, b, o in qd.ndrange(sizes.nodes, sizes.envs, sizes.vectors):
         acc = weights.dir2_b[o]
         for k in range(sizes.width):
@@ -512,6 +531,8 @@ class NedoNetwork:
             inputs=settings["input_size"],
             width=width,
             hidden=4 * width,
+            columns=3 if gs.backend == gs.cuda and width == 96 else 1,
+            unroll=4 if gs.backend == gs.cuda and width == 96 else 1,
             vectors=settings["vector_size"],
             scales=settings["scale_size"],
             log_reciprocal=settings["scale_response"] == "log_reciprocal",
