@@ -1283,9 +1283,7 @@ class NedoOptimizer:
         kernel_nedo_evaluate_update(self.sizes, self.graph, self.scratch, particles_info)
         return self.scratch.update
 
-    def commit(
-        self, particles_info: NedoParticlesInfo, applied: qd.Tensor, max_log_scale: float | None = None
-    ) -> None:
+    def commit(self, particles_info: NedoParticlesInfo, applied: qd.Tensor, max_log_scale: float | None = None) -> None:
         """Store the history from ``applied`` (N, B), the position change of the iteration after truncation. When
         ``max_log_scale`` is given (e.g. ``log(max_displacement)`` under self-contact DAT), clamps the committed
         ``log_scale`` to at most that bound to prevent runaway scale feedback (matching ``zhojyu/nedo``). One call,

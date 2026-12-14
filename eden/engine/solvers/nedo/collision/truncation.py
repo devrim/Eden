@@ -748,13 +748,9 @@ class Truncation:
                 kernel_planar_truncation_from(
                     sc.sizes, sc.topology_data, sc.pairs, origin, delta, self.state, self.relaxation
                 )
-            kernel_apply_incremental_truncation(
-                self.sizes, self.state, origin, delta, pos, self.max_displacement
-            )
+            kernel_apply_incremental_truncation(self.sizes, self.state, origin, delta, pos, self.max_displacement)
 
-    def truncate_p4_pass(
-        self, pos: qd.Tensor, next_refresh: qd.Tensor, active_envs: qd.Tensor | None = None
-    ) -> None:
+    def truncate_p4_pass(self, pos: qd.Tensor, next_refresh: qd.Tensor, active_envs: qd.Tensor | None = None) -> None:
         """One P4 DAT pass (unmasked on pass 0, masked on refresh passes), setting ``next_refresh[b] = 1`` if any
         particle in environment ``b`` hit ``max_displacement``. On pass 0 (``active_envs is None``), clears
         ``next_refresh`` first; on masked passes, callers clear ``next_refresh`` via :meth:`p4_prepare_pass`.
