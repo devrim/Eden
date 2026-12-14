@@ -2,7 +2,7 @@
 
 # Term Catalog
 
-Every term registered in Eden (247 of them): registry key, class name for a class term, and summary, under the module that defines it. Parameters are not listed — `eden terms --grep <name>` (or `python -m eden terms --grep <name>`) prints a term's parameters, types and defaults, and marks the required ones.
+Every term registered in Eden (248 of them): registry key, class name for a class term, and summary, under the module that defines it. Parameters are not listed — `eden terms --grep <name>` (or `python -m eden terms --grep <name>`) prints a term's parameters, types and defaults, and marks the required ones.
 
 ## action terms (14)
 
@@ -369,7 +369,7 @@ Every term registered in Eden (247 of them): registry key, class name for a clas
 - `rubric_metric_term` (`RubricMetricTerm`) — Fraction of rubric criteria met, each after its dependencies.
 - `sequential_metric_term` (`SequentialMetricTerm`) — Metric that tracks ordered sub-goals (phases).
 
-## recorder terms (7)
+## recorder terms (8)
 
 - Class terms: `<ClassName>.configure(<field>=...)` — import it from the module its section names
 
@@ -378,6 +378,9 @@ Every term registered in Eden (247 of them): registry key, class name for a clas
 
 `eden.managers.terms.recorders.observations`:
 - `observation_recorder` (`ObservationRecorder`) — Record observation groups at the start of each step, as ``obs/<group>``.
+
+`eden.managers.terms.recorders.physics_audit`:
+- `physics_audit_recorder` (`PhysicsAuditRecorder`) — Record 6D rigid-body states, torques, and contacts for physics auditing.
 
 `eden.managers.terms.recorders.rl`:
 - `rl_step_recorder` (`RLStepRecorder`) — Record per-step RL buffers (reward, done, terminated, timeout, timestamp).

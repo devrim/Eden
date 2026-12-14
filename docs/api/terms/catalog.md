@@ -2,7 +2,7 @@
 
 # Term Catalog
 
-Every term registered in Eden (247 of them) with the parameters it accepts, generated from the registries themselves. This is the complete list; the guide's [Terms & Registries](../../guides/terms.md) page explains how to write and wire one up.
+Every term registered in Eden (248 of them) with the parameters it accepts, generated from the registries themselves. This is the complete list; the guide's [Terms & Registries](../../guides/terms.md) page explains how to write and wire one up.
 
 - **Bold** parameters are required — omit one and `configure()` raises before the env is built.
 - A term's parameters are the keys of its `params={...}` dict (function terms) or its `configure()` fields (class terms). The fields *every* term of a kind carries are listed once, under that kind.
@@ -539,7 +539,7 @@ Every term registered in Eden (247 of them) with the parameters it accepts, gene
 
 ## recorder terms
 
-7 registered.
+8 registered.
 
 - Class terms: `<ClassName>.configure(<field>=...)` — import it from the module its section names
 
@@ -554,6 +554,12 @@ Every term registered in Eden (247 of them) with the parameters it accepts, gene
 | Term | Form | Parameters | Summary |
 |---|---|---|---|
 | `observation_recorder` | class `ObservationRecorder` | `groups: list[str] \| None = None` | Record observation groups at the start of each step, as ``obs/<group>``. |
+
+### `eden.managers.terms.recorders.physics_audit`
+
+| Term | Form | Parameters | Summary |
+|---|---|---|---|
+| `physics_audit_recorder` | class `PhysicsAuditRecorder` | `include_actuator_work: bool = True`, `include_angular: bool = True`, `include_contacts: bool = True`, `robot_entity_name: str = 'robot'`, `target_entity_name: str = 'object'` | Record 6D rigid-body states, torques, and contacts for physics auditing. |
 
 ### `eden.managers.terms.recorders.rl`
 

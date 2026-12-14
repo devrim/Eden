@@ -66,7 +66,7 @@ DOCS_CATALOG_PAGE = REPO_ROOT / "docs" / "api" / "terms" / "catalog.md"
 #: and then re-sent on every later turn of their session, so its size is paid many times over; the
 #: full catalog (:data:`DOCS_CATALOG_PAGE`) is over twice this and grows with every term.
 #: ``tests/resources/test_term_catalog.py`` fails above this.
-INDEX_PAGE_BUDGET = 32_000
+INDEX_PAGE_BUDGET = 33_000
 
 
 @dataclass(frozen=True)
