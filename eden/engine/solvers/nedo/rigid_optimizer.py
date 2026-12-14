@@ -666,7 +666,7 @@ def func_nedo_rigid_commit(
             q = history.rotation[i_n, i_b]
             i_g = graph.group[i_n]
             for part in qd.static(range(SCALE_SIZE)):
-                scale = qd.exp(scratch.new_log_scale[i_g, i_b, part])
+                scale = func_nedo_at_least(qd.exp(scratch.new_log_scale[i_g, i_b, part]), qd.f32(TINY))
                 step = func_nedo_rigid_rotate_inverse(q, func_nedo_rigid_part(a, part))
                 for c in qd.static(range(3)):
                     direction[3 * part + c] = step[c] / scale

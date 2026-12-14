@@ -136,17 +136,20 @@ class NedoEntity(Entity):
         """Set the external forces on the particles in N, held until they are set again."""
         self._solver.set_particles_external_force(force, self._particles_idx, envs_idx)
 
-    def _solver_particles_idx(self, particle_idx) -> "torch.Tensor | np.ndarray":
+    def _solver_particles_idx(self, particle_idx, *, check_device: bool = False) -> "torch.Tensor | np.ndarray":
         """Indices among the solver's particles of some of this entity's, all of them if None.
 
         Indices on the host are checked and stay there: Genesis' setters index with them reading nothing back from the
-        device. A torch tensor on the device is offset there, unchecked, so that this reads nothing back either
-        (Genesis' setters still read back a device index of one element).
+        device. A torch tensor on the device is offset there, unchecked unless ``check_device`` is True, so that this
+        reads nothing back either (Genesis' setters still read back a device index of one element).
         """
         if particle_idx is None:
             return self._particles_idx
         if isinstance(particle_idx, torch.Tensor) and particle_idx.device.type != "cpu":
-            return particle_idx.to(gs.tc_int) + self.particle_start
+            if particle_idx.dtype == torch.bool:
+                gs.raise_exception(f"`particle_idx` takes integer indices, got boolean tensor {particle_idx!r}.")
+            if not check_device:
+                return particle_idx.to(gs.tc_int) + self.particle_start
         idx = np.asarray(particle_idx.cpu() if isinstance(particle_idx, torch.Tensor) else particle_idx)
         if not np.issubdtype(idx.dtype, np.integer):
             gs.raise_exception(f"`particle_idx` takes integer indices, got {particle_idx!r}.")
@@ -190,7 +193,7 @@ class NedoEntity(Entity):
         particle_idx : None | int | array_like, shape (N,), optional
             Indices among this entity's particles, all of them if None. Defaults to None.
         """
-        self._solver.set_particles_pinned(pinned, self._solver_particles_idx(particle_idx))
+        self._solver.set_particles_pinned(pinned, self._solver_particles_idx(particle_idx, check_device=True))
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

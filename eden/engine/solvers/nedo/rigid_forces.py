@@ -715,9 +715,10 @@ def func_rb_joint_wrenches(
                     kappa, jacobian = func_rb_kappa_and_jacobian(
                         q_wp, q_wc, func_rb_quat(x_wp_rest), func_rb_quat(x_wc_rest)
                     )
-                    a = func_rb_normalize(joints.axis[i_dof])
+                    a = zero
                     projector_ang = unit
                     if jt == sizes.revolute:
+                        a = func_rb_normalize(joints.axis[i_dof])
                         projector_ang = func_rb_identity_minus_outer(a)
                     if k_ang > 0.0:
                         torque_ang = func_rb_angular_row(

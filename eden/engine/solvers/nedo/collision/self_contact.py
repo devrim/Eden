@@ -601,23 +601,29 @@ def func_triangle_closest_point(a, b, c, p):
                 bary = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(1.0)], dt=qd.f32)
             else:
                 vc = d1 * d4 - d3 * d2
-                if vc <= qd.f32(0.0) and d1 >= qd.f32(0.0) and d3 <= qd.f32(0.0):
+                if vc <= qd.f32(0.0) and d1 >= qd.f32(0.0) and d3 <= qd.f32(0.0) and d1 - d3 > qd.f32(0.0):
                     v = d1 / (d1 - d3)
                     closest = a + v * ab
                     bary = qd.Vector([qd.f32(1.0) - v, v, qd.f32(0.0)], dt=qd.f32)
                 else:
                     vb = d5 * d2 - d1 * d6
-                    if vb <= qd.f32(0.0) and d2 >= qd.f32(0.0) and d6 <= qd.f32(0.0):
+                    if vb <= qd.f32(0.0) and d2 >= qd.f32(0.0) and d6 <= qd.f32(0.0) and d2 - d6 > qd.f32(0.0):
                         v = d2 / (d2 - d6)
                         closest = a + v * ac
                         bary = qd.Vector([qd.f32(1.0) - v, qd.f32(0.0), v], dt=qd.f32)
                     else:
                         va = d3 * d6 - d5 * d4
-                        if va <= qd.f32(0.0) and (d4 - d3) >= qd.f32(0.0) and (d5 - d6) >= qd.f32(0.0):
-                            v = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+                        edge_denom = (d4 - d3) + (d5 - d6)
+                        if (
+                            va <= qd.f32(0.0)
+                            and (d4 - d3) >= qd.f32(0.0)
+                            and (d5 - d6) >= qd.f32(0.0)
+                            and edge_denom > qd.f32(0.0)
+                        ):
+                            v = (d4 - d3) / edge_denom
                             closest = b + v * (c - b)
                             bary = qd.Vector([qd.f32(0.0), qd.f32(1.0) - v, v], dt=qd.f32)
-                        else:
+                        elif va + vb + vc > qd.f32(0.0):
                             denom = qd.f32(1.0) / (va + vb + vc)
                             v = vb * denom
                             w = vc * denom
@@ -627,14 +633,37 @@ def func_triangle_closest_point(a, b, c, p):
 
 
 @qd.func
+def _two_prod_f32(x, y):
+    """Exact product ``x * y = p + err`` in pure float32 via Veltkamp-Dekker splitting (no ``f64``)."""
+    split = qd.f32(4097.0)
+    p = x * y
+    cx = split * x
+    hx = cx - (cx - x)
+    lx = x - hx
+    cy = split * y
+    hy = cy - (cy - y)
+    ly = y - hy
+    err = ((hx * hy - p) + hx * ly + lx * hy) + lx * ly
+    return p, err
+
+
+@qd.func
 def func_diff_product(a, b, c, d):
     """``a * b - c * d`` as Warp's ``diff_product`` computes it (``warp/native/intersect.h:334-341``): two fused
-    multiply-adds, here exact float64 products rounded to float32 in their place.
+    multiply-adds, emulated in float64 on CPU for bit-parity and via pure float32 Dekker splitting on GPU backends
+    (avoiding ``f64``, which Metal/SPIR-V lacks and consumer CUDA GPUs run at 1/64 throughput).
     """
-    cd = c * d
-    diff = qd.cast(qd.cast(a, qd.f64) * qd.cast(b, qd.f64) - qd.cast(cd, qd.f64), qd.f32)
-    error = qd.cast(qd.cast(cd, qd.f64) - qd.cast(c, qd.f64) * qd.cast(d, qd.f64), qd.f32)
-    return diff + error
+    out = qd.f32(0.0)
+    if qd.static(gs.backend == gs.cpu):
+        cd = c * d
+        diff = qd.cast(qd.cast(a, qd.f64) * qd.cast(b, qd.f64) - qd.cast(cd, qd.f64), qd.f32)
+        error = qd.cast(qd.cast(cd, qd.f64) - qd.cast(c, qd.f64) * qd.cast(d, qd.f64), qd.f32)
+        out = diff + error
+    else:
+        ab, err_ab = _two_prod_f32(a, b)
+        cd, err_cd = _two_prod_f32(c, d)
+        out = (ab - cd) + (err_ab - err_cd)
+    return out
 
 
 @qd.func

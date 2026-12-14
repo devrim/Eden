@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from genesis.options.morphs import Morph
     from genesis.options.surfaces import Surface
 
-    from eden.engine.solvers.nedo.entity import NedoEntity
+    from eden.engine.solvers.nedo.entity import NedoEntity, NedoRigidEntity
 
 
 def find_nedo_solver(scene: Scene) -> NedoSolver | None:
@@ -151,14 +151,14 @@ def create_nedo_scene(nedo_options: NedoOptions | None = None, **scene_kwargs) -
 def add_nedo_entity(
     scene: Scene,
     morph: "Morph | None" = None,
-    material: "nedo_materials.NedoMaterial | None" = None,
+    material: "nedo_materials.NedoMaterial | nedo_materials.NedoRigid | None" = None,
     surface: "Surface | None" = None,
     visualize_contact: bool | None = None,
     vis_mode: str | None = None,
     name: str | None = None,
     *,
-    spec: "nedo_specs.NedoClothSpec | nedo_specs.NedoSolidSpec | None" = None,
-) -> "NedoEntity":
+    spec: "nedo_specs.NedoClothSpec | nedo_specs.NedoSolidSpec | nedo_specs.NedoRigidSpec | None" = None,
+) -> "NedoEntity | NedoRigidEntity":
     """``Scene.add_entity`` for a NeDO material or spec, on a scene :func:`install_nedo_solver` was called on.
 
     The upstream ``Scene.add_entity`` cannot take one: it finds no Genesis solver for a NeDO material, and picks the
@@ -191,6 +191,8 @@ def add_nedo_entity(
 
     # The surface resolves on a copy, since other entities may share it, as upstream's `Scene.add_entity` does
     surface = gs.surfaces.Default() if spec.surface is None else spec.surface.model_copy()
+    if isinstance(spec.morph, (gs.morphs.Box, gs.morphs.Cylinder)):
+        surface.smooth = False
     if surface.double_sided is None:
         surface.double_sided = isinstance(spec.material, nedo_materials.NedoCloth)
     if surface.vis_mode is not None:

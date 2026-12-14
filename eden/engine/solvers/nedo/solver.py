@@ -70,12 +70,12 @@ from genesis.engine.simulator import Simulator
 from genesis.engine.solvers.base_solver import ErrorCode, GravityMixin, Solver, TimeBasedMixin
 from genesis.engine.solvers.rigid.data import GeomsState
 from genesis.engine.state_change import StateChange, mutates
-from genesis.utils.data import Config, ConfigItem, DataItem, DataKind, iter_data
-from genesis.utils.misc import qd_isfinite
+from genesis.utils.data import ArrayItem, Config, ConfigItem, DataItem, DataKind, eoa, iter_data
+from genesis.utils.misc import qd_destroy_data, qd_isfinite
 
 from eden.engine._surface import require_members
 from eden.engine.solvers.nedo import rigid_model
-from eden.engine.solvers.nedo.collision.colliders import NedoColliderShape, collider_shape
+from eden.engine.solvers.nedo.collision.colliders import NedoColliderShape, collider_shape, owned_body_shape_mask
 from eden.engine.solvers.nedo.data import (
     BODY_FLAG_KINEMATIC,
     PARTICLE_FLAG_ACTIVE,
@@ -108,6 +108,7 @@ require_members(
         Solver: (
             "__setstate__",
             "_read_data",
+            "_sanitize_io_variables",
             "_write_data",
             "build",
             "clear_errno",
@@ -233,6 +234,23 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         # The structs registered by the stepper and the modules it builds on, which `data` yields (see
         # `register_struct`)
         self._structs = types.SimpleNamespace()
+
+    def destroy(self) -> None:
+        """Release the stepper (network weights, CUDA graphs) and any partially-built arrays not freed by
+        ``Simulator.destroy``.
+        """
+        super().destroy()
+        self._stepper = None
+        if self not in self._sim._active_systems:
+            arrays = {
+                id(item.array): item.array
+                for item in self.data
+                if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor)
+            }
+            for array in arrays.values():
+                raw = array._unwrap() if isinstance(array, qd.Tensor) else array
+                if isinstance(raw, qd.Ndarray) and raw.arr is not None:
+                    qd_destroy_data(array)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- add_entity -------------------------------------
@@ -387,13 +405,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                     "of the rigid colliders over the step, or shorten the step (`SimOptions.substeps` or "
                     "`NedoOptions.subcycles`)."
                 ),
-                NedoErrorCode.NEDO_BODY_CONTACT_OVERFLOW: lambda: (
-                    f"A NeDO particle came within contact reach of more than "
-                    f"{min(self._options.body_contact_slots, self._n_colliders)} rigid geoms in one step, and the "
-                    "contacts past that were dropped. Raise `NedoOptions.body_contact_slots` (now "
-                    f"{self._options.body_contact_slots}; at most {self._n_colliders}, the number of colliders), or "
-                    "shrink `NedoOptions.soft_contact_gap`."
-                ),
+                NedoErrorCode.NEDO_BODY_CONTACT_OVERFLOW: self._body_contact_overflow_message,
                 NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW: lambda: (
                     "NeDO self-contact: a vertex found more vertex-triangle pairs within self_contact_margin + "
                     "self_contact_gap than NedoOptions.vertex_contact_buffer_size "
@@ -777,6 +789,21 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         particles.pos_prev.from_numpy(np.ascontiguousarray(np.broadcast_to(pos[:, None], (len(pos), n_envs, 3))))
         particles.pin_target.from_numpy(np.ascontiguousarray(np.broadcast_to(pos[:, None], (len(pos), n_envs, 3))))
 
+    def _body_contact_overflow_message(self) -> str:
+        n_body_shapes = 0
+        if self._rigid_model is not None:
+            n_body_shapes = int(
+                owned_body_shape_mask(self._rigid_model.shape_body, self._rigid_model.shape_collider).sum()
+            )
+        n_shapes = max(self._n_colliders, n_body_shapes)
+        return (
+            f"A NeDO particle came within contact reach of more than "
+            f"{min(self._options.body_contact_slots, n_shapes)} rigid geoms in one step, and the "
+            "contacts past that were dropped. Raise `NedoOptions.body_contact_slots` (now "
+            f"{self._options.body_contact_slots}; at most {n_shapes}, the number of colliders/body shapes), or "
+            "shrink `NedoOptions.soft_contact_gap`."
+        )
+
     def _flagged_envs(self, code: "NedoErrorCode") -> list[int]:
         """The environments whose latched error flags hold `code`, for an error report."""
         return torch.nonzero(self._errno_latched & int(code)).flatten().tolist()
@@ -1072,6 +1099,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
     # ------------------------------------------------------------------------------------
 
     def _read_bodies(self, array: qd.Tensor, bodies_idx, envs_idx) -> torch.Tensor:
+        if self.n_envs == 0 and envs_idx is not None:
+            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
         tensor = self._read_data(array, envs_idx, bodies_idx, copy=True)
         return tensor[0] if self.n_envs == 0 else tensor
 
@@ -1101,18 +1130,44 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         return vel[..., :3], vel[..., 3:]
 
     def _write_bodies(self, array: qd.Tensor, values, bodies_idx, envs_idx, width: int) -> None:
-        self._write_data(
-            array,
+        if gs.use_zerocopy:
+            self._write_data(
+                array,
+                values,
+                bodies_idx,
+                self._n_bodies,
+                "bodies_idx",
+                envs_idx,
+                element_shape=(width,),
+                dtype=torch.float32,
+            )
+            if gs.backend == gs.metal:
+                torch.mps.synchronize()
+            return
+        values, idx, envs_idx = self._sanitize_io_variables(
             values,
             bodies_idx,
             self._n_bodies,
             "bodies_idx",
             envs_idx,
-            element_shape=(width,),
+            (width,),
             dtype=torch.float32,
+            batched=True,
+            batched_idx=True,
         )
-        if gs.use_zerocopy and gs.backend == gs.metal:
-            torch.mps.synchronize()
+        kernel_nedo_set_body_values(width, idx, envs_idx, values, array)
+
+    @staticmethod
+    def _broadcast_body_field(value, target: torch.Tensor, name: str) -> torch.Tensor:
+        tensor = torch.as_tensor(value, dtype=torch.float32, device=target.device)
+        if tensor.ndim == target.ndim - 1 and target.ndim >= 2 and target.shape[-2] == 1:
+            tensor = tensor.unsqueeze(-2)
+        try:
+            return torch.broadcast_to(tensor, target.shape)
+        except RuntimeError as error:
+            gs.raise_exception_from(
+                f"`{name}` of shape {tuple(tensor.shape)} cannot broadcast to {tuple(target.shape)}.", error
+            )
 
     @gs.assert_built
     @mutates(differentiable=False)
@@ -1126,7 +1181,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         pos : array_like, shape ([M,] [N,] 3), optional
             Position of each body frame in m, in the frame of each environment; None keeps it.
         quat : array_like, shape ([M,] [N,] 4), optional
-            Orientation of each body, wxyz, normalized here; None keeps it.
+            Orientation of each body, wxyz, normalized here; None keeps it. Zero-norm quaternions are rejected for host
+            inputs (device tensors skip the check to avoid a synchronous readback).
         bodies_idx : None | int | array_like, shape ([M,] N), optional
             Indices of the bodies among the solver's, all of them if None. Defaults to None.
         envs_idx : None | int | array_like, shape (M,), optional
@@ -1134,11 +1190,15 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         """
         q = self._read_bodies(self.nedo_bodies.q, bodies_idx, envs_idx)
         if pos is not None:
-            q[..., :3] = torch.as_tensor(pos, dtype=torch.float32, device=q.device)
+            q[..., :3] = self._broadcast_body_field(pos, q[..., :3], "pos")
         if quat is not None:
-            quat = torch.as_tensor(quat, dtype=torch.float32, device=q.device)
-            quat = quat / torch.linalg.norm(quat, dim=-1, keepdim=True)
-            q[..., 3:] = torch.roll(quat, -1, dims=-1)
+            if not (isinstance(quat, torch.Tensor) and quat.device.type != "cpu"):
+                host_quat = torch.as_tensor(quat, dtype=torch.float32)
+                if not (torch.linalg.norm(host_quat, dim=-1) > 0.0).all():
+                    gs.raise_exception("`quat` has a zero-norm quaternion; pass unit or non-zero wxyz quaternions.")
+            quat_t = self._broadcast_body_field(quat, q[..., 3:], "quat")
+            quat_t = quat_t / torch.linalg.norm(quat_t, dim=-1, keepdim=True)
+            q[..., 3:] = torch.roll(quat_t, -1, dims=-1)
         self._write_bodies(self.nedo_bodies.q, q, bodies_idx, envs_idx, 7)
         self._write_bodies(self.nedo_bodies.q_prev, q, bodies_idx, envs_idx, 7)
         self.clear_errno(envs_idx)
@@ -1151,9 +1211,9 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         """
         values = self._read_bodies(self.nedo_bodies.vel, bodies_idx, envs_idx)
         if vel is not None:
-            values[..., :3] = torch.as_tensor(vel, dtype=torch.float32, device=values.device)
+            values[..., :3] = self._broadcast_body_field(vel, values[..., :3], "vel")
         if ang is not None:
-            values[..., 3:] = torch.as_tensor(ang, dtype=torch.float32, device=values.device)
+            values[..., 3:] = self._broadcast_body_field(ang, values[..., 3:], "ang")
         self._write_bodies(self.nedo_bodies.vel, values, bodies_idx, envs_idx, 6)
 
     def get_joint_targets(self, coords_idx, envs_idx=None) -> torch.Tensor:
@@ -1600,6 +1660,23 @@ def kernel_nedo_free_fall(
             pos_new = func_nedo_pinned_position(pos, particles.pin_target[i_p, i_b], steps_left)
             particles.pos[i_p, i_b] = pos_new
             particles.vel[i_p, i_b] = (pos_new - pos) / dt
+
+
+@qd.kernel(fastcache=True)
+def kernel_nedo_set_body_values(
+    width: qd.template(),
+    items_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    values: qd.types.ndarray(),
+    items_values: qd.Tensor,
+):
+    """Non-zerocopy fallback writer for 6- and 7-vector body fields (``nedo_bodies.q``, ``q_prev``, ``vel``)."""
+    for i_i_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
+        i_i = items_idx[i_b_, i_i_]
+        i_b = envs_idx[i_b_]
+        if i_i >= 0:
+            for c in qd.static(range(width)):
+                items_values[i_i, i_b][c] = values[i_b_, i_i_, c]
 
 
 @qd.kernel(fastcache=True)

@@ -779,10 +779,13 @@ def _shared_view(array: qd.Tensor, shape: tuple[int, ...], name: str) -> torch.T
             f"strides {view.stride()} on {view.device}; the Triton network takes contiguous float32 of shape {shape} on "
             f"CUDA.\n{fix}"
         )
-    saved = view.clone()
-    view.fill_(1.5)
-    shares = bool((torch.from_numpy(np.asarray(array.to_numpy(), dtype=np.float32)) == 1.5).all())
-    view.copy_(saved)
+    # Verify memory sharing on a single scalar element (avoiding cloning/copying the entire tensor at build time)
+    probe = view.reshape(-1)[0]
+    saved = probe.item()
+    sentinel = 1.5 if saved != 1.5 else 2.5
+    probe.fill_(sentinel)
+    shares = bool(np.asarray(array.to_numpy(), dtype=np.float32).reshape(-1)[0] == sentinel)
+    probe.fill_(saved)
     if not shares:
         gs.raise_exception(
             f"The torch view of the optimizer's '{name}' is a copy, not a view: the Triton network would read stale "
@@ -1019,7 +1022,7 @@ class NedoLearnedStepper(NedoStepper):
         on_cuda = gs.backend == gs.cuda
         backend = options.network_backend
         if backend == "auto":
-            backend = "triton" if on_cuda else "quadrants"
+            backend = "triton" if (on_cuda and gs.use_ndarray) else "quadrants"
         if backend == "triton" and not on_cuda:
             gs.raise_exception(
                 f"NedoOptions(network_backend='triton') runs on CUDA only, and Genesis runs on {gs.backend}.\n"

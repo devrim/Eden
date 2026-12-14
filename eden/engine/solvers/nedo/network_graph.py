@@ -52,16 +52,20 @@ class NedoTorchGraph:
         """Whether a graph is held, which the next call replays."""
         return self._graph is not None
 
-    def capture(self) -> None:
-        """Run ``fn`` once eagerly (Triton compiles on its first launch), then record it into a new graph."""
-        stream = torch.cuda.current_stream()
+    def _check_default_stream(self, caller: str) -> None:
+        device = self._outputs[0].device if self._outputs else None
+        stream = torch.cuda.current_stream(device)
         if stream != torch.cuda.default_stream(stream.device):
             raise RuntimeError(
-                f"NedoTorchGraph.capture: torch's current stream is {stream}, not the default stream of "
+                f"NedoTorchGraph.{caller}: torch's current stream is {stream}, not the default stream of "
                 f"{stream.device}. The replay goes on the current stream and quadrants launches on the default one, so "
                 "a replay on another stream would not wait for the quadrants kernels before it. Capture and replay "
                 "with the default stream current (no `torch.cuda.stream(...)` around the step)."
             )
+
+    def capture(self) -> None:
+        """Run ``fn`` once eagerly (Triton compiles on its first launch), then record it into a new graph."""
+        self._check_default_stream("capture")
         saved = [output.clone() for output in self._outputs]
         self._fn()
         graph = torch.cuda.CUDAGraph()
@@ -79,4 +83,6 @@ class NedoTorchGraph:
     def __call__(self) -> None:
         if self._graph is None:
             self.capture()
+        else:
+            self._check_default_stream("__call__")
         self._graph.replay()

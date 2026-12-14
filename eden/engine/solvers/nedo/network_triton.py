@@ -198,6 +198,18 @@ def _tree_sum(x, M: tl.constexpr, W: tl.constexpr):
 
 
 @triton.jit
+def _pool_dot(select, x, valid):
+    """Per-environment tile sum via ``tl.dot(select, x, input_precision='ieee')``, isolated against NaN/Inf in other
+    environments packed in the same program (in IEEE 754, ``0.0 * NaN == NaN`` and ``0.0 * inf == NaN``).
+    """
+    clean = tl.where(valid[:, None], x, 0.0)
+    bad = ~(tl.abs(clean) <= 3.4028234663852886e38)
+    safe = tl.where(bad, 0.0, clean)
+    has_bad = tl.dot(select, bad.to(tl.float32), input_precision="ieee") > 0.0
+    return tl.where(has_bad, float("nan"), tl.dot(select, safe, input_precision="ieee"))
+
+
+@triton.jit
 def _row_sums(a, b, WA: tl.constexpr, WB: tl.constexpr):
     """The sum of every row of ``[a b]``: the pairwise tree of each part, then the two parts."""
     return _tree_sum(a, a.shape[0], WA) + _tree_sum(b, b.shape[0], WB)
@@ -458,24 +470,24 @@ def _block(
         yb = _product(u, _weights(mlp2_wt, col, BC, WA, WB, W), yb, PRECISION)
     ha = ha + (ya + tl.load(mlp2_b + ca)[None, :])
     hb = hb + (yb + tl.load(mlp2_b + cb)[None, :])
-    tile = tl.program_id(0)
+    tile = tl.program_id(0).to(tl.int64)
     if PRECISION == "tf32":
         za, zb = _layer_norm_parts(ha, hb, out_g, out_b, ca, cb, W, EPS)
     else:
         za, zb = _layer_norm_free(ha, hb, out_g, out_b, ca, cb, W, EPS)
     if PRECISION == "tf32" or E > 1:
         # each environment's share of its group's pool: an IEEE product with a 0/1 selector sums the rows in row
-        # order, whatever the layout, and the other environments' rows add exact zeros
+        # order, whatever the layout, while isolating NaN/Inf per environment
         e = tl.arange(0, 16)
         select = tl.where(((tl.arange(0, T)[None, :] // TN) == e[:, None]) & valid[None, :], 1.0, 0.0)
-        env = tl.program_id(1) * E + e
+        env = tl.program_id(1).to(tl.int64) * E + e
         at = ((tile * B + env) * WP)[:, None]
         keep = ((e < E) & (env < B))[:, None]
-        tl.store(partial + at + ca[None, :], tl.dot(select, za, input_precision="ieee"), mask=keep)
-        tl.store(partial + at + cb[None, :], tl.dot(select, zb, input_precision="ieee"), mask=keep)
+        tl.store(partial + at + ca[None, :], _pool_dot(select, za, valid), mask=keep)
+        tl.store(partial + at + cb[None, :], _pool_dot(select, zb, valid), mask=keep)
     else:
         # IEEE float32 with one environment per program: the layout is the tile's alone, S2.4's kernel
-        at = (tile * B + tl.program_id(1)) * WP
+        at = (tile * B + tl.program_id(1).to(tl.int64)) * WP
         tl.store(partial + at + ca, tl.sum(tl.where(valid[:, None], za, 0.0), axis=0))
         tl.store(partial + at + cb, tl.sum(tl.where(valid[:, None], zb, 0.0), axis=0))
 
@@ -512,15 +524,17 @@ def _finish(
     SC: tl.constexpr,
     LOG_RECIPROCAL: tl.constexpr,
 ):
-    g = tl.program_id(0)
-    b = tl.program_id(1)
+    g = tl.program_id(0).to(tl.int64)
+    b = tl.program_id(1).to(tl.int64)
     c = tl.arange(0, WP)
     first = tl.load(group_tile_ptr + g)
     last = tl.load(group_tile_ptr + g + 1)
     pooled = tl.zeros((WP,), dtype=tl.float32)
     for start in range(first, last, BLOCK):
         tile = start + tl.arange(0, BLOCK)
-        block = tl.load(partial + (tile * B + b)[:, None] * WP + c[None, :], mask=(tile < last)[:, None], other=0.0)
+        block = tl.load(
+            partial + (tile.to(tl.int64) * B + b)[:, None] * WP + c[None, :], mask=(tile < last)[:, None], other=0.0
+        )
         pooled += tl.sum(block, axis=0)
     pooled = pooled * tl.load(inv_group_size + g)
     o = tl.arange(0, SP)

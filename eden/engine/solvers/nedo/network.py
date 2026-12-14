@@ -300,7 +300,7 @@ def _array(dtype, shape, values: np.ndarray | None = None) -> qd.Tensor:
 
 @qd.func
 def _silu(x):
-    return x / (1.0 + qd.exp(-x))
+    return x / (qd.f32(1.0) + qd.exp(-x))
 
 
 @qd.func
@@ -308,25 +308,25 @@ def _erf(a):
     """Erf in float32 to within 1 ulp (N. Juffa's two-piece minimax approximation); quadrants has no erf."""
     t = qd.abs(a)
     s = a * a
-    r = 0.0
-    if t > 0.927734375:
-        p = -1.72853470e-5 * t + 3.83197126e-4
-        u = -3.88396438e-3 * t + 2.42546219e-2
+    r = qd.f32(0.0)
+    if t > qd.f32(0.927734375):
+        p = qd.f32(-1.72853470e-5) * t + qd.f32(3.83197126e-4)
+        u = qd.f32(-3.88396438e-3) * t + qd.f32(2.42546219e-2)
         p = p * s + u
-        p = p * t - 1.06777877e-1
-        p = p * t - 6.34846687e-1
-        p = p * t - 1.28717512e-1
+        p = p * t - qd.f32(1.06777877e-1)
+        p = p * t - qd.f32(6.34846687e-1)
+        p = p * t - qd.f32(1.28717512e-1)
         p = p * t - t
-        r = 1.0 - qd.exp(p)
-        if a < 0.0:
+        r = qd.f32(1.0) - qd.exp(p)
+        if a < qd.f32(0.0):
             r = -r
     else:
-        p = -5.96761703e-4
-        p = p * s + 4.99119423e-3
-        p = p * s - 2.67681349e-2
-        p = p * s + 1.12819925e-1
-        p = p * s - 3.76125336e-1
-        p = p * s + 1.28379166e-1
+        p = qd.f32(-5.96761703e-4)
+        p = p * s + qd.f32(4.99119423e-3)
+        p = p * s - qd.f32(2.67681349e-2)
+        p = p * s + qd.f32(1.12819925e-1)
+        p = p * s - qd.f32(3.76125336e-1)
+        p = p * s + qd.f32(1.28379166e-1)
         r = p * a + a
     return r
 
@@ -336,33 +336,36 @@ def _log1p(x):
     """``log(1 + x)`` for ``x >= 0`` to a few ulp in float32 (the correction of Goldberg's "What every computer
     scientist should know about floating-point arithmetic", theorem 4); quadrants has no log1p.
     """
-    u = 1.0 + x
+    one = qd.f32(1.0)
+    u = one + x
     r = qd.log(u)
-    if x < 1.0 and u != 1.0:
-        r = r * x / (u - 1.0)
-    elif u == 1.0:
+    if x < one and u != one:
+        r = r * x / (u - one)
+    elif u == one:
         r = x
     return r
 
 
 @qd.func
 def _gelu(x):
-    return 0.5 * x * (1.0 + _erf(x * 0.7071067811865476))
+    return qd.f32(0.5) * x * (qd.f32(1.0) + _erf(x * qd.f32(0.7071067811865476)))
 
 
 @qd.func
 def _layer_norm(sizes: qd.template(), x: qd.template(), y: qd.template(), gain: qd.template(), bias: qd.template()):
     """``y = LayerNorm(x)`` over the channels of every (node, environment); two passes, mean then variance."""
+    width_f = qd.f32(float(sizes.width))
+    eps = qd.f32(LAYER_NORM_EPS)
     for i, b in qd.ndrange(sizes.nodes, sizes.envs):
-        mean = 0.0
+        mean = qd.f32(0.0)
         for c in range(sizes.width):
             mean = mean + x[i, b, c]
-        mean = mean / sizes.width
-        var = 0.0
+        mean = mean / width_f
+        var = qd.f32(0.0)
         for c in range(sizes.width):
             d = x[i, b, c] - mean
             var = var + d * d
-        rstd = 1.0 / qd.sqrt(var / sizes.width + LAYER_NORM_EPS)
+        rstd = qd.f32(1.0) / qd.sqrt(var / width_f + eps)
         for c in range(sizes.width):
             y[i, b, c] = (x[i, b, c] - mean) * rstd * gain[c] + bias[c]
 
@@ -394,7 +397,7 @@ def _kernel_forward(
     # block: neighbour mean of LN1(hidden) into wide[..., :width], then hidden += P(mean)
     _layer_norm(sizes, buffers.hidden, buffers.normed, weights.norm1_g, weights.norm1_b)
     for i, b, c in qd.ndrange(sizes.nodes, sizes.envs, sizes.width):
-        acc = 0.0
+        acc = qd.f32(0.0)
         for e in range(graph.row_ptr[i], graph.row_ptr[i + 1]):
             acc = acc + buffers.normed[graph.source[e], b, c]
         buffers.wide[i, b, c] = acc * graph.inv_degree[i]
@@ -434,13 +437,13 @@ def _kernel_forward(
 
     # scale head: mean of z per group, chunk by chunk in a fixed order
     for ch, b, c in qd.ndrange(sizes.chunks, sizes.envs, sizes.width):
-        acc = 0.0
+        acc = qd.f32(0.0)
         first = graph.chunk_start[ch]
         for j in range(first, first + graph.chunk_count[ch]):
             acc = acc + buffers.hidden[graph.pool_nodes[j], b, c]
         buffers.partial[ch, b, c] = acc
     for g, b, c in qd.ndrange(sizes.groups, sizes.envs, sizes.width):
-        acc = 0.0
+        acc = qd.f32(0.0)
         for ch in range(graph.group_chunk_ptr[g], graph.group_chunk_ptr[g + 1]):
             acc = acc + buffers.partial[ch, b, c]
         buffers.pooled[g, b, c] = acc * graph.inv_group_size[g]
@@ -456,11 +459,11 @@ def _kernel_forward(
         if qd.static(sizes.log_reciprocal):
             magnitude = _log1p(_log1p(qd.abs(acc)))
             change = -magnitude
-            if acc >= 0.0:
+            if acc >= qd.f32(0.0):
                 change = magnitude
             new_log_scale[g, b, s] = log_scale[g, b, s] + change
         else:
-            new_log_scale[g, b, s] = log_scale[g, b, s] + 2.0 * qd.tanh(0.5 * acc) - 1.0
+            new_log_scale[g, b, s] = log_scale[g, b, s] + qd.f32(2.0) * qd.tanh(qd.f32(0.5) * acc) - qd.f32(1.0)
 
 
 # ----------------------------------------------------------------------------------------------------------------

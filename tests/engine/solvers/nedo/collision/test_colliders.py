@@ -1511,3 +1511,62 @@ def test_body_shapes_the_particles_cannot_collide_with_are_refused_at_constructi
             contact_penalty="cubic",
             after_colliders=False,
         )
+
+
+def test_sdf_box_edge_normal_and_mesh_deep_interior_and_face_normal(tmp_path):
+    """Edge points on a box get an incident face normal (not the orthogonal edge tangent), particles deep inside a
+    closed mesh collider still receive negative signed distance, and particles sitting directly on a mesh face receive
+    the face's outward normal (not hardcoded +Z).
+    """
+    from eden.engine.solvers.nedo.collision.colliders import func_sdf_box, func_triangle_closest_point
+
+    @qd.kernel
+    def _eval_box_and_tri(out_n: qd.types.ndarray(), out_pt: qd.types.ndarray()):
+        _d, n = func_sdf_box(qd.Vector([0.0, 1.0, 1.0], dt=qd.f32), qd.f32(1.0), qd.f32(1.0), qd.f32(1.0))
+        for k in qd.static(range(3)):
+            out_n[k] = n[k]
+        cp = func_triangle_closest_point(
+            qd.Vector([0.0, 0.0, 0.0], dt=qd.f32),
+            qd.Vector([0.0, 0.0, 0.0], dt=qd.f32),
+            qd.Vector([0.0, 1.0, 0.0], dt=qd.f32),
+            qd.Vector([0.0, 0.5, 0.0], dt=qd.f32),
+        )
+        for k in qd.static(range(3)):
+            out_pt[k] = cp[k]
+
+    out_n = qd.ndarray(qd.f32, shape=(3,))
+    out_pt = qd.ndarray(qd.f32, shape=(3,))
+    _eval_box_and_tri(out_n, out_pt)
+    n_edge = out_n.to_numpy()
+    assert abs(n_edge[0]) < 1e-6 and np.isclose(np.linalg.norm(n_edge), 1.0)
+    assert np.isfinite(out_pt.to_numpy()).all()
+
+    mesh_path = tmp_path / "cube.obj"
+    trimesh.creation.box(extents=(2.0, 2.0, 2.0)).export(mesh_path)
+    scene = _scene(sim_options=gs.options.SimOptions(dt=DT, gravity=(0.0, 0.0, -9.81)), show_viewer=False)
+    scene.add_entity(gs.morphs.Mesh(file=str(mesh_path), fixed=True, convexify=False, decimate=False))
+    scene.add_entity(
+        NedoClothGrid(dim_x=1, dim_y=1, cell_x=0.1, cell_y=0.1, pos=(0.0, 0.0, 2.0)),
+        material=NedoCloth(particle_radius=0.005),
+    )
+    scene.build()
+    try:
+        scene.step()
+        solver = scene.nedo_solver
+        contacts = NedoBodyContacts(solver)
+        pts = np.array(
+            [
+                [[0.0, 0.0, 0.0]],  # deep interior of [-1, 1]^3
+                [[0.0, 0.0, -1.0]],  # exactly on -Z face
+                [[0.0, 0.0, 3.0]],  # outside
+                [[0.0, 0.0, 3.0]],
+            ],
+            dtype=np.float32,
+        )
+        contacts.detect(_vec3_array(4, 1, pts))
+        counts = contacts.records.count.to_numpy()[:, 0]
+        assert counts[0] == 1, "particle deep inside mesh collider must be detected"
+        assert counts[1] == 1, "particle on -Z face must be detected"
+        np.testing.assert_allclose(contacts.records.normal.to_numpy()[1, 0, 0], [0.0, 0.0, -1.0], atol=1e-5)
+    finally:
+        scene.destroy()

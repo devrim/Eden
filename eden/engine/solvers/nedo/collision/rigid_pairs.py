@@ -328,7 +328,8 @@ def func_collide_capsule_capsule(pos1, axis1_unit, radius1, half1, pos2, axis2_u
     dist1 = qd.f32(1.0e10)
     pos0 = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
     pos1_out = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
-    normal = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
+    normal0 = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
+    normal1 = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
     axis1 = axis1_unit * half1
     axis2 = axis2_unit * half2
     dif = pos1 - pos2
@@ -357,17 +358,32 @@ def func_collide_capsule_capsule(pos1, axis1_unit, radius1, half1, pos2, axis2_u
             x1 = qd.math.clamp((u + mb) / ma, qd.f32(-1.0), qd.f32(1.0))
         vec1 = pos1 + axis1 * x1
         vec2 = pos2 + axis2 * x2
-        dist0, pos0, normal = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
+        dist0, pos0, normal0 = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
+    elif ma <= qd.f32(1.0e-15) and mc <= qd.f32(1.0e-15):
+        dist0, pos0, normal0 = func_collide_sphere_sphere(pos1, radius1, pos2, radius2)
+    elif ma <= qd.f32(1.0e-15):
+        x2 = qd.math.clamp(v / mc, qd.f32(-1.0), qd.f32(1.0))
+        dist0, pos0, normal0 = func_collide_sphere_sphere(pos1, radius1, pos2 + axis2 * x2, radius2)
+    elif mc <= qd.f32(1.0e-15):
+        x1 = qd.math.clamp(u / ma, qd.f32(-1.0), qd.f32(1.0))
+        dist0, pos0, normal0 = func_collide_sphere_sphere(pos1 + axis1 * x1, radius1, pos2, radius2)
     else:
-        vec1 = pos1 + axis1
-        x2 = qd.math.clamp((v - mb) / mc, qd.f32(-1.0), qd.f32(1.0))
+        # Parallel non-degenerate capsules: project capsule 2's endpoints onto capsule 1's segment to cover the
+        # overlapping sub-interval (which reduces to [-1, 1] for equal-length aligned capsules).
+        s_plus = (u - mb) / ma
+        s_minus = (u + mb) / ma
+        lo = qd.math.clamp(qd.min(s_plus, s_minus), qd.f32(-1.0), qd.f32(1.0))
+        hi = qd.math.clamp(qd.max(s_plus, s_minus), qd.f32(-1.0), qd.f32(1.0))
+        vec1 = pos1 + axis1 * hi
+        x2 = qd.math.clamp((v - mb * hi) / mc, qd.f32(-1.0), qd.f32(1.0))
         vec2 = pos2 + axis2 * x2
-        dist0, pos0, normal = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
-        vec1 = pos1 - axis1
-        x2 = qd.math.clamp((v + mb) / mc, qd.f32(-1.0), qd.f32(1.0))
-        vec2 = pos2 + axis2 * x2
-        dist1, pos1_out, _normal = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
-    return dist0, dist1, pos0, pos1_out, normal
+        dist0, pos0, normal0 = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
+        if hi - lo > qd.f32(1.0e-6):
+            vec1 = pos1 + axis1 * lo
+            x2 = qd.math.clamp((v - mb * lo) / mc, qd.f32(-1.0), qd.f32(1.0))
+            vec2 = pos2 + axis2 * x2
+            dist1, pos1_out, normal1 = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
+    return dist0, dist1, pos0, pos1_out, normal0, normal1
 
 
 @qd.func
@@ -515,10 +531,10 @@ def func_skeleton_points(center, distance, n, radius_a, radius_b):
 @qd.func
 def func_passes_gap(center, distance, n, radius_a, radius_b, total_separation, gap_sum):
     """``_contact_passes_gap_check_precomputed``: the separation of the skeleton points along ``n`` minus the radii
-    and margins is at most the summed gaps.
+    and margins is at most the summed gaps. Rejects a degenerate zero normal.
     """
     point_a, point_b = func_skeleton_points(center, distance, n, radius_a, radius_b)
-    return func_dot(point_b - point_a, n) - total_separation <= gap_sum
+    return func_dot(n, n) > qd.f32(0.0) and func_dot(point_b - point_a, n) - total_separation <= gap_sum
 
 
 @qd.func
@@ -681,6 +697,7 @@ def func_detect_analytic_pair(
     cpos2 = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
     cpos3 = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
     normal = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
+    normal1 = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
     if kind == sizes.plane_sphere:
         plane_normal = func_quat_rotate(quat_a, z_axis)
         dist0, cpos0 = func_collide_plane_sphere(plane_normal, pos_a, pos_b, scale_b[0])
@@ -702,7 +719,7 @@ def func_detect_analytic_pair(
     elif kind == sizes.capsule_capsule:
         axis_a = func_quat_rotate(quat_a, z_axis)
         axis_b = func_quat_rotate(quat_b, z_axis)
-        dist0, dist1, cpos0, cpos1, normal = func_collide_capsule_capsule(
+        dist0, dist1, cpos0, cpos1, normal, normal1 = func_collide_capsule_capsule(
             pos_a, axis_a, scale_a[0], scale_a[1], pos_b, axis_b, scale_b[0], scale_b[1]
         )
     elif kind == sizes.sphere_box:
@@ -711,14 +728,20 @@ def func_detect_analytic_pair(
 
     total_separation = radius_a + radius_b + margin_a + margin_b
     n_unit = func_normalize(normal)
+    n1_unit = func_normalize(normal1)
     n_slots = table.slot_start[i_pair + 1] - start
     for k in qd.static(range(4)):
         if k < n_slots:
             distance = dist0
             center = cpos0
+            slot_normal = normal
+            slot_n_unit = n_unit
             if qd.static(k == 1):
                 distance = dist1
                 center = cpos1
+                if kind == sizes.capsule_capsule:
+                    slot_normal = normal1
+                    slot_n_unit = n1_unit
             elif qd.static(k == 2):
                 distance = dist2
                 center = cpos2
@@ -728,14 +751,14 @@ def func_detect_analytic_pair(
             contacts.valid[start + k, i_b] = 0
             # Nested: a kernel `and` evaluates both sides, and an empty candidate has no point to test
             if distance < qd.f32(1.0e10):  # noqa: SIM102
-                if func_passes_gap(center, distance, n_unit, radius_a, radius_b, total_separation, gap_sum):
+                if func_passes_gap(center, distance, slot_n_unit, radius_a, radius_b, total_separation, gap_sum):
                     func_write_record(
                         contacts,
                         start + k,
                         i_b,
                         center,
                         distance,
-                        normal,
+                        slot_normal,
                         radius_a,
                         radius_b,
                         margin_a,

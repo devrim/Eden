@@ -40,7 +40,7 @@ from genesis.utils.data import Config
 from genesis.utils.misc import qd_isfinite
 
 from eden.engine.solvers.nedo.checkpoint import NedoCheckpoint
-from eden.engine.solvers.nedo.collision.colliders import NedoBodyShapeContacts
+from eden.engine.solvers.nedo.collision.colliders import NedoBodyShapeContacts, owned_body_shape_mask
 from eden.engine.solvers.nedo.collision.rigid_pairs import (
     NedoRigidPairs,
     RigidShapeArrays,
@@ -108,7 +108,10 @@ class NedoRigidStep:
         self._friction_epsilon = options.friction_epsilon
         self.sizes = RigidStepSizes(bodies=model.body_count, envs=n_envs)
 
-        table = rigid_pair_table(model.shape_type, model.shape_body, model.shape_contact_pairs, model.body_count)
+        try:
+            table = rigid_pair_table(model.shape_type, model.shape_body, model.shape_contact_pairs, model.body_count)
+        except ValueError as error:
+            gs.raise_exception_from(f"The NeDO bodies of this scene cannot be simulated: {error}", error)
         has_colliders = bool((np.asarray(model.shape_collider) >= 0).any())
         self.pairs = (
             NedoRigidPairs(table, model.body_count, n_envs, colliders=has_colliders) if table.slot_count else None
@@ -139,7 +142,7 @@ class NedoRigidStep:
             shape_collider=shape_collider,
             shape_collider_offset=shape_collider_offset,
         )
-        has_body_shapes = bool((np.asarray(model.shape_body) >= 0).any())
+        has_body_shapes = bool(owned_body_shape_mask(model.shape_body, model.shape_collider).any())
         self.shape_contacts = None
         if solver.n_particles and has_body_shapes:
             self.shape_contacts = NedoBodyShapeContacts(
@@ -152,6 +155,7 @@ class NedoRigidStep:
                 slots=options.body_contact_slots,
                 contact_penalty=options.contact_penalty,
                 after_colliders=solver.n_colliders > 0,
+                shape_collider=model.shape_collider,
             )
         self.forces = NedoRigidForcePass.from_model(
             model,

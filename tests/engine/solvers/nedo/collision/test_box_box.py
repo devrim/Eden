@@ -236,3 +236,26 @@ def test_box_box_detection_is_repeatable_and_batch_independent(cases):
         alone = records(single, poses[:, b])
         for key in ("shape0", "shape1", *RECORD_KEYS):
             np.testing.assert_array_equal(first[f"{key} {b}"], alone[f"{key} 0"], err_msg=f"{key} env {b}")
+
+
+def test_barely_touching_tilted_boxes_never_emit_zero_normal():
+    """Touching boxes with a tiny tilt (< 1e-6 rad, where MPR center-ties misses and GJK finds overlap) must never
+    produce a valid contact record with a zero normal.
+    """
+    half = 0.5
+    margin = 0.0025
+    tilt = 5.0e-7
+    arrays = _two_boxes((half, half, half), (half, half, half), margin=margin)
+    model = Model(arrays)
+    body_q = np.array(
+        [
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, np.sin(tilt / 2), 0.0, 0.0, np.cos(tilt / 2)],
+        ],
+        dtype=np.float32,
+    )
+    model.detect(body_q)
+    records = model.records()
+    assert len(records["normal"]) >= 1
+    norms = np.linalg.norm(records["normal"], axis=-1)
+    assert np.all(norms > 0.99), f"expected unit normals, got {records['normal']}"

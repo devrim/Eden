@@ -751,3 +751,16 @@ def test_bad_arguments_raise_with_the_values():
     with pytest.raises(ValueError, match="chunk_rows=0"):
         NedoOptimizer(**good, chunk_rows=0)
     assert CHUNK_ROWS >= 1
+
+
+def test_log_scale_underflow_does_not_produce_nan_features():
+    """Underflowing ``history.log_scale`` below float32 exp range clamps ``scale`` so ``0.0 / scale`` stays finite."""
+    opt = _line(3, n_envs=1)
+    opt.history.log_scale.from_numpy(np.array([[[-120.0]]], dtype=np.float32))
+    info = particles_info([1, 1, 0], [1.0, 1.0, 0.0])
+    pos = vectors(np.array([[[0.0, 0.0, 0.0]], [[0.1, 0.0, 0.0]], [[0.2, 0.0, 0.0]]], dtype=np.float32))
+    force = vectors(np.zeros((3, 1, 3), dtype=np.float32))
+    opt.evaluate_inputs(info, force, pos, fit_frames=True)
+    feats = opt.scratch.features.to_numpy()
+    assert np.isfinite(feats).all()
+    assert np.all(feats[:, :, 6:9] == 0.0)

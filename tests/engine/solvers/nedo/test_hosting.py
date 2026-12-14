@@ -745,3 +745,153 @@ def test_the_collider_poses_follow_a_fixed_rigid_geom_moved_per_environment_in_a
     scene.step()
     pos, _ = solver.get_colliders_pose("step")
     torch.testing.assert_close(pos[:, 0], torch.tensor([[0.0, 0.0, 0.05], [0.3, -0.2, 0.1]]), rtol=0.0, atol=1e-7)
+
+
+def test_bodies_pose_and_vel_setters_non_zerocopy_broadcast_and_validation(monkeypatch):
+    """``set_bodies_pose`` / ``set_bodies_vel`` work when ``gs.use_zerocopy`` is False, broadcast ``(M, 3)`` for scalar
+    ``bodies_idx``, reject zero-norm quaternions, and reject ``envs_idx`` on ``n_envs=0``.
+    """
+    scene, boxes, _, _ = _bodies(n_envs=2)
+    try:
+        solver = scene.nedo_solver
+        # Box NedoRigid morphs default to flat shading like Genesis Rigid
+        assert boxes[0].surface.smooth is False
+
+        # Scalar bodies_idx with (M, 3) pos and vel
+        target_pos = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+        target_vel = torch.tensor([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
+        solver.set_bodies_pose(pos=target_pos, bodies_idx=0)
+        solver.set_bodies_vel(vel=target_vel, bodies_idx=0)
+        got_pos, _ = solver.get_bodies_pose(bodies_idx=0)
+        got_vel, _ = solver.get_bodies_vel(bodies_idx=0)
+        torch.testing.assert_close(got_pos[:, 0], target_pos, atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(got_vel[:, 0], target_vel, atol=1e-6, rtol=0.0)
+
+        # Non-zerocopy write path (Vulkan / GS_ENABLE_ZEROCOPY=0)
+        monkeypatch.setattr(gs.use_zerocopy, "_is_disabled", True)
+        assert not gs.use_zerocopy
+        alt_pos = torch.tensor([[7.0, 8.0, 9.0], [-1.0, -2.0, -3.0]])
+        alt_vel = torch.tensor([[1.1, 1.2, 1.3], [-0.4, -0.5, -0.6]])
+        solver.set_bodies_pose(pos=alt_pos, bodies_idx=0)
+        solver.set_bodies_vel(vel=alt_vel, bodies_idx=0)
+        got_pos2, _ = solver.get_bodies_pose(bodies_idx=0)
+        got_vel2, _ = solver.get_bodies_vel(bodies_idx=0)
+        torch.testing.assert_close(got_pos2[:, 0], alt_pos, atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(got_vel2[:, 0], alt_vel, atol=1e-6, rtol=0.0)
+
+        # Zero-norm quaternion rejected
+        with pytest.raises(gs.GenesisException, match="zero-norm quaternion"):
+            solver.set_bodies_pose(quat=torch.zeros((2, 1, 4)), bodies_idx=0)
+    finally:
+        sim = scene.sim
+        scene.destroy()
+        # Repeated simulator destroy (e.g. atexit after explicit destroy) must be idempotent
+        sim.destroy()
+    assert solver._stepper is None
+
+    # n_envs=0 rejects envs_idx cleanly on both getters and setters
+    single, _, _, _ = _bodies(n_envs=0)
+    try:
+        with pytest.raises(gs.GenesisException, match="envs_idx"):
+            single.nedo_solver.get_bodies_pose(bodies_idx=0, envs_idx=0)
+        with pytest.raises(gs.GenesisException, match="envs_idx"):
+            single.nedo_solver.set_bodies_pose(pos=[0.0, 0.0, 1.0], bodies_idx=0, envs_idx=0)
+    finally:
+        single.destroy()
+
+
+def test_from_young_and_boolean_particle_idx_rejected():
+    with pytest.raises(gs.GenesisException, match="0 <= nu < 0.5"):
+        NedoElastic.from_young(1.0e4, -0.2)
+    with pytest.raises(gs.GenesisException, match="finite E > 0"):
+        NedoElastic.from_young(float("inf"), 0.3)
+
+    scene, cloth, _, _ = _cloth_and_box(n_envs=0)
+    try:
+        mask = torch.zeros(cloth.n_particles, dtype=torch.bool)
+        with pytest.raises(gs.GenesisException, match="integer indices"):
+            cloth.get_pin_targets(mask)
+    finally:
+        scene.destroy()
+
+
+def test_welded_nedo_rigid_link_collides_with_cloth_not_child_and_fixed_joint_no_oob(tmp_path):
+    """A fixed-base MJCF NedoRigidEntity's welded base link:
+    1) does not self-collide with its own child link;
+    2) is visible to NeDO particle collision (NedoBodyShapeContacts);
+    3) a welded/fixed child joint does not read joints.axis out of bounds during NedoRigidForcePass.evaluate.
+    """
+    from eden.engine.solvers.nedo.collision.colliders import NedoBodyShapeContacts
+    from eden.engine.solvers.nedo.rigid_forces import NedoRigidForcePass
+
+    mjcf = tmp_path / "welded_arm.xml"
+    mjcf.write_text(
+        """<mujoco model="welded_arm">
+  <worldbody>
+    <geom name="floor" type="plane" size="1 1 0.1"/>
+    <body name="base" pos="0 0 0.1">
+      <geom name="base_box" type="box" size="0.2 0.2 0.1"/>
+      <body name="arm" pos="0 0 0.25">
+        <joint name="hinge" type="hinge" axis="0 1 0"/>
+        <geom name="arm_box" type="box" size="0.05 0.05 0.15"/>
+        <body name="tip" pos="0 0 0.2">
+          <geom name="tip_box" type="box" size="0.04 0.04 0.04"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>
+"""
+    )
+    scene = _scene()
+    scene.add_entity(gs.morphs.MJCF(file=str(mjcf)), material=NedoRigid(), name="robot")
+    scene.add_entity(
+        NedoClothGrid(dim_x=2, dim_y=2, cell_x=0.05, cell_y=0.05, pos=(-0.05, -0.05, 0.201)),
+        material=NedoCloth(particle_radius=0.005),
+        name="cloth",
+    )
+    scene.build()
+    try:
+        solver = scene.nedo_solver
+        model = solver.rigid_model
+        # Shape 0 is the welded floor plane, shape 1 is the welded base box, shape 2 is the child arm (body 0).
+        # Base box (shape 1) must NOT pair with its direct child arm (shape 2).
+        pairs = set(map(tuple, model.shape_contact_pairs.tolist()))
+        assert (1, 2) not in pairs
+
+        # Fixed child joint ('tip') has 0 DOFs; force evaluation must run cleanly with no OOB axis read
+        fpass = NedoRigidForcePass.from_model(
+            model,
+            1,
+            distance_ke=solver.options.rigid_joint_linear_ke,
+            distance_kd=solver.options.rigid_joint_linear_kd,
+        )
+        info = solver.nedo_rigid_info
+        fpass.evaluate(solver.nedo_bodies, info.bodies, info.joints, solver.nedo_info.dt)
+        assert np.isfinite(fpass.force.to_numpy()).all()
+        assert np.isfinite(fpass.torque.to_numpy()).all()
+
+        # Particles hovering at z=0.201 right on top of the welded base box (top at z=0.2) must detect contacts
+        contacts = NedoBodyShapeContacts(
+            n_particles=solver.n_particles,
+            n_envs=1,
+            shape_type=model.shape_type,
+            shape_body=model.shape_body,
+            shape_scale=model.shape_scale,
+            n_bodies=model.body_count,
+            slots=solver.options.body_contact_slots,
+            contact_penalty=solver.options.contact_penalty,
+            after_colliders=False,
+            shape_collider=model.shape_collider,
+        )
+        contacts.detect(
+            solver.nedo_state.particles.pos,
+            solver.nedo_info.particles,
+            solver.nedo_bodies.q,
+            info.shapes,
+            solver.nedo_state.errno,
+            solver.options.soft_contact_gap,
+        )
+        assert int(contacts.records.count.to_numpy().sum()) > 0
+    finally:
+        scene.destroy()

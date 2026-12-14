@@ -507,12 +507,16 @@ def func_nedo_fit_frame(sizes: qd.template(), graph: NedoOptimizerGraph, positio
     return func_nedo_mat_mul(rotation, graph.rest_frame[i_p], sizes.exact_fma)
 
 
+#: The smallest normal float32 (``2^-126``).
+TINY = 1.1754943508222875e-38
+
+
 @qd.func
 def func_nedo_group_rms(peak, scaled_squares, free_count):
     """RMS of the gradient over the free coordinates of a group from its peak and scaled squares (``PR/OK:108-112``):
     the peak keeps the squares of a stiff gradient finite.
     """
-    tiny = qd.f32(1.1754943508222875e-38)  # the smallest normal float32
+    tiny = qd.f32(TINY)
     mean_square = scaled_squares / qd.max(qd.f32(3.0) * free_count, qd.f32(1.0))
     return func_nedo_at_least(peak * qd.sqrt(func_nedo_at_least(mean_square, tiny)), tiny)
 
@@ -715,7 +719,7 @@ def func_nedo_evaluate_inputs(
             scratch.rms[i_g, i_b] = rms
             for i_s in qd.static(range(SCALE_SIZE)):
                 scratch.log_scale[i_g, i_b, i_s] = history.log_scale[i_g, i_s, i_b]
-        scale = qd.exp(history.log_scale[i_g, 0, i_b])
+        scale = func_nedo_at_least(qd.exp(history.log_scale[i_g, 0, i_b]), qd.f32(TINY))
         first = graph.chunk_start[i_c]
         count = graph.chunk_count[i_c]
         for r in range(sizes.rows_per_thread):

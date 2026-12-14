@@ -340,3 +340,31 @@ def test_rigid_refuses_misshaped_inputs(rigid_checkpoint):  # noqa: F811
     log_scale = torch.zeros((1, 2, 2), device="cuda")
     with pytest.raises(ValueError, match=r"features is torch.float32 of shape \(3, 2, 9\).*shape \(3, 2, 42\)"):
         network.forward(features, log_scale)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+def test_nan_in_one_environment_does_not_contaminate_other_environments(checkpoint, precision):  # noqa: F811
+    """Packing multiple environments into one block program (E > 1) must isolate NaN/Inf in env 0 from envs 1..3."""
+    topology = grid_topology(8, 8, groups=1)
+    generator = torch.Generator().manual_seed(7)
+    features = 5.0 * torch.tanh(torch.randn((topology.node_count, 4, 9), generator=generator))
+    log_scale = (np.log(1.0e-4) + torch.randn((1, 4, 1), generator=generator)).float()
+    network = NedoTritonNetwork(
+        checkpoint,
+        topology,
+        4,
+        precision=precision,
+        tile_rows=8 if precision == "fp32" else 16,
+        envs_per_program=2 if precision == "fp32" else 4,
+    )
+    clean_dir, clean_scale = run_triton(network, features, log_scale)
+    poisoned = features.clone()
+    poisoned[0, 0, 0] = float("nan")
+    poisoned[1, 0, 1] = float("inf")
+    got_dir, got_scale = run_triton(network, poisoned, log_scale)
+    assert torch.isnan(got_scale[:, 0]).all()
+    for b in range(1, 4):
+        assert torch.isfinite(got_dir[:, b]).all()
+        assert torch.isfinite(got_scale[:, b]).all()
+        assert torch.equal(got_dir[:, b], clean_dir[:, b])
+        assert torch.equal(got_scale[:, b], clean_scale[:, b])

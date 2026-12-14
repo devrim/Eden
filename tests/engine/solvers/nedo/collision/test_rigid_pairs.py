@@ -571,3 +571,47 @@ def test_detection_and_force_are_repeatable_and_batch_independent():
             np.testing.assert_array_equal(first[key][:, b], alone[key][:, 0], err_msg=f"{key} env {b}")
         for key in ("shape0", "shape1", *RECORD_KEYS):
             np.testing.assert_array_equal(first[f"{key} {b}"], alone[f"{key} 0"], err_msg=f"{key} env {b}")
+
+
+def test_parallel_and_degenerate_capsule_capsule_contacts():
+    """Parallel unequal-length capsules detect penetration, staggered parallel capsules get the lateral normal on
+    slot 1, and zero-length capsules (half=0) produce valid finite contacts without NaN.
+    """
+
+    def _pair_model(half1: float, half2: float, r1: float = 0.1, r2: float = 0.1) -> Model:
+        arrays = {
+            "shape_type": np.array([NEWTON_CAPSULE, NEWTON_CAPSULE], dtype=np.int32),
+            "shape_body": np.array([0, 1], dtype=np.int32),
+            "shape_transform": np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], (2, 1)).astype(np.float32),
+            "shape_scale": np.array([[r1, half1, 0.0], [r2, half2, 0.0]], dtype=np.float32),
+            "shape_margin": np.array([0.0025, 0.0025], dtype=np.float32),
+            "shape_gap": np.array([0.01, 0.01], dtype=np.float32),
+            "shape_ke": np.array([1.0e4, 1.0e4], dtype=np.float32),
+            "shape_kd": np.array([10.0, 10.0], dtype=np.float32),
+            "shape_mu": np.array([0.5, 0.5], dtype=np.float32),
+            "body_com": np.zeros((2, 3), dtype=np.float32),
+            "contact_pairs": np.array([[0, 1]], dtype=np.int32),
+        }
+        return Model(arrays)
+
+    # 1. Unequal-length penetrating parallel capsules
+    m1 = _pair_model(1.0, 0.1)
+    m1.detect(np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.15, 0.0, 0.1, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32))
+    r1 = m1.records()
+    assert len(r1["normal"]) >= 1
+    np.testing.assert_allclose(r1["normal"], np.broadcast_to([1.0, 0.0, 0.0], r1["normal"].shape), atol=1e-5)
+
+    # 2. Staggered parallel capsules: both endpoints on the overlapping z in [0, 0.1] have lateral normal (1, 0, 0)
+    m2 = _pair_model(0.5, 0.55)
+    m2.detect(np.array([[0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0], [0.15, 0.0, -0.45, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32))
+    r2 = m2.records()
+    assert len(r2["normal"]) >= 1
+    np.testing.assert_allclose(r2["normal"], np.broadcast_to([1.0, 0.0, 0.0], r2["normal"].shape), atol=1e-5)
+
+    # 3. Zero-length capsule (half2 == 0): no 0/0 NaN
+    m3 = _pair_model(0.5, 0.0)
+    m3.detect(np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.15, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32))
+    r3 = m3.records()
+    assert len(r3["normal"]) == 1
+    assert np.isfinite(r3["normal"]).all()
+    np.testing.assert_allclose(r3["normal"][0], [1.0, 0.0, 0.0], atol=1e-5)

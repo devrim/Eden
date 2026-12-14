@@ -517,6 +517,7 @@ class _Builder:
             for k in ("type", "body", "transform", "scale", "radius", "margin", "gap", "ke", "kd", "mu", "collider")
         }
         self.n_articulations = 0
+        self.welded_linked: set[tuple[int, int]] = set()
 
     def add_shape(self, geo, body, transform, scale, *, ke, kd, mu, margin, gap, collider):
         for key, value in (
@@ -547,15 +548,18 @@ class _Builder:
             is_fixed = all(joint.type == gs.JOINT_TYPE.FIXED for joint in link.joints)
             welded.append(is_fixed and (link.parent == -1 or welded[link.parent]))
         link_body = {}
+        welded_shapes: dict[int, list[int]] = {}
         for i_l, link in enumerate(links):
             owner = f"NeDO rigid entity '{source.name}', link '{link.name}'"
             material = {"ke": source.ke, "kd": source.kd, "margin": source.margin, "gap": source.gap, "collider": -1}
             if welded[i_l]:
+                start = len(self.shape["type"])
                 for geom in link.geoms:
                     g_pos, g_quat = gu.transform_pos_quat_by_trans_quat(
                         geom.pos, geom.quat, link.world_pos, link.world_quat
                     )
                     self.add_static(owner, geom.type, geom.data, g_pos, g_quat, mu=geom.friction, **material)
+                welded_shapes[i_l] = list(range(start, len(self.shape["type"])))
                 continue
             if len(link.joints) > 1:
                 raise ValueError(
@@ -566,6 +570,9 @@ class _Builder:
             body = len(self.body["mass"])
             link_body[i_l] = body
             parent_body = -1 if link.parent == -1 or welded[link.parent] else link_body[link.parent]
+            if link.parent != -1 and welded[link.parent]:
+                for s_parent in welded_shapes.get(link.parent, ()):
+                    self.welded_linked.add((s_parent, body))
             for key, value in (
                 ("q", _transform(link.world_pos, link.world_quat)),
                 ("com", link.com),
@@ -774,11 +781,15 @@ def _finalize(builder: _Builder, scale_by: str) -> NedoRigidModel:
     shape_body = ints(shape["body"], n_shapes)
     linked = {(int(p), int(c)) for p, c in zip(joint_parent, joint_child, strict=True) if p >= 0}
     linked |= {(c, p) for p, c in linked}
+    welded_linked = builder.welded_linked
     pairs = [
         (s0, s1)
         for s0 in range(n_shapes)
         for s1 in range(s0 + 1, n_shapes)
-        if shape_body[s0] != shape_body[s1] and (int(shape_body[s0]), int(shape_body[s1])) not in linked
+        if shape_body[s0] != shape_body[s1]
+        and (int(shape_body[s0]), int(shape_body[s1])) not in linked
+        and (s0, int(shape_body[s1])) not in welded_linked
+        and (s1, int(shape_body[s0])) not in welded_linked
     ]
 
     # The joint wrench slots each body sums, in joint order: 2 j for the child of joint j, 2 j + 1 for its parent

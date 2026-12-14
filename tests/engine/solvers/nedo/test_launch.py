@@ -190,7 +190,8 @@ def _bound_launches(stepper) -> list[NedoBoundLaunch]:
     """The distinct bound launches the stepper made at build."""
     found = {}
     for value in vars(stepper).values():
-        for launch in value.values() if isinstance(value, dict) else (value,):
+        items = value.values() if isinstance(value, dict) else value if isinstance(value, tuple) else (value,)
+        for launch in items:
             if isinstance(launch, NedoBoundLaunch):
                 found[id(launch)] = launch
     return list(found.values())
@@ -198,8 +199,11 @@ def _bound_launches(stepper) -> list[NedoBoundLaunch]:
 
 def _launches_per_step(stepper) -> int:
     """The stepper's launches in one NeDO step but the step start, which stays quadrants' own call."""
-    self_contact = stepper.self_contact is not None
-    return int(self_contact) + 1 + 3 * stepper._iterations + 1
+    if stepper.self_contact is None:
+        pre_iter = 1
+    else:
+        pre_iter = 1 + (1 if stepper._init_passes == 1 else stepper._init_passes + 1)
+    return pre_iter + 3 * stepper._iterations + 1
 
 
 @pytest.mark.parametrize("scene_name", ["cloth_hang", "cloth_sphere", "tet_drop"])
@@ -233,3 +237,29 @@ def test_a_step_through_the_bound_launches_gives_the_bits_of_quadrants_own_calls
         if step > 0:
             taken = sum(launch.bound_calls for launch in launches) - before
             assert taken == per_step, f"step {step + 1}: {taken} of {per_step} launches took the bound path"
+
+
+def test_bound_launch_recovers_after_runtime_reinit():
+    """After ``gs.destroy()`` + ``gs.init()`` (which replaces Quadrants' global runtime), a ``NedoBoundLaunch``
+    re-captures against the new runtime instead of crashing on the destroyed runtime's ``_prog = None``.
+    """
+    sizes = _Sizes(n=N)
+    args1 = (sizes, *_arrays(0))
+    bound = NedoBoundLaunch(_two_loops, *args1)
+    with untracked_launches():
+        bound()
+        bound()
+    assert bound.bound_calls == 1
+
+    gs.destroy()
+    gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
+    args2 = (sizes, *_arrays(1))
+    ref = (sizes, *_arrays(1))
+    bound.rebind(*args2)
+    with untracked_launches():
+        bound()
+        bound()
+    assert bound.bound_calls == 2
+    _two_loops(*ref)
+    _two_loops(*ref)
+    _same(args2[1:], ref[1:])

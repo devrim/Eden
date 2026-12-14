@@ -173,8 +173,8 @@ def read_checkpoint(path: str | os.PathLike[str]) -> tuple[dict[str, Any], dict[
         )
     manifest = payload["manifest"]
     written = manifest.get("format") if isinstance(manifest, dict) else None
-    if not isinstance(written, int):
-        raise ValueError(  # noqa: TRY004 -- a file that is no checkpoint, ValueError as in the PR
+    if type(written) is not int:
+        raise ValueError(
             f"{path} is not a newton_neural checkpoint: its manifest has no integer 'format' (found {written!r}).\n"
             "Fix: write it with newton_neural's checkpoint.write."
         )
@@ -214,7 +214,7 @@ def check_settings(path: str | os.PathLike[str], settings: dict[str, Any], model
                 "weights were trained for it, and the network would run with weights of another shape or meaning."
             )
     initial_scale = settings["initial_scale"]
-    if not (isinstance(initial_scale, float) and initial_scale > 0.0):
+    if not (isinstance(initial_scale, float) and math.isfinite(initial_scale) and initial_scale > 0.0):
         raise ValueError(
             f"{path}: initial_scale = {initial_scale!r}; it must be a positive number (a float, in meters).\n"
             "Fix: write the start step scale the network trained with, such as 1e-4."
@@ -233,7 +233,7 @@ def _check_rigid_settings(path: str | os.PathLike[str], settings: dict[str, Any]
     if type(window) is not int or window < 1:
         raise ValueError(f"{path}: history_window = {window!r}; it must be a positive integer.\n{fix}")
     inputs = settings["input_size"]
-    if inputs != 6 + 12 * window:
+    if type(inputs) is not int or inputs != 6 + 12 * window:
         raise ValueError(
             f"{path}: input_size = {inputs!r}; a rigid network with a history window of {window} has "
             f"{6 + 12 * window} inputs (6 for the gradient, 12 per iteration of the window).\n{fix}"

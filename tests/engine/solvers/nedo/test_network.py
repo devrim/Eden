@@ -412,3 +412,30 @@ def test_topology_from_pairs_is_the_graph_of_the_pr():
     assert np.array_equal(topology.inv_degree, np.float32([1 / 3, 1 / 3, 1 / 3, 1.0]))
     with pytest.raises(ValueError, match=r"a pair names node -1 or 2, outside 0..3"):
         NetworkTopology.from_pairs(np.array([[-1, 0], [1, 2]]), 4, np.zeros(4, dtype=np.int64))
+
+
+def test_network_stays_float32_under_genesis_double_precision(checkpoint):
+    """Under ``gs.init(precision='64')``, ``NedoNetwork`` must keep float32 literals and match ``precision='32'``
+    outputs bit for bit.
+    """
+    import genesis as gs
+
+    import eden as en
+
+    topology = NetworkTopology.from_pairs(np.array([[0, 1], [1, 2]]), 3, np.zeros(3, dtype=np.int64))
+    gen = torch.Generator().manual_seed(3)
+    features = 5.0 * torch.tanh(torch.randn((3, 2, 9), generator=gen))
+    log_scale = (np.log(1.0e-4) + torch.randn((1, 2, 1), generator=gen)).float()
+
+    gs.destroy()
+    gs.init(backend=gs.cpu, precision="32", seed=0, debug=True, logging_level="warning", theme="raw")
+    try:
+        dir32, scale32 = run_quadrants(NedoNetwork(checkpoint, topology, 2), features, log_scale)
+        gs.destroy()
+        gs.init(backend=gs.cpu, precision="64", seed=0, debug=True, logging_level="warning", theme="raw")
+        dir64, scale64 = run_quadrants(NedoNetwork(checkpoint, topology, 2), features, log_scale)
+    finally:
+        gs.destroy()
+        en.init(debug=True)
+    assert torch.equal(dir32, dir64)
+    assert torch.equal(scale32, scale64)

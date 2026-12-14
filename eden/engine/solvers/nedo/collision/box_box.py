@@ -521,6 +521,8 @@ def func_gjk(half_a, half_b, q_b, p_b, extend, collide_epsilon, max_dist):
                 point_a, point_b = func_gjk_closest_points(
                     simplex_b, simplex_w, simplex_barycentric, simplex_usage_mask
                 )
+                near_dir = -v if dist_sq > qd.f32(0.0) else last_search_dir
+                out_normal = func_normalize(near_dir)
                 returned = True
             duplicate_epsilon = eps
         if returned:
@@ -592,6 +594,7 @@ def func_gjk(half_a, half_b, q_b, p_b, extend, collide_epsilon, max_dist):
 
         if not success:
             point_a, point_b = func_gjk_closest_points(simplex_b, simplex_w, simplex_barycentric, simplex_usage_mask)
+            out_normal = func_normalize(last_search_dir)
             returned = True
             break
         v = closest
@@ -605,10 +608,14 @@ def func_gjk(half_a, half_b, q_b, p_b, extend, collide_epsilon, max_dist):
             _support_b, support_w = func_minkowski_support(half_a, half_b, near_normal, q_b, p_b, extend, False)
             if func_dot(near_normal, support_w) >= qd.f32(0.0):
                 overlap = True
+        out_normal = func_normalize(-v)
         if not overlap:
-            out_normal = func_normalize(-v)
             out_separated = True
             out_distance = func_dot(point_b - point_a, out_normal)
+    if not out_separated and func_length_sq(out_normal) <= qd.f32(0.0):
+        out_normal = func_normalize(p_b)
+        if func_length_sq(out_normal) <= qd.f32(0.0):
+            out_normal = func_v3(0.0, 0.0, 1.0)
     return out_separated, point_a, point_b, out_normal, out_distance
 
 
