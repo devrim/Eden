@@ -20,6 +20,9 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
 * ``env_constant`` — the ``field_change`` reward, with ``env.max_episode_length`` changed long after the capture.
 * ``term_replaced`` — the ``field_change`` reward, swapped in its manager for a copy of itself long after the
   capture: the graph would neither replay the new term nor watch its fields.
+* ``term_added`` — the ``field_change`` reward, with a second term installed on the reward manager
+  (``RewardManager.check_term`` / ``install_term``) long after the capture, which gives every per-term buffer a new
+  column. Reports whether the replays after it weighted and summed the new column.
 * ``one_off`` — the ``field_change`` reward with its ``scale`` changed once, on the step right after the capture.
 * ``storm`` — the ``field_change`` reward with its ``scale`` changed on every step after the capture.
 * ``counter_read`` — a box env whose reward branches on ``env.common_step_counter``. Reports the capture error.
@@ -211,6 +214,7 @@ BOX_REWARDS = {
     "rebind_holder": "held_offset_reward",
     "env_constant": "scaled_height_reward",
     "term_replaced": "scaled_height_reward",
+    "term_added": "scaled_height_reward",
     "one_off": "scaled_height_reward",
     "storm": "scaled_height_reward",
     "counter_read": "counter_gated_reward",
@@ -225,11 +229,13 @@ BOX_REWARDS = {
 def _change_late(env, scenario: str) -> None:
     """What changes, once, long after the capture, in the scenarios that re-capture.
 
-    ``field_change``, ``rebind``, ``rebind_holder``, ``env_constant`` and ``term_replaced``.
+    ``field_change``, ``rebind``, ``rebind_holder``, ``env_constant``, ``term_replaced`` and ``term_added``.
     """
     import copy
 
     import torch
+
+    from eden.options.managers.rewards import RewardTermOptions
 
     term = env.reward_manager.get_term("probe")
     for _ in range(env.env_options.cuda_graph_options.recapture_window + 10):
@@ -240,6 +246,11 @@ def _change_late(env, scenario: str) -> None:
         env.max_episode_length += 1
     elif scenario == "term_replaced":
         env.reward_manager.terms["probe"] = copy.copy(term)
+    elif scenario == "term_added":
+        checked = env.reward_manager.check_term(
+            "added", RewardTermOptions(name="scaled_height_reward", weight=3.0), allow_untracked=True
+        )
+        env.reward_manager.install_term(checked)
     elif scenario == "rebind_holder":
         term._held = {"offset": torch.ones(env.num_envs, device=env.device)}
     else:
@@ -340,7 +351,7 @@ def main(scenario: str, task: str | None) -> None:
         _register_probe_terms()
         env = _box_env(BOX_REWARDS[scenario], on_a_plane=scenario in ("contacts", "stale_contacts"))
         term = env.reward_manager.get_term("probe")
-        if scenario in ("field_change", "rebind", "rebind_holder", "env_constant", "term_replaced"):
+        if scenario in ("field_change", "rebind", "rebind_holder", "env_constant", "term_replaced", "term_added"):
             _change_late(env, scenario)
         if scenario == "storm":
             error = _step_until_error(env, steps=8, every_step=lambda: setattr(term, "scale", term.scale + 1.0))
@@ -354,6 +365,19 @@ def main(scenario: str, task: str | None) -> None:
                     term.scale = 2.0
 
             error = _step_until_error(env, every_step=change_after_the_capture)
+        elif scenario == "term_added":
+            import torch
+
+            error = _step_until_error(env)
+            rewards = env.reward_manager
+            height = env.entities["box"].get_pos()[:, 2]
+            scored = bool(
+                torch.equal(rewards._step_raw_reward[:, 1], height)
+                and torch.equal(rewards._step_reward[:, 1], rewards._step_raw_reward[:, 1] * 3.0)
+                and torch.allclose(rewards._reward_buf, rewards._step_reward.sum(dim=1) * env.dt)
+            )
+            print("RESULT " + json.dumps({"captures": captures, "error": error, "scored": scored}))
+            return
         elif scenario == "hidden_state":
             error = _step_until_error(env)
             counts = term._hidden.count.unique().tolist()

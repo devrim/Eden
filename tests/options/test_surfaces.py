@@ -15,6 +15,7 @@ from eden.options.surfaces import (
     EmissionSurfaceOptions,
     PlasticSurfaceOptions,
     SurfaceOptions,
+    WaterSurfaceOptions,
     resolve_surface,
 )
 from eden.utils.configs import EdenConfig
@@ -59,8 +60,14 @@ def test_a_config_holding_surfaces_constructs_before_gs_init():
             {"metallic": 0.0, "roughness": 0.25},
             (0.2, 0.4, 0.85),
         ),
+        (
+            WaterSurfaceOptions(color=(0.1, 0.5, 0.8), roughness=0.05),
+            gs.surfaces.Water,
+            {"roughness": 0.05},
+            None,
+        ),
     ],
-    ids=["plastic", "emission", "default", "bsdf"],
+    ids=["plastic", "emission", "default", "bsdf", "water"],
 )
 def test_to_genesis_surface_builds_the_matching_surface(options, genesis_cls, fields, color):
     surface = options.to_genesis_surface()
@@ -68,6 +75,8 @@ def test_to_genesis_surface_builds_the_matching_surface(options, genesis_cls, fi
     assert {name: getattr(surface, name) for name in fields} == fields
     if color is not None:
         assert tuple(surface.diffuse_texture.color) == color
+    if isinstance(surface, gs.surfaces.Water):
+        assert tuple(surface.transmission_texture.color) == (0.1, 0.5, 0.8)
 
 
 def test_resolve_surface_passes_a_built_surface_and_none_through():

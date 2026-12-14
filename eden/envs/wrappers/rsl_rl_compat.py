@@ -370,3 +370,61 @@ def episode_buffers(logger: Any) -> tuple[Sequence[float], Sequence[float]]:
         "logger gives it 'rewbuffer' and 'lenbuffer' deques of finished-episode rewards and lengths, as "
         "eden.learning.wrappers.rsl_rl.supermimic.logger.RunLogger does."
     )
+
+
+def current_iteration(runner: Any) -> int:
+    """The runner's ``current_learning_iteration`` as an ``int``, mapping ``None`` to ``0``.
+
+    rsl-rl-lib 6.1 initializes ``current_learning_iteration`` to ``None`` before the first iteration runs
+    (earlier releases initialized it to ``0``). Call sites that record or compare the iteration count read it
+    through this helper instead of ``int(getattr(runner, "current_learning_iteration", 0))``, which raises
+    ``TypeError`` when the attribute exists with value ``None``.
+
+    Parameters
+    ----------
+    runner : Any
+        An rsl_rl runner (or subclass/mixin).
+
+    Returns
+    -------
+    int
+        ``0`` when ``current_learning_iteration`` is missing or ``None``, otherwise ``int(value)``.
+    """
+    value = getattr(runner, "current_learning_iteration", None)
+    return 0 if value is None else int(value)
+
+
+@functools.cache
+def _on_policy_runner_resumes_at_next_iteration() -> bool:
+    """Whether ``OnPolicyRunner.learn`` starts at ``current_learning_iteration + 1`` after a non-None value (6.1+)."""
+    from rsl_rl.runners import OnPolicyRunner
+
+    return "current_learning_iteration is None" in inspect.getsource(OnPolicyRunner.learn)
+
+
+def next_start_iteration(runner: Any) -> int:
+    """The first iteration index the next ``runner.learn(...)`` call will execute.
+
+    Under rsl-rl-lib <= 6.0 (and custom runners that do not inherit ``OnPolicyRunner``),
+    ``current_learning_iteration`` starts at ``0`` and ``learn()`` starts from ``current_learning_iteration``.
+    Under rsl-rl-lib >= 6.1, ``OnPolicyRunner`` initializes ``current_learning_iteration`` to ``None`` (the last
+    *completed* iteration) and ``learn()`` starts at ``0 if current is None else current + 1``.
+
+    Parameters
+    ----------
+    runner : Any
+        An rsl_rl runner (or subclass/mixin).
+
+    Returns
+    -------
+    int
+        The starting iteration index for ``runner.learn(...)``.
+    """
+    value = getattr(runner, "current_learning_iteration", None)
+    if value is None:
+        return 0
+    from rsl_rl.runners import OnPolicyRunner
+
+    if isinstance(runner, OnPolicyRunner) and _on_policy_runner_resumes_at_next_iteration():
+        return int(value) + 1
+    return int(value)

@@ -234,3 +234,22 @@ def test_a_splat_light_field_carries_its_multiplier_in_the_tint(tmp_path):
 
     tint = light_field.tint
     assert (tint.x, tint.y, tint.z) == pytest.approx((2.5, 2.0, 1.0))
+
+
+def test_user_nyx_camera_options_are_not_mutated_by_env_construction():
+    sensor_opts = NyxCameraOptions(spp=4)
+    camera = CameraOptions(cam_pos=(1.0, 0.0, 0.5), cam_lookat=(0.0, 0.0, 0.0), sensor_options=sensor_opts)
+    env = _construct(NyxSplatOptions(tone_mapper="Neutral"), main=camera)
+    try:
+        assert sensor_opts.env_maps == ()
+        assert sensor_opts.light_fields == ()
+        assert len(env.cameras["main"].options.sensor_options.env_maps) > 0
+    finally:
+        env.destroy()
+
+
+def test_default_constant_env_map_is_cached_per_user():
+    path = NyxSplatEnvBase._default_constant_env_map_uri(0.5)
+    assert os.path.isfile(path)
+    if hasattr(os, "getuid"):
+        assert os.path.basename(os.path.dirname(path)).endswith(f"_{os.getuid()}")

@@ -10,6 +10,8 @@ ended. A write of the velocities alone (a push) or of the model (a weld, a rando
 readable: the configuration they were computed at still stands.
 
 - :func:`last_step_read` lifts Genesis' refusal on the reading thread;
+- :func:`uncached_contact_reads` keeps Genesis' cache of the contacts out of the reads of the reading thread, for
+  the capture of a CUDA graph;
 - :class:`StepOutputStaleness` marks the envs a write of a solver's configuration reached since the solver last
   stepped, and applies the rule to what a read returned. :class:`~eden.envs.base.EnvBase` holds one per active solver
   (:meth:`~eden.envs.base.EnvBase.step_output_staleness`), and the step-output getters of
@@ -31,6 +33,7 @@ from typing import Any
 import genesis as gs
 import torch
 from genesis.engine import state_change
+from genesis.engine.solvers.rigid.collider import collider as rigid_collider
 from genesis.engine.state_change import StateChange, Subscriber
 from genesis.utils import misc
 
@@ -39,23 +42,30 @@ from eden.engine._surface import require_members
 require_members(
     __name__,
     {
-        # Rebound inside `last_step_read`: the readers a TrackedCache (the contact arrays) and a kernel launch consult
-        state_change: ("_ARRAY_READERS",),
-        # Rebound inside `last_step_read`: the readers `qd_to_torch` consults for a copy of a solver array
-        misc: ("_array_readers",),
+        # Rebound inside `last_step_read`: the readers that a copy of a solver array (`qd_to_torch`, through
+        # `maybe_refresh`), a TrackedCache (the contact arrays) and the guard of a kernel launch consult
+        state_change: ("_ARRAY_READERS", "TrackedCache"),
+        # Rebound inside `last_step_read` too, so that the cache keeps nothing computed from a stale array
+        state_change.TrackedCache: ("get",),
+        # Rebound inside `uncached_contact_reads`: Genesis 1.5.1 (#4053) gathers padded contacts via Quadrants
+        # kernels, which launch off torch's CUDA-graph capture stream; during capture we gather in pure PyTorch.
+        rigid_collider: ("Collider", "_CONTACT_POINT_KEYS"),
+        rigid_collider.Collider: ("_get_contacts_fields",),
     },
 )
 
 
 class _PermissiveReaders(MutableMapping):
-    """A registry of Genesis array readers (``state_change._ARRAY_READERS``, or the one ``qd_to_torch`` holds) as
-    :func:`last_step_read` installs it: on a thread inside the block, a reader still runs (refreshing an array a refresh
-    computes) and the read then goes on, so a step output that no refresh computes reads as it stands. On any other
-    thread it is the registry itself. Every write reaches the registry, so the arrays tracked or untracked meanwhile
-    stay so after the block.
+    """Genesis' registry of array readers (``state_change._ARRAY_READERS``) as :func:`last_step_read` installs it.
 
-    Both lookups are served: ``get`` (a ``TrackedCache``, ``qd_to_torch``) and by item (the guard of a kernel launch
-    reading a step output, such as the one computing the link accelerations).
+    On a thread inside the block, a reader still runs (refreshing an array a refresh computes) and the read then goes
+    on, so a step output that no refresh computes reads as it stands; the thread notes that it let a stale array
+    through (``_lifted.passed_stale``). On any other thread it is the registry itself. Every write reaches the
+    registry, so the arrays tracked or untracked meanwhile stay so after the block.
+
+    Both lookups are served: ``get`` (a ``TrackedCache``, ``maybe_refresh``) and by item (the guard of a kernel launch
+    reading a step output, such as the one computing the link accelerations). A reader takes the envs read
+    (``envs_idx``, None for all), which it is passed on.
     """
 
     def __init__(self, readers: MutableMapping) -> None:
@@ -66,8 +76,9 @@ class _PermissiveReaders(MutableMapping):
         if read is None or getattr(_lifted, "depth", 0) == 0:
             return read
 
-        def read_as_it_stands() -> bool:
-            read()
+        def read_as_it_stands(*args, **kwargs) -> bool:
+            if not read(*args, **kwargs):
+                _lifted.passed_stale = True
             return True
 
         return read_as_it_stands
@@ -92,26 +103,101 @@ class _PermissiveReaders(MutableMapping):
         return len(self.readers)
 
 
-#: How deep the current thread is in :func:`last_step_read` (``depth``), the threads inside it in all, and the lock that
-#: installs and restores the permissive registries.
+#: How deep the current thread is in :func:`last_step_read` (``depth``) and in :func:`uncached_contact_reads`
+#: (``uncached``), the blocks open on every thread, and the lock that installs and restores the wrappers.
 _lifted = threading.local()
 _lift_lock = threading.Lock()
 _lift_count = 0
 
 
+#: Genesis' own ``TrackedCache.get`` and ``Collider._get_contacts_fields``, while our wrappers stand in for them.
+_cache_get = None
+_collider_get_contacts_fields = None
+
+
+def _capture_safe_get_contacts_fields(
+    collider,
+    arrays,
+    keys,
+    as_tensor: bool,
+    to_torch: bool,
+    keep_batch_dim: bool,
+    is_padded: bool,
+):
+    """``Collider._get_contacts_fields`` as :func:`uncached_contact_reads` installs it.
+
+    Genesis 1.5.1 (#4053) gathers padded contacts through Quadrants kernels
+    (``collider_kernel_get_contact_{points,forces}_padded``), which launch on Quadrants' stream rather than
+    PyTorch's CUDA-graph capture stream: during a ``torch.cuda.CUDAGraph`` capture, those launches are not recorded
+    into the graph and every replay reads sentinel zeros. Inside :func:`uncached_contact_reads` (the graded phase's
+    capture scope), gather the same live contact prefix in pure PyTorch over the zero-copy views so every op is
+    recorded on torch's stream. Outside the block, delegate straight to Genesis.
+    """
+    if getattr(_lifted, "uncached", 0) == 0 or not (is_padded and gs.use_zerocopy and to_torch and as_tensor):
+        return _collider_get_contacts_fields(collider, arrays, keys, as_tensor, to_torch, keep_batch_dim, is_padded)
+
+    n_envs = collider._solver.n_envs
+    n_contacts, sort_idx_view, *fields = [misc.qd_to_torch(array, transpose=True, copy=False) for array in arrays]
+    _, capacity = sort_idx_view.shape
+    pad_mask = torch.arange(capacity, device=sort_idx_view.device)[None, :] >= n_contacts[:, None]
+    # Unused sort slots may hold arbitrary indices; clamp them to 0 before gathering, then overwrite with sentinels.
+    gather_idx_flat = torch.where(pad_mask, 0, sort_idx_view).to(torch.long)
+    gather_idx_vec = gather_idx_flat.unsqueeze(-1).expand(-1, -1, 3)
+    if gs.backend == gs.metal:
+        gather_idx_vec = gather_idx_vec.contiguous()
+
+    contact_data: dict[str, Any] = {}
+    for key, data in zip(keys, fields):
+        gidx = gather_idx_vec if data.dim() == 3 else gather_idx_flat
+        mask = pad_mask if data.dim() == 2 else pad_mask[..., None]
+        gathered = data.gather(dim=1, index=gidx).masked_fill_(mask, -1 if data.dtype == gs.tc_int else 0)
+        if n_envs == 0 and not keep_batch_dim:
+            gathered = gathered[0]
+        contact_data[key] = gathered
+    if keys is rigid_collider._CONTACT_POINT_KEYS:
+        contact_data["n_contacts"] = n_contacts
+    return contact_data
+
+
+def _tracked_cache_get(cache):
+    """``TrackedCache.get`` as :func:`last_step_read` and :func:`uncached_contact_reads` install it.
+
+    The cache keeps the values a read computes (the contacts, by layout) until its arrays next change, and serves
+    them to every later read, the guarded ones included. Inside :func:`uncached_contact_reads`, a read of the thread
+    gets a dict of its own, so the cache neither serves nor keeps anything. Inside :func:`last_step_read`, a read of
+    the thread that passed a stale array gets one too, as Genesis gives a read past its guard, so that a guarded read
+    after the block (or on another thread meanwhile) still finds the arrays stale; values the cache kept while fresh
+    are served as they are.
+    """
+    if getattr(_lifted, "uncached", 0) > 0:
+        return None if _cache_get(cache) is None else {}
+    if getattr(_lifted, "depth", 0) == 0:
+        return _cache_get(cache)
+    _lifted.passed_stale = False
+    values = _cache_get(cache)
+    return {} if values is not None and _lifted.passed_stale else values
+
+
 def _install_permissive_readers() -> None:
+    global _cache_get, _collider_get_contacts_fields
     state_change._ARRAY_READERS = _PermissiveReaders(state_change._ARRAY_READERS)
-    # None while Genesis' own `no_read_guard` is open, where every read goes on already
-    if misc._array_readers is not None:
-        misc._array_readers = _PermissiveReaders(misc._array_readers)
+    _cache_get = state_change.TrackedCache.get
+    state_change.TrackedCache.get = _tracked_cache_get
+    _collider_get_contacts_fields = rigid_collider.Collider._get_contacts_fields
+    rigid_collider.Collider._get_contacts_fields = _capture_safe_get_contacts_fields
 
 
 def _restore_readers() -> None:
-    # Only a registry still the one installed: Genesis may have registered its own since (`register_readers`)
-    for module, name in ((state_change, "_ARRAY_READERS"), (misc, "_array_readers")):
-        installed = getattr(module, name)
-        if isinstance(installed, _PermissiveReaders):
-            setattr(module, name, installed.readers)
+    global _cache_get, _collider_get_contacts_fields
+    # Only a registry still the one installed: something else may have rebound it since
+    if isinstance(state_change._ARRAY_READERS, _PermissiveReaders):
+        state_change._ARRAY_READERS = state_change._ARRAY_READERS.readers
+    if state_change.TrackedCache.get is _tracked_cache_get:
+        state_change.TrackedCache.get = _cache_get
+    _cache_get = None
+    if rigid_collider.Collider._get_contacts_fields is _capture_safe_get_contacts_fields:
+        rigid_collider.Collider._get_contacts_fields = _collider_get_contacts_fields
+    _collider_get_contacts_fields = None
 
 
 @contextmanager
@@ -126,21 +212,45 @@ def last_step_read() -> Iterator[None]:
     no longer holds: :meth:`StepOutputStaleness.zero_stale` and :meth:`StepOutputStaleness.drop_stale_contacts` apply
     the module's rule to it. Read through :meth:`~eden.entities.base.Entity._read_step_output`, which does both.
 
-    The readers live in two registries: ``genesis.engine.state_change._ARRAY_READERS`` (the views of the contact arrays
-    a ``TrackedCache`` holds, and the guard of a kernel launch) and ``genesis.utils.misc._array_readers`` (a copy of a
-    solver array). The first thread to enter installs a wrapper over each (:class:`_PermissiveReaders`), and the last
-    to leave restores them.
+    The readers live in ``genesis.engine.state_change._ARRAY_READERS``, which every guarded read consults: a copy of a
+    solver array, the values a ``TrackedCache`` keeps of the contact arrays, and the guard of a kernel launch. The
+    first block to open installs a wrapper over it (:class:`_PermissiveReaders`), and over ``TrackedCache.get``
+    (:func:`_tracked_cache_get`), which would otherwise keep what a read here computed from a stale array and
+    serve it to guarded reads after the block; the last block to close restores both.
+    Genesis' own ``no_read_guard`` would not do: within it no reader runs, so a derived array would read stale.
     """
+    with _lifted_block("depth"):
+        yield
+
+
+@contextmanager
+def uncached_contact_reads() -> Iterator[None]:
+    """Read the contacts on this thread without Genesis' cache of them: it serves and keeps nothing in the block.
+
+    The capture of a CUDA graph reads in such a block (:meth:`~eden.envs.base.RLEnvBase.graded_capture_scope`). A
+    ``TrackedCache`` serves the contacts an earlier read of the step computed, and a capture served them records
+    only a copy of them, so every replay would return the contacts of the capture step. Contacts computed during
+    the capture live in the graph's memory, which every replay overwrites, so the cache must not keep them either.
+    Each read in the block computes the contacts anew, into a dict of its own, as Genesis gives a read past its
+    guard. The guard itself stays: a stale contact array still reads as None.
+    """
+    with _lifted_block("uncached"):
+        yield
+
+
+@contextmanager
+def _lifted_block(counter: str) -> Iterator[None]:
+    """Count the current thread into a block (``_lifted.<counter>``), the wrappers installed while any is open."""
     global _lift_count
     with _lift_lock:
         if _lift_count == 0:
             _install_permissive_readers()
         _lift_count += 1
-    _lifted.depth = getattr(_lifted, "depth", 0) + 1
+    setattr(_lifted, counter, getattr(_lifted, counter, 0) + 1)
     try:
         yield
     finally:
-        _lifted.depth -= 1
+        setattr(_lifted, counter, getattr(_lifted, counter) - 1)
         with _lift_lock:
             _lift_count -= 1
             if _lift_count == 0:

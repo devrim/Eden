@@ -44,8 +44,10 @@ from torch import nn
 
 from eden.envs.wrappers.rsl_rl_env import EDEN_RUNNER_MIXINS
 from eden.envs.wrappers.rsl_rl_compat import (
+    current_iteration,
     log_env_step,
     log_iteration,
+    next_start_iteration,
     raise_if_nonfinite,
     record_env_step_nonfinite,
 )
@@ -281,7 +283,7 @@ class _RmaDepthDistillationRunner(OnPolicyRunner):
         depth_latent: torch.Tensor | None = None
         yaw_pred: torch.Tensor | None = None
 
-        start_it = self.current_learning_iteration
+        start_it = next_start_iteration(self)
         total_it = start_it + num_learning_iterations
         for it in range(start_it, total_it):
             start = time.time()
@@ -341,7 +343,7 @@ class _RmaDepthDistillationRunner(OnPolicyRunner):
                 self.save(os.path.join(self.logger.log_dir, f"model_{it}.pt"))
 
         if self.logger.writer is not None:
-            self.save(os.path.join(self.logger.log_dir, f"model_{self.current_learning_iteration}.pt"))
+            self.save(os.path.join(self.logger.log_dir, f"model_{current_iteration(self)}.pt"))
             self.logger.stop_logging_writer()
 
     def _save_due(self, it: int, start_it: int) -> bool:

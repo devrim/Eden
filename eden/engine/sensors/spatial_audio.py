@@ -20,7 +20,7 @@ wall hears the source as if the wall were not there.
 """
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 import genesis as gs
 import torch
@@ -40,9 +40,6 @@ from pydantic import StrictBool
 
 from eden.engine._surface import require_members
 from eden.engine.sensors.audio import AudioContext
-
-if TYPE_CHECKING:
-    from genesis.engine.sensors.sensor_manager import SensorManager
 
 require_members(
     __name__,
@@ -67,12 +64,12 @@ class SpatialAudio(KinematicSensorOptionsMixin["SpatialAudioSensor"], SimpleSens
     environment. Sources are summed with ``ref_distance``-referenced distance attenuation and delayed
     by ``distance / speed_of_sound`` through a fractional delay line.
 
+    The microphone rides the link it is attached to (``attach_entity_name`` / ``attach_link_name`` on the enclosing
+    eden ``SensorOptions``, or ``link.add_sensor(SpatialAudio(...))`` in Genesis), and stays fixed in the world at
+    ``pos_offset`` when added as a static sensor.
+
     Parameters
     ----------
-    entity_idx : int
-        Global entity index the microphone rides. ``-1`` pins it in the world at ``pos_offset``.
-    link_idx_local : int
-        Local link index on that entity.
     pos_offset : array-like[float, float, float]
         Microphone position: in the link's frame when attached, world when static.
     euler_offset : array-like[float, float, float]
@@ -152,16 +149,6 @@ class SpatialAudioSensor(KinematicSensorMixin, SimpleSensor[SpatialAudio, AudioC
     block from its value one simulation step ago to its current one is what produces Doppler: a shrinking
     delay reads the history faster than real time, raising the pitch.
     """
-
-    def __init__(
-        self,
-        options: SpatialAudio,
-        idx: int,
-        shared_context: AudioContext,
-        shared_metadata: SpatialAudioSensorMetadata,
-        manager: "SensorManager",
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
 
     def build(self):
         """Claim the scene's sample rate and append this listener's column."""

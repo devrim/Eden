@@ -202,8 +202,9 @@ def test_a_frame_drawn_after_a_setter_shows_the_body_where_the_setter_put_it():
     scene.step()
 
     def n_red() -> int:
-        # Forced: the rasterizer syncs the scene once per step, and the frame after the setter is the step's second
-        rgb = np.asarray(camera.render(force_render=True)[0])
+        # The render context tracks solver staleness through the change log, so a second render in the same step
+        # re-syncs after the setter.
+        rgb = np.asarray(camera.render()[0])
         return int(((rgb[..., 0] > 150) & (rgb[..., 1] < 80) & (rgb[..., 2] < 80)).sum())
 
     assert n_red() > 50

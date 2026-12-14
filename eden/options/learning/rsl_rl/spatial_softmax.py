@@ -36,11 +36,14 @@ class SpatialSoftmax(nn.Module):
     spatial locations and returns the expected ``(x, y)`` coordinates, yielding
     output shape ``(B, C * 2)``.
 
-    Args:
-        height: Height of the input feature maps.
-        width: Width of the input feature maps.
-        temperature: Temperature for the spatial softmax. Lower values produce
-            sharper distributions.
+    Parameters
+    ----------
+    height : int
+        Height of the input feature maps.
+    width : int
+        Width of the input feature maps.
+    temperature : float, optional
+        Temperature for the spatial softmax. Lower values produce sharper distributions.
     """
 
     def __init__(self, height: int, width: int, temperature: float = 1.0) -> None:
@@ -75,11 +78,16 @@ class SpatialSoftmaxCNN(nn.Module):
     interface as ``CNN``: :attr:`output_dim` (int) and :attr:`output_channels`
     (``None``, signalling flattened output).
 
-    Args:
-        input_dim: ``(H, W)`` of the input images.
-        input_channels: Number of input channels.
-        temperature: Temperature for the spatial softmax.
-        **cnn_kwargs: Remaining keyword arguments forwarded to ``rsl_rl.modules.CNN``.
+    Parameters
+    ----------
+    input_dim : tuple[int, int]
+        ``(H, W)`` of the input images.
+    input_channels : int
+        Number of input channels.
+    temperature : float, optional
+        Temperature for the spatial softmax.
+    **cnn_kwargs : Any
+        Remaining keyword arguments forwarded to ``rsl_rl.modules.CNN``.
     """
 
     def __init__(

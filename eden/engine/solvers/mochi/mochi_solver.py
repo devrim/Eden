@@ -122,7 +122,7 @@ from eden.engine.solvers.mochi.linear_solver import (
 )
 from eden.engine.solvers.mochi.linear_solver_tiled import kernel_cholesky_solve_tiled
 from eden.engine.solvers.mochi.mochi_entity import MochiEntity
-from eden.engine.solvers.mochi.mochi_soft_entity import MochiSoftEntity
+from eden.engine.solvers.mochi.mochi_soft_entity import MochiSoftEntity, MochiSoftEntityDescription
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.engine.solvers.mochi.newton import (
     kernel_any_active,
@@ -384,11 +384,19 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if isinstance(spec, mochi_specs.MochiSoftSpec):
             is_rod = isinstance(spec.material, mochi_materials.Rod)
             if not is_rod and not isinstance(
-                morph, (gs.morphs.Box, gs.morphs.Sphere, gs.morphs.Cylinder, gs.morphs.Mesh)
+                morph,
+                (
+                    gs.morphs.Box,
+                    gs.morphs.Sphere,
+                    gs.morphs.Cylinder,
+                    gs.morphs.Capsule,
+                    gs.morphs.Ellipsoid,
+                    gs.morphs.Mesh,
+                ),
             ):
                 gs.raise_exception(
                     f"Morph {type(morph).__name__} is not supported for deformable Mochi bodies (Box, Sphere, "
-                    "Cylinder or Mesh expected)."
+                    "Cylinder, Capsule, Ellipsoid or Mesh expected)."
                 )
             if is_rod and not isinstance(morph, Rod):
                 gs.raise_exception(
@@ -398,8 +406,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             entity = MochiSoftEntity(
                 scene=self._sim.scene,
                 solver=self,
-                surface=surface,
-                spec=spec,
+                desc=desc if desc is not None else MochiSoftEntityDescription(spec, surface),
                 idx=idx,
                 idx_in_solver=self.n_soft_entities,
                 v_start=self.n_soft_verts,
@@ -929,7 +936,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.mochi_state = get_mochi_state(self, self._max_pairs, has_dense)
         self.mochi_state.all_envs.from_numpy(np.arange(self.n_envs_, dtype=gs.np_int))
         self.contact_state = get_mochi_contact_state(self, self._max_pairs)
-        self.eq_info = get_mochi_equalities_info(self, self._equalities)
+        self.eq_info = get_mochi_equalities_info(self._equalities)
         self.eq_state = get_mochi_equalities_state(self, len(self._equalities))
 
         kernel_init_mochi_fields(
@@ -1565,13 +1572,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             params = material.resolve(entity.rod_radius)
             return (params["flexural_stiffness"], params["flexural_stiffness"], 0.0, 0.0, entity.rod_radius)
         if entity.is_shell:
-            return (
-                material.membrane_mu,
-                material.membrane_lambda,
-                material.bending_alpha,
-                material.bending_beta,
-                material.collider_radius,
-            )
+            return (*material.stiffness, material.collider_radius)
         return (0.0, 0.0, 0.0, 0.0, 0.0)
 
     def _build_soft_sdf_grid(self, entity):
@@ -3236,14 +3237,20 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             "viscous_friction",
             "normal_viscous_damping",
         )
+        updates = {}
         values = []
         for key in keys:
             value = params.get(key)
             if value is None:
                 value = getattr(material, key)
             else:
-                setattr(material, key, value)
+                updates[key] = value
             values.append(float(value))
+        if updates:
+            # Materials are frozen in Genesis 1.5.1 (#3859): validate an updated copy and rebind the entity's spec.
+            updated_material = type(material).model_validate({**material.model_dump(), **updates})
+            entity._spec = entity._spec._held_copy(update={"material": updated_material})
+            entity._desc.spec = entity._spec
         kernel_soft_set_entity_contact_params(
             entity.idx_in_solver, self._pc_hash_cell, np.array(values, dtype=gs.np_float), self.soft_info
         )

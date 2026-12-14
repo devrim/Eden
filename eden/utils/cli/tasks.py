@@ -3191,7 +3191,7 @@ class _OperatorCommandReader:
         self._owns_term = owns_term
 
     @classmethod
-    def for_deploy(cls, env, entity_name: str, mode: str, term_name: str | None, ranges: dict, gamepad_layout: str):
+    def for_deploy(cls, env, mode: str, term_name: str | None, ranges: dict, gamepad_layout: str):
         """Build a reader, or ``None`` when no operator device is in play."""
         if mode not in _DEVICE_VELOCITY_COMMANDS:
             return None
@@ -3581,7 +3581,7 @@ def _run_deploy(
     # substituted, so the stick drives whichever slot is active rather than only the one
     # whose command lives on the env.
     operator = _OperatorCommandReader.for_deploy(
-        env.unwrapped, entity_name, velocity_command, plan.term_name, plan.ranges, gamepad_layout
+        env.unwrapped, velocity_command, plan.term_name, plan.ranges, gamepad_layout
     )
     ext_slots = [
         _extension_policy_slot(

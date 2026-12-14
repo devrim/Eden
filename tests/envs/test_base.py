@@ -1967,3 +1967,14 @@ def test_a_reset_env_reports_no_control_force_until_its_next_step(decimated_box_
         torch.testing.assert_close(force[[0, 2]], torch.full((2, 6), 0.1))
     finally:
         box.control_dofs_force(torch.zeros(env.num_envs, 6), dofs_idx_local=free_dofs)
+
+
+def test_env_base_constructs_with_default_none_options():
+    """Calling ``EnvBase()`` with default ``env_options=None`` and ``renderer_options=None`` uses the normalized defaults."""
+    env = EnvBase()
+    try:
+        assert isinstance(env.env_options, EnvOptions)
+        assert env.renderer_options is not None
+        assert env.scene is not None
+    finally:
+        env.destroy()

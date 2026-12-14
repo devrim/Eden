@@ -1,10 +1,10 @@
-"""Support-surface extraction mixin for placement queries (Taichi/Quadrants kernels).
+"""Support-surface extraction mixin for placement queries (Quadrants kernels).
 
 :class:`SupportSurfaceMixin` extracts horizontal support polygons from an entity's
 collision meshes and answers placement queries (see ``RigidEntity.place_on_to`` and
 the samplers in :mod:`eden.managers.terms.events.placement`).
 
-Gotcha: this module uses ``@qd.kernel`` (Quadrants/Taichi), so
+Gotcha: this module uses ``@qd.kernel`` (Quadrants), so
 ``from __future__ import annotations`` **cannot** be used here — it would turn the
 kernel's type annotations into strings and break kernel compilation.
 """

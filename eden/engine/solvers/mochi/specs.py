@@ -84,7 +84,8 @@ class MochiSoftSpec(gs.entities.Spec["MochiSoftEntity"]):
     ----------
     material : Elastic | Shell | Rod
         The material of the body (``eden.engine.solvers.mochi.materials``). A ``Rod`` takes a ``Rod`` morph
-        (``eden.engine.solvers.mochi.morphs``), the other two a ``Box``, ``Sphere``, ``Cylinder`` or ``Mesh``.
+        (``eden.engine.solvers.mochi.morphs``), the other two a ``Box``, ``Sphere``, ``Cylinder``, ``Capsule``,
+        ``Ellipsoid`` or ``Mesh``.
     """
 
     material: mochi_materials.Elastic | mochi_materials.Shell | mochi_materials.Rod

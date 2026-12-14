@@ -686,7 +686,7 @@ def test_a_deep_copied_runner_loads_and_restores_into_itself(wrapper, runner, st
     load_runner_checkpoint(clone, path)
 
     assert clone.current_learning_iteration == 7
-    assert original.current_learning_iteration == 0
+    assert original.current_learning_iteration in (0, None)
     assert step_counter.common_step_counter == 28
 
 
@@ -730,7 +730,7 @@ def test_a_teacher_loaded_into_a_fresh_distillation_leaves_the_counter_at_its_st
 
     load_runner_checkpoint(distiller, path)
 
-    assert distiller.current_learning_iteration == 0
+    assert distiller.current_learning_iteration in (0, None)
     assert step_counter.common_step_counter == 0
 
 
@@ -1093,7 +1093,7 @@ def test_the_key_audit_names_what_strict_false_would_silently_skip(runner, tmp_p
     assert "missing in ckpt: 1, unexpected in ckpt: 1" in actor
     assert "mlp.0.bias" in actor and "stale_buffer" in actor
     assert not _warnings(eden_caplog, "critic checkpoint key audit")
-    assert _audit_rsl_rl_checkpoint_keys(runner, path, "cpu") == sorted(saved)  # names only, never the weights
+    assert _audit_rsl_rl_checkpoint_keys(runner, path) == sorted(saved)  # names only, never the weights
 
 
 @split_layout

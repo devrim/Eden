@@ -226,8 +226,12 @@ class MochiSoftEntity(Entity):
 
     # ---- generic Entity interface --------------------------------------------------------------
 
-    def get_pos(self, envs_idx=None):
-        """Mean vertex position (unweighted centroid), shape ``(B, 3)``."""
+    def get_pos(self, envs_idx=None, *, relative: bool = False):
+        """Mean vertex position (unweighted centroid), shape ``(B, 3)``.
+
+        ``relative`` must be False (see :meth:`~eden.entities.base.Entity._reject_relative`).
+        """
+        self._reject_relative(relative, "get_pos")
         pos = self.get_vertex_positions()
         centroid = pos.mean(dim=1)
         return centroid if envs_idx is None else centroid[envs_idx]
@@ -239,8 +243,12 @@ class MochiSoftEntity(Entity):
         vel = self.get_vertex_velocities().mean(dim=1)
         return vel if envs_idx is None else vel[envs_idx]
 
-    def get_quat(self, envs_idx=None):
-        """Identity quaternion (wxyz) for every env, shape ``(B, 4)``: a soft body has no rigid orientation."""
+    def get_quat(self, envs_idx=None, *, relative: bool = False):
+        """Identity quaternion (wxyz) for every env, shape ``(B, 4)``: a soft body has no rigid orientation.
+
+        ``relative`` must be False (see :meth:`~eden.entities.base.Entity._reject_relative`).
+        """
+        self._reject_relative(relative, "get_quat")
         if self._identity_quat is None or self._identity_quat.shape[0] != self._env.num_envs:
             self._identity_quat = (
                 torch.tensor([1.0, 0.0, 0.0, 0.0], device=self.device).expand(self._env.num_envs, -1).contiguous()
@@ -266,13 +274,23 @@ class MochiSoftEntity(Entity):
 
     def set_com_offset(self, offset, envs_idx=None):
         """Translate the body by an offset of its rest positions, shape ``(3,)`` or ``(B, 3)``."""
-        offset = torch.as_tensor(offset)
-        if offset.shape[-1] != 3 or offset.ndim > 2 or (offset.ndim == 2 and offset.shape[0] == self.n_vertices):
+        init_positions = torch.as_tensor(self.init_positions, dtype=gs.tc_float, device=self.device)
+        offset = torch.as_tensor(offset, dtype=gs.tc_float, device=self.device)
+        expected_envs = (
+            self._env.num_envs if envs_idx is None else len(self._entity._solver._sim.sanitize_envs_idx(envs_idx))
+        )
+        looks_like_vertices = (
+            offset.ndim == 2 and offset.shape[0] == self.n_vertices and self.n_vertices != expected_envs
+        )
+        if offset.ndim not in (1, 2) or offset.shape[-1] != 3 or looks_like_vertices:
             raise ValueError(
                 f"set_com_offset expects (3,) or (num_envs, 3); got {tuple(offset.shape)}. For absolute "
                 f"per-vertex positions (vertex dim {self.n_vertices}) use set_vertex_positions()."
             )
-        self._entity.set_position(offset, envs_idx=envs_idx)
+        # Forward explicit per-vertex positions: (3,) -> (n_vertices, 3), (B, 3) -> (B, n_vertices, 3).
+        # Passing raw 2D offsets to `_entity.set_position` would misread a (B, 3) offset as per-vertex
+        # positions whenever B == n_vertices (e.g. num_envs == n_vertices or len(envs_idx) == n_vertices).
+        self._entity.set_position(init_positions + offset.unsqueeze(-2), envs_idx=envs_idx)
 
     def set_vertex_positions(self, pos, envs_idx=None):
         """Set absolute world vertex positions, shape ``(n_vertices, 3)`` or ``(B, n_vertices, 3)``."""

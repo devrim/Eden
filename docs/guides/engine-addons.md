@@ -98,30 +98,39 @@ Genesis reads them off `__orig_bases__`, so the parameterization is the registra
 
 ```python
 class MySensor(SimpleSensor[MyOptions, MyContext, MyMetadata]):
+    _anchor_entity_cls = frozenset({None, RigidEntity})  # what it may be attached to; None admits a static sensor
+    def __init__(self, options): ...          # takes the options alone, and calls super().__init__(options) first
     def build(self): ...                      # resolve handles, grow per-class metadata
     def _get_return_format(self): ...         # read() shape; runs at construction
     @classmethod
     def _update_raw_data(cls, ctx, meta, raw_data_T): ...   # per step, batched over all instances
 ```
 
-Six things to know before you write one:
+Seven things to know before you write one:
 
 - **`_get_return_format()` runs during `__init__`, not `build()`.** The read cache is sized from it, so anything the
   shape depends on has to be resolvable at construction. Eden creates entities before sensors, so resolving names
   against the scene is fine (see `ActuationAudioSensor._resolve_dofs`).
 - **The per-step hooks are classmethods.** One call updates every instance of the class, which is why per-instance
   state goes in the shared *metadata* (grown one column per sensor in `build()`) and not on `self`.
-- **`entity_idx` is not final at construction.** Eden injects it in `eden.entities.sensor.Sensor.pre_build`, from
-  `SensorOptions.attach_entity_name`. A `model_post_init` validator that requires `entity_idx >= 0` would reject every
-  declarative config. Validate it in the options' `_validate(sim)`, which `scene.add_sensor` calls after
-  Eden's injection and before constructing the sensor, and name `attach_entity_name` in the error: that is the knob
-  the caller set. Genesis' `RigidEntitySensorOptionsMixin` already does this for a sensor bound to a whole entity.
+- **The attachment is not in the options.** `eden.entities.sensor.Sensor.pre_build` resolves
+  `SensorOptions.attach_entity_name` / `attach_link_name` into an anchor (the entity, or one of its links) and calls
+  `scene.add_sensor(anchor, options)`. The constructor reads it back as `self.entity` / `self.link` once
+  `super().__init__(options)` returns; the deprecated `entity_idx` / `link_idx_local` fields stay at their defaults.
+  `_anchor_entity_cls` decides which anchors Genesis accepts. A sensor that needs an entity but tolerates the static
+  default checks `self.entity is None` in its constructor and names `attach_entity_name` in the error: that is the
+  knob the caller set. The options have no `_validate(sim)` hook any more; scene-wide checks (a material name that
+  must exist) go in the constructor too, through `self._manager.sim`.
+- **A whole-entity sensor refuses a link anchor.** An entity anchor stands for its base link, so `self.link_idx` is
+  the base link's index unless `attach_link_name` named another one. A sensor that voices a whole entity
+  (`ActuationAudio`, `PianoAudio`) raises when `self.link_idx != self.entity.base_link.idx` rather than ignore the
+  link.
 - **A link-attached sensor must use Genesis' attachment mixins.** Subclass `KinematicSensorMixin` (or
   `RigidSensorMixin`) and mix `KinematicSensorMetadataMixin` into the metadata, as `SpatialAudioSensor` does. Eden's
   `Sensor.get_pos()` / `get_quat()` / `set_pos_offset()` read the `offsets_pos` / `offsets_quat` those mixins
   maintain, so a sensor that resolves its own link breaks all three, and gets `pos_offset` wrong unless it rotates it
   into the link's frame. Conversely, an options base brings fields with it: if the sensor has no use for an inherited
-  one (`ActuationAudio` ignores `link_idx_local`), refuse a non-default value in `_validate` rather than drop it.
+  one (`ActuationAudio` ignores `euler_offset`), refuse a non-default value in `model_post_init` rather than drop it.
 - **A `build()` override calls `super().build()` first.** The base build marks the sensor built, which its guarded
   accessors read.
 - **Use a `SharedSensorContext` for anything scene-level**, as the next section explains.

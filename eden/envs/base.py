@@ -40,7 +40,7 @@ from genesis.typing import Vec2FType
 
 import eden as en
 from eden.constants import EventMode
-from eden.entities.step_outputs import StepOutputStaleness
+from eden.entities.step_outputs import StepOutputStaleness, uncached_contact_reads
 from eden.entities.camera import Camera
 from eden.engine.solvers.mochi.error_codes import MochiErrorCode
 from eden.entities.sensor import Sensor
@@ -98,7 +98,7 @@ _STARTUP, _RESET, _INTERVAL = EventMode
 # `EnvOptions` spells the rigid-solver enums as strings so a config round-trips as plain
 # data; these are the only place that vocabulary meets the Genesis enums.
 _CONSTRAINT_SOLVERS = {"newton": gs.constraint_solver.Newton, "cg": gs.constraint_solver.CG}
-_FRICTION_CONES = {"pyramidal": gs.friction_cone.pyramidal, "elliptic": gs.friction_cone.elliptic}
+_FRICTION_CONES = {None: None, "pyramidal": gs.friction_cone.pyramidal, "elliptic": gs.friction_cone.elliptic}
 _INTEGRATORS = {
     "approximate_implicitfast": gs.integrator.approximate_implicitfast,
     "implicitfast": gs.integrator.implicitfast,
@@ -449,75 +449,75 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # Build default scene kwargs from env_options fields
         scene_kwargs = dict(
             sim_options=gs.options.SimOptions(
-                dt=env_options.sim_dt,
-                substeps=env_options.sim_substeps,
-                requires_grad=env_options.requires_grad,
+                dt=self.env_options.sim_dt,
+                substeps=self.env_options.sim_substeps,
+                requires_grad=self.env_options.requires_grad,
             ),
             viewer_options=gs.options.ViewerOptions(
-                refresh_rate=int(1 / env_options.sim_dt),
+                refresh_rate=int(1 / self.env_options.sim_dt),
                 camera_pos=(2.0, 0.0, 2.5),
                 camera_lookat=(0.0, 0.0, 0.5),
                 camera_fov=40,
-                enable_default_keybinds=env_options.enable_default_keybinds,
+                enable_default_keybinds=self.env_options.enable_default_keybinds,
             ),
             vis_options=gs.options.VisOptions(
                 # Genesis renamed ``env_separate_rigid`` to ``split_envs`` and warns on every build that
                 # passes the old keyword, so Eden passes the new one.
-                split_envs=env_options.env_separate_rigid,
-                show_link_frame=env_options.show_link_frame,
-                show_world_frame=env_options.show_world_frame,
-                show_cameras=env_options.show_camera_frustums,
-                segmentation_level=env_options.segmentation_level,
-                background_color=env_options.background_color,
-                shadow=env_options.rasterizer_shadows,
+                split_envs=self.env_options.env_separate_rigid,
+                show_world_frame=self.env_options.show_world_frame,
+                show_cameras=self.env_options.show_camera_frustums,
+                segmentation_level=self.env_options.segmentation_level,
+                background_color=self.env_options.background_color,
+                shadow=self.env_options.rasterizer_shadows,
             ),
             rigid_options=gs.options.RigidOptions(
                 # No ``dt=`` here: a solver dt is now an *authored* integration interval, and
                 # authoring the step dt while also passing ``SimOptions.substeps > 1`` is a
                 # conflict Genesis rejects. The rigid solver derives its rate from
                 # ``SimOptions(dt, substeps)`` like every other solver.
-                constraint_solver=_CONSTRAINT_SOLVERS[env_options.solver],
-                constraint_timeconst=env_options.constraint_timeconst
-                if env_options.constraint_timeconst is not None
-                else max(0.01, 2 * env_options.sim_dt / env_options.sim_substeps),
-                use_gjk_collision=env_options.use_gjk_collision,
-                max_collision_pairs=env_options.max_collision_pairs,
-                multiplier_collision_broad_phase=env_options.multiplier_collision_broad_phase,
-                iterations=env_options.iterations,
-                tolerance=env_options.tolerance,
-                ls_iterations=env_options.ls_iterations,
-                ls_tolerance=env_options.ls_tolerance,
+                constraint_solver=_CONSTRAINT_SOLVERS[self.env_options.solver],
+                constraint_timeconst=self.env_options.constraint_timeconst
+                if self.env_options.constraint_timeconst is not None
+                else max(0.01, 2 * self.env_options.sim_dt / self.env_options.sim_substeps),
+                use_gjk_collision=self.env_options.use_gjk_collision,
+                max_collision_pairs=self.env_options.max_collision_pairs,
+                multiplier_collision_broad_phase=self.env_options.multiplier_collision_broad_phase,
+                iterations=self.env_options.iterations,
+                tolerance=self.env_options.tolerance,
+                ls_iterations=self.env_options.ls_iterations,
+                ls_tolerance=self.env_options.ls_tolerance,
                 enable_collision=True,
-                enable_self_collision=env_options.enable_self_collision,
-                enable_neutral_collision=env_options.enable_neutral_collision,
+                enable_self_collision=self.env_options.enable_self_collision,
+                enable_neutral_collision=self.env_options.enable_neutral_collision,
                 enable_joint_limit=True,
-                use_hibernation=env_options.use_hibernation,
-                batch_links_info=env_options.batch_links_info,
-                batch_joints_info=env_options.batch_joints_info,
-                batch_dofs_info=env_options.batch_dofs_info,
-                enable_multi_contact=env_options.enable_multi_contact,
-                enable_torsional_friction=env_options.enable_torsional_friction,
-                enable_rolling_friction=env_options.enable_rolling_friction,
-                friction_cone=_FRICTION_CONES[env_options.friction_cone],
-                integrator=_INTEGRATORS[env_options.integrator],
-                impratio=env_options.impratio,
-                contact_resolution=_CONTACT_RESOLUTIONS[env_options.contact_resolution],
-                noslip_iterations=env_options.noslip_iterations,
+                use_hibernation=self.env_options.use_hibernation,
+                batch_links_info=self.env_options.batch_links_info,
+                batch_joints_info=self.env_options.batch_joints_info,
+                batch_dofs_info=self.env_options.batch_dofs_info,
+                enable_multi_contact=self.env_options.enable_multi_contact,
+                enable_torsional_friction=self.env_options.enable_torsional_friction,
+                enable_rolling_friction=self.env_options.enable_rolling_friction,
+                friction_cone=_FRICTION_CONES[self.env_options.friction_cone],
+                integrator=_INTEGRATORS[self.env_options.integrator],
+                impratio=self.env_options.impratio,
+                contact_resolution=_CONTACT_RESOLUTIONS[self.env_options.contact_resolution],
+                noslip_iterations=self.env_options.noslip_iterations,
+                vis=gs.options.RigidVisOptions(link_frames=self.env_options.show_link_frame),
             ),
-            coupler_options=env_options.coupler_options,
-            fem_options=env_options.fem_options,
-            mpm_options=env_options.mpm_options,
-            sph_options=env_options.sph_options,
-            pbd_options=env_options.pbd_options,
+            coupler_options=self.env_options.coupler_options,
+            fem_options=self.env_options.fem_options,
+            mpm_options=self.env_options.mpm_options,
+            sph_options=self.env_options.sph_options,
+            pbd_options=self.env_options.pbd_options,
             profiling_options=gs.options.ProfilingOptions(
-                show_FPS=env_options.show_FPS,
+                show_FPS=self.env_options.show_FPS,
             ),
-            renderer=renderer_options,
+            renderer=self.renderer_options,
             show_viewer=show_viewer,
         )
 
         # Allow extra fields on EnvOptions to override auto-constructed defaults
-        extras = env_options.__pydantic_extra__ or {}
+        extras = self.env_options.__pydantic_extra__ or {}
         internal_keys = set(OPTION_METADATA_KEYS)
         for key, value in extras.items():
             if key not in internal_keys:
@@ -1681,12 +1681,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             self.scene.step()
             return
 
-        sim = self.scene._sim
-        if not hasattr(sim, "_sensor_manager"):
-            self.scene.step()
-            return
-
-        sm = sim._sensor_manager
+        sm = self.scene._sim._sensor_manager
         # Decided once (the sensor options do not change after build), then a single attribute read.
         cached = getattr(self, "_sensor_substep_skip_safe", None)
         if cached is None:
@@ -1721,8 +1716,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
     def _reset_scene_and_events(self, envs_idx: slice | torch.Tensor | None) -> slice | torch.Tensor | None:
         """Shared ``_reset_idx`` prologue: reset the scene and fire RESET-mode events.
 
-        Sanitizes ``envs_idx``, resets the Genesis scene for those envs (honoring the
-        MPM-no-slice and IPC-full-scene-only constraints), then runs RESET-mode events.
+        Sanitizes ``envs_idx``, resets the Genesis scene for those envs (converting slice
+        indices to an index tensor and honoring the IPC full-scene reset constraint), then runs RESET-mode events.
         Returns the sanitized ``envs_idx`` that the caller's per-manager resets and
         ``episode_length_buf`` zeroing should use, or ``None`` when no envs need
         resetting (caller should early-return an empty info dict).
@@ -1730,7 +1725,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         envs_idx, n_envs = sanitize_envs_idx(envs_idx, self.num_envs, return_n_envs=True)
         if n_envs == 0:
             return None
-        # Genesis MPM coupler kernels don't accept slice; convert to index tensor.
+        # Convert slice to a tensor so downstream index-based helpers (e.g. `_keep_recurring_errors`) receive a Tensor.
         if isinstance(envs_idx, slice):
             _scene_envs_idx = self._all_indices[envs_idx]
         else:
@@ -2008,16 +2003,18 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
 
     @contextmanager
     def graded_capture_scope(self) -> Iterator[None]:
-        """Refuse reads of :attr:`common_step_counter` in the block, which captures the graded phase.
+        """Refuse reads of :attr:`common_step_counter` in the block, which captures the graded phase, and read the
+        contacts without Genesis' cache of them (:func:`~eden.entities.step_outputs.uncached_contact_reads`).
 
         :class:`~eden.envs.graded_graph.GradedPhaseGraph` captures in one: the graph would replay the count a
-        term read there on every later step. Leaving it restores the guard as it found it, so a nested scope
-        leaves the outer one open.
+        term read there on every later step, and the contacts the cache served it, those of the capture step.
+        Leaving it restores the guard as it found it, so a nested scope leaves the outer one open.
         """
         previous = self._graded_capture_active
         self._graded_capture_active = True
         try:
-            yield
+            with uncached_contact_reads():
+                yield
         finally:
             self._graded_capture_active = previous
 

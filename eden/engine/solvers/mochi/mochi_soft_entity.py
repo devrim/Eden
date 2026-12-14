@@ -5,6 +5,7 @@
 # (quadrants) and hosted on Genesis.
 # SPDX-License-Identifier: Apache-2.0
 import os
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 import genesis as gs
@@ -14,8 +15,7 @@ import genesis.utils.mesh as mu
 import numpy as np
 import torch
 import trimesh
-from genesis.engine.entities.base_entity import Entity
-from genesis.options.surfaces import Surface
+from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.utils.misc import tensor_to_array
 
 from eden.engine.solvers.mochi import materials as mochi_materials
@@ -153,6 +153,17 @@ def embed_in_tets(points, verts, tets):
     return elems_idx, bary
 
 
+@dataclass
+class MochiSoftEntityDescription(EntityDescription):
+    """Describe one deformable Mochi body by its spec and resolved surface alone.
+
+    genesis-world creates every entity from a description, which for its own deformables also holds the meshes their
+    resolution derives, so that a scene file rebuilds them without reading an asset. A Mochi body still derives its
+    mesh as it is created (``MochiSoftEntity.sample``), and the MochiSolver refuses ``scene.export``, so the
+    description holds nothing more.
+    """
+
+
 class MochiSoftEntity(Entity):
     """
     Deformable body simulated by the MochiSolver: a tetrahedral mesh (`materials.Elastic`), a thin shell made of the
@@ -165,18 +176,20 @@ class MochiSoftEntity(Entity):
     the centerline and renders as a tube.
     """
 
+    _description_cls = MochiSoftEntityDescription
+
     def __init__(
         self,
         scene: "Scene",
         solver: "MochiSolver",
-        surface: Surface,
-        spec: "MochiSoftSpec",
+        desc: MochiSoftEntityDescription,
         idx: int,
         idx_in_solver: int,
         v_start: int,
         vvert_start: int,
         vface_start: int,
     ):
+        spec: MochiSoftSpec = desc.spec
         self._is_shell = isinstance(spec.material, mochi_materials.Shell)
         self._is_rod = isinstance(spec.material, mochi_materials.Rod)
         if self._is_rod != isinstance(spec.morph, Rod):
@@ -184,7 +197,7 @@ class MochiSoftEntity(Entity):
                 "A `Rod` morph (eden.engine.solvers.mochi.morphs) requires a `Rod` material "
                 "(eden.engine.solvers.mochi.materials), and conversely."
             )
-        super().__init__(idx, scene, solver, surface, spec)
+        super().__init__(idx, scene, solver, desc)
         self._idx_in_solver = idx_in_solver
         self._v_start = v_start
         self._vvert_start = vvert_start
@@ -208,12 +221,8 @@ class MochiSoftEntity(Entity):
         if self._is_rod:
             return "rod"
         prefix = "shell" if self._is_shell else "soft"
-        if isinstance(morph, gs.morphs.Box):
-            return f"{prefix}_box"
-        if isinstance(morph, gs.morphs.Sphere):
-            return f"{prefix}_sphere"
-        if isinstance(morph, gs.morphs.Cylinder):
-            return f"{prefix}_cylinder"
+        if isinstance(morph, gs.morphs.Primitive):
+            return f"{prefix}_{morph._identifier()}"
         if isinstance(morph, gs.morphs.Mesh):
             return f"{prefix}_{os.path.splitext(os.path.basename(morph.file))[0]}"
         return f"{prefix}_body"

@@ -47,11 +47,6 @@ class MotionPlannerBase(ConfigurableMixin[PlannerOptions]):
     def entity(self) -> Entity:
         return self._entity
 
-    @property
-    def allow_batch(self) -> bool:
-        """Whether the planner allows batch processing."""
-        return False
-
     @abstractmethod
     def plan_motion(self, **kwargs: Any) -> list[torch.Tensor]:
         """Plan motion to a target configuration.

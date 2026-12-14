@@ -36,7 +36,13 @@ from tensordict import TensorDict
 import eden as en
 from eden.envs.base import MimicRLEnvBase
 from eden.envs.wrappers.core import EnvWrapperMixin, action_space, observation_space, time_outs
-from eden.envs.wrappers.rsl_rl_compat import FINAL_OBS_KEY, episode_buffers, stock_nan_check_reads_nested_groups
+from eden.envs.wrappers.rsl_rl_compat import (
+    FINAL_OBS_KEY,
+    current_iteration,
+    episode_buffers,
+    next_start_iteration,
+    stock_nan_check_reads_nested_groups,
+)
 from eden.options.learning.rsl_rl.translate import translate_runner_dict
 from eden.utils import distributed as eden_dist
 from eden.utils.assets import model_checkpoints
@@ -323,7 +329,9 @@ class DDPRunnerMixin:
         # ``OnPolicyRunner.save`` still uses for the periodic-checkpoint
         # path that runs on every rank).
         if self.is_distributed and self.gpu_global_rank != 0:
-            self.logger.process_env_step = lambda *_a, **_k: None
+            logger = getattr(self, "logger", None)
+            if logger is not None:
+                logger.process_env_step = lambda *_a, **_k: None
 
     def _configure_multi_gpu(self) -> None:
         self.gpu_world_size = eden_dist.get_world_size()
@@ -380,7 +388,7 @@ class MotionWeightCurriculumMixin:
         # ``ep_extras[0]``; mimic summaries are populated post-drain, so they're
         # absent from the first iter's ``ep_extras[0]`` and would be silently
         # dropped. Push them to ``wandb.run`` directly here.
-        iter_count = [getattr(self, "current_learning_iteration", 0)]
+        iter_count = [next_start_iteration(self)]
 
         def update_with_curriculum(*update_args, **update_kwargs):
             result = original_update(*update_args, **update_kwargs)
@@ -441,7 +449,7 @@ class ProgressFileMixin:
         # Target iteration count for this call, so a poller can compute % complete. rsl_rl runs
         # `num_learning_iterations` iterations from the current one (nonzero after a resume).
         num_iters = args[0] if args else kwargs.get("num_learning_iterations", 0)
-        total_iterations = int(getattr(self, "current_learning_iteration", 0)) + int(num_iters or 0)
+        total_iterations = next_start_iteration(self) + int(num_iters or 0)
 
         def log_then_write(*log_args, **log_kwargs):
             result = original_log(*log_args, **log_kwargs)
@@ -475,7 +483,7 @@ class ProgressFileMixin:
             best_mean_reward[0] = mean_reward
         progress = {
             "status": status,
-            "iteration": int(self.current_learning_iteration),
+            "iteration": current_iteration(self),
             "total_iterations": total_iterations,
             "total_timesteps": int(logger.tot_timesteps),
             "mean_reward": mean_reward,
@@ -748,7 +756,7 @@ class EnvStateCheckpointMixin:
     """
 
     def load(self, path: str, *args, **kwargs):  # type: ignore[no-untyped-def]
-        iteration_before = getattr(self, "current_learning_iteration", 0)
+        iteration_before = current_iteration(self)
         infos = super().load(path, *args, **kwargs)  # type: ignore[misc]
         source = infos.get(CONVERTED_FROM_INFOS_KEY) if isinstance(infos, dict) else None
         self._restore_env_state(infos, iteration_before, path=source or path)
@@ -757,7 +765,7 @@ class EnvStateCheckpointMixin:
     def save(self, path: str, infos: dict | None = None) -> None:
         record = {
             "task": config_qualname(self.env.unwrapped.config),  # type: ignore[attr-defined]
-            "iteration": int(getattr(self, "current_learning_iteration", 0)),
+            "iteration": current_iteration(self),
             "env": self.env.unwrapped.state_dict(),  # type: ignore[attr-defined]
         }
         super().save(path, {**(infos or {}), ENV_STATE_INFOS_KEY: record})  # type: ignore[misc]
@@ -766,7 +774,7 @@ class EnvStateCheckpointMixin:
         env = self.env.unwrapped  # type: ignore[attr-defined]
         if not env.training:
             return
-        iteration = int(getattr(self, "current_learning_iteration", 0))
+        iteration = current_iteration(self)
         record = infos.get(ENV_STATE_INFOS_KEY) if isinstance(infos, dict) else None
         restarts = (
             "so env.common_step_counter restarts at 0: step-scheduled curricula and events start over from their "
@@ -1279,7 +1287,7 @@ def _audited_heads(runner, ckpt: dict) -> list[tuple[str, str]]:
     return [("student", "student_state_dict"), teacher]
 
 
-def _audit_rsl_rl_checkpoint_keys(runner, checkpoint_path: str, device) -> list[str] | None:
+def _audit_rsl_rl_checkpoint_keys(runner, checkpoint_path: str) -> list[str] | None:
     """Log a summary of key mismatches between checkpoint and runner models.
 
     rsl_rl's ``runner.load`` uses ``load_state_dict(..., strict=False)``,
@@ -1578,7 +1586,7 @@ def load_runner_checkpoint(runner, checkpoint: str) -> None:
         # would otherwise swallow. Purely informational; load proceeds either
         # way so a mismatched key still results in a partially-loaded policy
         # (just one the user knows about).
-        loaded_keys = _audit_rsl_rl_checkpoint_keys(runner, load_path, device)
+        loaded_keys = _audit_rsl_rl_checkpoint_keys(runner, load_path)
     try:
         if "strict" in _load_parameters(runner):
             runner.load(load_path, map_location=device, strict=False)

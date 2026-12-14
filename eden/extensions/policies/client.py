@@ -51,7 +51,6 @@ from eden.options.extensions.policies import ChunkMode, ClientOptions, ShortChun
 from eden.utils.buffers.circular_buffer import CircularBuffer
 from eden.utils.common import ConfigurableMixin
 from eden.utils.policy_client import TRANSPORT_REGISTRY, TransportBase, TransportConfig, make_transport
-from eden.utils.policy_client.transport import HttpTransportBase
 
 if TYPE_CHECKING:
     from eden.envs.base import EnvBase
@@ -598,11 +597,6 @@ class ClientMixin(ConfigurableMixin[ClientOptions]):
         return tuple(tuple(q) for q in self._scheduler.queues)
 
     @property
-    def _action_plan(self) -> tuple[np.ndarray, ...]:
-        """Read-only snapshot of env 0's queued actions (what single-env evaluators read)."""
-        return tuple(self._scheduler.queues[0])
-
-    @property
     def last_prediction_chunk_length(self) -> int:
         """Length ``T`` of the most recent server chunk."""
         return self._scheduler.last_prediction_chunk_length
@@ -820,19 +814,6 @@ class ClientMixin(ConfigurableMixin[ClientOptions]):
                 raise ValueError(f"Server returned batch size {actions.shape[0]}, expected {self._num_envs}.")
             return actions
         raise ValueError(f"Unexpected action ndim={actions.ndim}, shape={actions.shape}.")
-
-    # ------------------------------------------------------------------
-    # HTTP helper
-    # ------------------------------------------------------------------
-
-    def _send_request(self, endpoint: str, payload: dict | None = None) -> dict:
-        """POST JSON to the server and return the parsed reply (HTTP transports only)."""
-        if not isinstance(self._transport, HttpTransportBase):
-            raise TypeError(
-                f"{type(self).__name__}._send_request posts JSON over HTTP; transport={self.transport!r} is "
-                f"{type(self._transport).__name__}. Call the transport's own request method instead."
-            )
-        return self._transport.post_json(endpoint, payload)
 
 
 # ---------------------------------------------------------------------------

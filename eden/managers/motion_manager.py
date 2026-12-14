@@ -1036,20 +1036,6 @@ class MotionTerm(ConfigurableTermBase[MotionTermOptions]):
             local_ids = self._assigned_env_motion_selection
         return self._motion_weights[self._local_to_global[local_ids]]
 
-    def match_scene(self, entity_name: str):
-        """Let the motion buffer match the scene.
-
-        For example a scene-interactive motion may need to match the motion starting point to the terrain.
-        Recommended to call `scene.terrain.terrain_origins` and `scene.terrain.subterrain_specific_cfgs`
-        to get some structured terrain information.
-
-        Parameters
-        ----------
-        entity_name : str
-            The name of the entity whose motion should be matched to the scene.
-        """
-        pass
-
     def _sample_env_motion_start_time(self, assigned_ids: Sequence[int] | torch.Tensor) -> None:
         """Sample the start time for the assigned envs (at reset).
 
@@ -1361,7 +1347,6 @@ class MotionManager(FlatManagerBase[MotionManagerOptions], SymmetricAugmentation
     ):
         # NOTE: these must be set BEFORE super().__init__() because
         # FlatManagerBase.__init__ -> ManagerBase.__init__ calls _prepare_terms() which uses them.
-        self._is_visualizing = False
         self._timestamp = torch.zeros(env.num_envs, device=env.device)
         # Opt-in motion-end resync (keeps episodes running past a clip's end).
         # No-op unless options.resync_on_motion_end; owns its own state.
@@ -1664,7 +1649,7 @@ class MotionManager(FlatManagerBase[MotionManagerOptions], SymmetricAugmentation
         When any motion term sets ``freeze_at_timestep_zero_prob > 0``, envs
         currently at ``_timestamp == 0`` and assigned to that term are
         per-step-randomly held at 0 (re-rolled every step — see
-        :class:`MotionTermOptions.freeze_at_timestep_zero_prob`).
+        :attr:`MotionTermOptions.freeze_at_timestep_zero_prob`).
         """
         self._advance_timestamp(dt)
         # Blend the death-bin failure counts recorded at the previous reset

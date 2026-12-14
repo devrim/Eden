@@ -43,8 +43,9 @@ The options side has one class per shape of asset:
   `--inexact` on later `uv sync` calls so it stays.
 - `RobotOptions` is an `EntityOptions` that is articulated and actuated by default; every robot preset
   subclasses it (see [Robots](robots.md)).
-- `PlaneOptions`, `BoxOptions`, `SphereOptions` and `CylinderOptions` are primitives (`PrimitiveOptions`). A
-  primitive has no joints, so any `default_dofs_*` field on one raises. `RodOptions` is a Mochi-only primitive.
+- `PlaneOptions`, `BoxOptions`, `SphereOptions`, `CylinderOptions`, `CapsuleOptions` and `EllipsoidOptions` are
+  primitives (`PrimitiveOptions`). A primitive has no joints, so any `default_dofs_*` field on one raises. `RodOptions`
+  is a Mochi-only primitive.
 - `TerrainOptions` builds a height field from generators (see [Terrains](scenes-and-terrains.md#terrains)).
 - `GroupedEntityOptions` builds one entity that holds a different variant per environment (see
   [Heterogeneous entities](#heterogeneous-entities-groupedentityoptions)).
@@ -345,35 +346,44 @@ call them for you (see [Actions](actions.md)).
     joint columns into this order for you, but on a floating base it puts six base columns in front of them
     (see below).
 
-Two index spaces address a DOF, and each fits one kind of use:
+Two index spaces address a DOF (plus a 6-column base prefix on floating-base Jacobians), and `DofSelection`
+bundles all three so callers rarely need raw indices at all:
 
 | Space | Comes from | Use it for |
 |---|---|---|
-| **column** (position in `dofs_name`) | `find_named_dofs(...).columns` | the columns of `default_dofs_*`, `soft_dofs_pos_limits`, `get_dofs_limit`, and every full-width `get_dofs_*()` read; `get_jacobian` after its base columns (below) |
-| **local** (Genesis' index within the entity) | `find_named_dofs(...).dofs_idx_local`, or `find_named_dofs_idx_local` for an uncontrolled joint | only the `dofs_idx_local=` argument of `get_dofs_*` / `set_dofs_*` / `control_dofs_*` |
+| **column** (position in `dofs_name`) | `find_named_dofs(...).columns` (GPU tensor) / `.column_indices` (host `tuple[int, ...]`) | the columns of `default_dofs_*`, `soft_dofs_pos_limits`, `get_dofs_limit()`, and every full-width `get_dofs_*()` read |
+| **Jacobian column** | `find_named_dofs(...).jacobian_columns` / `.jacobian_column_indices`, or pass `dofs=sel` to `get_jacobian()` | the columns of `get_jacobian()` (automatically shifted by `+6` on a floating base and `0` on an immobile base) |
+| **local** (Genesis' index within the entity) | `find_named_dofs(...).dofs_idx_local` / `.local_indices`, or `find_named_dofs_idx_local` for an uncontrolled joint | raw Genesis-level `dofs_idx_local=` calls (Eden's `get_dofs_*` / `set_dofs_*` / `control_dofs_*` / `inverse_kinematics` also accept the `DofSelection` directly) |
+
+For NumPy arrays and Python loops, use the host-side `tuple[int, ...]` fields (`column_indices`,
+`local_indices`, `jacobian_column_indices`) rather than `list(dofs.columns)`: iterating a 1-D CUDA tensor
+yields 0-D CUDA tensors that raise `TypeError` on NumPy indexing, whereas the host tuples are populated
+during resolution with zero device-to-host sync.
 
 `get_jacobian` is column space offset by the base. On an entity whose base can move, its first six columns are
 the free base joint's DOFs and the joints follow in `dofs_name` order, so joint column `c` is Jacobian column
 `c + 6`. An immobile base (`entity.has_immobile_base`: a fixed base, or a hand or gripper welded into a rig) has no
 base columns. Joints left out of `dofs_name` have no column at all. Indexing a floating-base Jacobian with
-`.columns` alone silently reads the wrong joints. `DifferentialIKController` adds the offset itself
-(`base_offset` in `eden/managers/terms/actions/task_space_actions.py`).
+`.columns` alone silently reads the wrong joints — prefer `robot.get_jacobian(ee_link, dofs=sel)` or
+`sel.jacobian_columns`.
 
 They agree only when the robot has a fixed base, controls every joint that has a DOF, and declares its joints in
 tree order. Otherwise a local index used as a column silently reads another joint's value. A floating base
 shifts every local index by six, so the last six also run past the final column; on CUDA that surfaces as an
 asynchronous device-side assert, far from the faulty line.
 
-Resolve names **once, in `build()`**, with `find_named_dofs`. Its `DofSelection` carries both spaces from the
-same resolution, so they cannot drift apart:
+Resolve names **once, in `build()`**, with `find_named_dofs`. Pass the resulting `DofSelection` directly to
+entity getters, setters, controllers, and `get_jacobian()`, and use `.columns` only when indexing raw property
+tensors:
 
 ```python
 def build(self):
     self._dofs = robot.find_named_dofs(self.dofs_name)  # None selects every controlled DOF
 
 def compute(self):
-    limits = robot.soft_dofs_pos_limits[:, self._dofs.columns]   # property tensor: columns
-    pos = robot.get_dofs_pos(dofs_idx_local=self._dofs.dofs_idx_local)  # Genesis call: local indices
+    limits = robot.soft_dofs_pos_limits[:, self._dofs.columns]  # property tensor: columns
+    pos = robot.get_dofs_pos(self._dofs)                        # DOF getter / setter / controller
+    J = robot.get_jacobian(ee_link, dofs=self._dofs)            # Jacobian: base offset handled
 ```
 
 A multi-DOF joint (a ball joint) contributes one entry per DOF, and `names` repeats it. A free base or a passive
@@ -796,8 +806,8 @@ The build-time knobs are fields of every entity options class (`BaseEntityOption
 |---|---|
 | `default_dofs_frictionloss` | per-DOF dry friction (stiction) torque |
 | `default_dofs_spring_ref` | the reference a passive spring pulls toward |
-| `default_equalities_sol_params` | `(timeconst, dampratio, dmin, dmax, width, mid, power)` for all of the entity's equality constraints (loop closures, joint couplings) |
-| `default_geoms_sol_params` | the same seven numbers for the collision geoms of links matching each pattern |
+| `default_equalities_sol_params` | `(timeconst, dampratio, dmin, dmax, width, mid, power)` — or the 2-tuple shorthand `(timeconst, dampratio)` using MuJoCo/Genesis's default impedance `(0.9, 0.95, 0.001, 0.5, 2.0)` — for all of the entity's equality constraints (loop closures, joint couplings) |
+| `default_geoms_sol_params` | the same 7-tuple or 2-tuple shorthand for the collision geoms of links matching each pattern (exact name, glob such as `"*"`, or regex such as `".*"`) |
 
 `en.robots.Robotiq2f85` ships defaults tuned against MuJoCo: drive cap 2.4 N·m per driver (tendon `forcerange`
 5 × wrap coef 0.485), loop closures and pads at `timeconst` 0.002 with `dmax` 0.999, spring reference 2.62 rad,

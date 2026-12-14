@@ -78,25 +78,32 @@ class Shell(Base["MochiSoftEntity"]):
     self_contact: StrictBool = False
     self_contact_exclusion_ratio: Annotated[ValidFloat, Field(gt=1.0)] = 1.5
 
-    # Areal density, derived from rho and the thickness.
-    areal_density: float = Field(default=0.0, init=False, repr=False)
-
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
+        membrane_mu, membrane_lambda, bending_alpha, bending_beta = self.stiffness
+        if membrane_lambda <= -membrane_mu:
+            gs.raise_exception("`membrane_lambda` must be larger than -`membrane_mu`.")
+        if bending_alpha <= -0.5 * bending_beta:
+            gs.raise_exception("`bending_alpha` must be larger than -`bending_beta` / 2.")
+
+    # Derived rather than filled in: genesis-world materials are frozen, so a field left None stays None
+    @property
+    def stiffness(self) -> tuple[float, float, float, float]:
+        """``(membrane_mu, membrane_lambda, bending_alpha, bending_beta)``, each the field when set and otherwise
+        derived from ``E``, ``nu`` and ``thickness`` (plane stress membrane, Kirchhoff plate bending).
+        """
         t = self.thickness
         mu = self.E / (2.0 * (1.0 + self.nu))
         lam_ps = self.E * self.nu / (1.0 - self.nu * self.nu)
         D = t**3 / 12.0 * self.E / (1.0 - self.nu * self.nu)
-        if self.membrane_mu is None:
-            self.membrane_mu = t * mu
-        if self.membrane_lambda is None:
-            self.membrane_lambda = t * lam_ps
-        if self.bending_alpha is None:
-            self.bending_alpha = D * self.nu
-        if self.bending_beta is None:
-            self.bending_beta = D * (1.0 - self.nu)
-        if self.membrane_lambda <= -self.membrane_mu:
-            gs.raise_exception("`membrane_lambda` must be larger than -`membrane_mu`.")
-        if self.bending_alpha <= -0.5 * self.bending_beta:
-            gs.raise_exception("`bending_alpha` must be larger than -`bending_beta` / 2.")
-        self.areal_density = t * self.rho
+        return (
+            t * mu if self.membrane_mu is None else self.membrane_mu,
+            t * lam_ps if self.membrane_lambda is None else self.membrane_lambda,
+            D * self.nu if self.bending_alpha is None else self.bending_alpha,
+            D * (1.0 - self.nu) if self.bending_beta is None else self.bending_beta,
+        )
+
+    @property
+    def areal_density(self) -> float:
+        """Mass per unit area, derived from ``rho`` and ``thickness``."""
+        return self.thickness * self.rho
