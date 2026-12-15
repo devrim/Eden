@@ -533,16 +533,17 @@ def test_reuse_refreshes_moving_layers(tmp_path, weights):
     assert json.loads((tmp_path / "result.json").read_text())["contact_retries"] == []
 
 
-def test_cuda_column_layout_matches_scalar_network(weights):
+@pytest.mark.parametrize(("nodes", "envs"), [(3, 1), (7, 2), (8, 1)])
+def test_cuda_tile_layout_matches_scalar_network(weights, nodes, envs):
     checkpoint = load_standalone_checkpoint(weights)
-    graph = NetworkTopology(np.roll(np.arange(7), 1), np.arange(8), np.zeros(7, dtype=int))
-    network = NedoNetwork(checkpoint, graph, 1)
-    features = torch.linspace(-2, 2, 63).reshape(7, 1, 9)
-    scales = torch.tensor([[[-4.0, -7.0, -12.0]]])
+    graph = NetworkTopology(np.roll(np.arange(nodes), 1), np.arange(nodes + 1), np.zeros(nodes, dtype=int))
+    network = NedoNetwork(checkpoint, graph, envs)
+    features = torch.linspace(-2, 2, nodes * envs * 9).reshape(nodes, envs, 9)
+    scales = torch.tensor([[[-4.0, -7.0, -12.0]]]).repeat(1, envs, 1)
     expected = run_quadrants(network, features, scales)
-    # Exercise the CUDA specialization on CPU, including the tail of a short mesh.
+    # Exercise complete tiles, a partial last tile and a mesh shorter than one tile on CPU.
     values = {name: getattr(network.sizes, name) for name in type(network.sizes).__annotations__}
-    network.sizes = type(network.sizes)(**(values | {"columns": 3, "unroll": 4}))
+    network.sizes = type(network.sizes)(**(values | {"rows": 4, "columns": 3, "unroll": 4}))
     actual = run_quadrants(network, features, scales)
     for x, y in zip(actual, expected, strict=True):
         torch.testing.assert_close(x, y, atol=2e-6, rtol=2e-6)

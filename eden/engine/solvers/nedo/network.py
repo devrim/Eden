@@ -222,6 +222,7 @@ class NetworkSizes(Config):
     scales: int
     #: The scale response: ``"log_reciprocal"`` (True) or ``"original"`` (False).
     log_reciprocal: bool = False
+    rows: int = 1
     columns: int = 1
     unroll: int = 1
 
@@ -274,7 +275,7 @@ class NetworkGraph:
 
 @dataclasses.dataclass(frozen=True)
 class NetworkBuffers:
-    """Scratch of one call: ``hidden`` the residual stream, ``normed`` a LayerNorm output or a head's hidden layer,
+    """Scratch of one call: ``hidden`` the residual stream or direction head, ``normed`` a LayerNorm or encoder output,
     ``wide`` the MLP's 4-width layer (its first ``width`` channels also hold the neighbour mean), ``partial`` the
     pool's chunk sums, ``pooled`` and ``scale_hidden`` the scale head's input and hidden layer.
     """
@@ -383,28 +384,38 @@ def _linear(
     y: qd.template(),
     activation: qd.template(),
 ):
-    # A CUDA warp covers 96 output channels. Each lane reuses the input across
-    # three independent dot products, preserving the serial reduction order.
-    for i, b, tile in qd.ndrange(sizes.nodes, sizes.envs, outputs // sizes.columns):
-        acc = qd.Vector.zero(qd.f32, sizes.columns)
+    # Share weights across nodes and inputs across columns without reordering
+    # any dot product. Duplicate the last input for inactive rows of a tail tile.
+    groups = (sizes.nodes + sizes.rows - 1) // sizes.rows
+    for group, b, tile in qd.ndrange(groups, sizes.envs, outputs // sizes.columns):
+        acc = qd.Matrix.zero(qd.f32, sizes.rows, sizes.columns)
         for j in qd.static(range(sizes.columns)):
-            acc[j] = bias[tile + j * (outputs // sizes.columns)]
+            for r in qd.static(range(sizes.rows)):
+                acc[r, j] = bias[tile + j * (outputs // sizes.columns)]
         for block in range(inputs // sizes.unroll):
             for offset in qd.static(range(sizes.unroll)):
                 k = block * sizes.unroll + offset
-                value = x[i, b, k]
+                weights = qd.Vector.zero(qd.f32, sizes.columns)
                 for j in qd.static(range(sizes.columns)):
-                    acc[j] = acc[j] + value * wt[k, tile + j * (outputs // sizes.columns)]
-        for j in qd.static(range(sizes.columns)):
-            o = tile + j * (outputs // sizes.columns)
-            value = acc[j]
-            if qd.static(activation == "silu"):
-                value = _silu(value)
-            elif qd.static(activation == "gelu"):
-                value = _gelu(value)
-            elif qd.static(activation == "residual"):
-                value = y[i, b, o] + value
-            y[i, b, o] = value
+                    weights[j] = wt[k, tile + j * (outputs // sizes.columns)]
+                for r in qd.static(range(sizes.rows)):
+                    i = qd.min(group * sizes.rows + r, sizes.nodes - 1)
+                    v = x[i, b, k]
+                    for j in qd.static(range(sizes.columns)):
+                        acc[r, j] = acc[r, j] + v * weights[j]
+        for r in qd.static(range(sizes.rows)):
+            i = group * sizes.rows + r
+            if i < sizes.nodes:
+                for j in qd.static(range(sizes.columns)):
+                    o = tile + j * (outputs // sizes.columns)
+                    value = acc[r, j]
+                    if qd.static(activation == "silu"):
+                        value = _silu(value)
+                    elif qd.static(activation == "gelu"):
+                        value = _gelu(value)
+                    elif qd.static(activation == "residual"):
+                        value = y[i, b, o] + value
+                    y[i, b, o] = value
 
 
 def _forward_impl(
@@ -442,15 +453,13 @@ def _forward_impl(
     _linear(sizes, sizes.width, sizes.hidden, buffers.normed, weights.mlp1_wt, weights.mlp1_b, buffers.wide, "gelu")
     _linear(sizes, sizes.hidden, sizes.width, buffers.wide, weights.mlp2_wt, weights.mlp2_b, buffers.hidden, "residual")
 
-    # output norm into hidden (z), direction head through normed
+    # Keep z in normed for pooling and reuse hidden for the direction head.
     _layer_norm(sizes, buffers.hidden, buffers.normed, weights.out_g, weights.out_b)
-    for i, b, c in qd.ndrange(sizes.nodes, sizes.envs, sizes.width):
-        buffers.hidden[i, b, c] = buffers.normed[i, b, c]
-    _linear(sizes, sizes.width, sizes.width, buffers.hidden, weights.dir1_wt, weights.dir1_b, buffers.normed, "silu")
+    _linear(sizes, sizes.width, sizes.width, buffers.normed, weights.dir1_wt, weights.dir1_b, buffers.hidden, "silu")
     for i, b, o in qd.ndrange(sizes.nodes, sizes.envs, sizes.vectors):
         acc = weights.dir2_b[o]
         for k in range(sizes.width):
-            acc = acc + buffers.normed[i, b, k] * weights.dir2_wt[k, o]
+            acc = acc + buffers.hidden[i, b, k] * weights.dir2_wt[k, o]
         direction[i, b, o] = qd.tanh(acc)
 
     # scale head: mean of z per group, chunk by chunk in a fixed order
@@ -458,7 +467,7 @@ def _forward_impl(
         acc = qd.f32(0.0)
         first = graph.chunk_start[ch]
         for j in range(first, first + graph.chunk_count[ch]):
-            acc = acc + buffers.hidden[graph.pool_nodes[j], b, c]
+            acc = acc + buffers.normed[graph.pool_nodes[j], b, c]
         buffers.partial[ch, b, c] = acc
     for g, b, c in qd.ndrange(sizes.groups, sizes.envs, sizes.width):
         acc = qd.f32(0.0)
@@ -523,6 +532,10 @@ class NedoNetwork:
         self.n_envs = int(n_envs)
         width = settings["width"]
         chunk_start, chunk_count, group_chunk_ptr = topology.chunks(pool_rows)
+        tiled = gs.backend == gs.cuda and width == 96
+        # Processing four nodes per thread reduces parallelism on small graphs.
+        # Keep the single-row layout below 1024 four-row tiles per channel block.
+        rows = 4 if tiled and topology.node_count >= 4096 else 1
         self.sizes = NetworkSizes(
             nodes=topology.node_count,
             envs=self.n_envs,
@@ -531,8 +544,9 @@ class NedoNetwork:
             inputs=settings["input_size"],
             width=width,
             hidden=4 * width,
-            columns=3 if gs.backend == gs.cuda and width == 96 else 1,
-            unroll=4 if gs.backend == gs.cuda and width == 96 else 1,
+            rows=rows,
+            columns=3 if tiled else 1,
+            unroll=4 if tiled else 1,
             vectors=settings["vector_size"],
             scales=settings["scale_size"],
             log_reciprocal=settings["scale_response"] == "log_reciprocal",
