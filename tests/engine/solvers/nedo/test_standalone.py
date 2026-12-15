@@ -295,16 +295,16 @@ def test_coupled_body(recorded, weights, regularization):
 
 
 @pytest.mark.parametrize("device_refresh", [False, True])
-def test_coupled_cache_reuse_and_reset(recorded, weights, device_refresh):
+def test_coupled_cache_reuse_and_reset(recorded, weights, device_refresh, monkeypatch):
     example, box, _ = recorded
     del example.plan["body_motion"]
     example.plan["deformable_body"] = {"regularization": "none"}
     example.plan["solver"].update(collision_backend="counting", reuse_contacts=True)
     example.plan["physics"]["gravity"] = 0
-    scene, _, motion = example.build(weights)
+    scene, _, motion = example.build(weights, cuda_graph=device_refresh)
     try:
-        # Also exercise the masked CUDA graph policy on a CPU backend.
-        motion.joint.device_refresh = device_refresh
+        if device_refresh and motion.deformable._counter is not None:
+            monkeypatch.setattr(motion.joint, "refresh_pending", lambda: pytest.fail("host refresh read"))
         for continuous, count in ((False, 1), (True, 0), (False, 1)):
             if not continuous:
                 scene.reset()
@@ -335,17 +335,18 @@ def test_invalid_body_config(setting):
         DeformableBodyConfig(**setting)
 
 
-def test_coupled_graph_matches_eager_across_steps(recorded, weights):
+@pytest.mark.parametrize("interval", [None, 2])
+def test_coupled_graph_matches_eager_across_steps(recorded, weights, interval):
     example, box, _ = recorded
     del example.plan["body_motion"]
-    example.plan["deformable_body"] = {"regularization": "membrane", "init_substeps": 2}
+    example.plan["deformable_body"] = {"regularization": "membrane", "init_substeps": 2, "refresh_interval": interval}
     example.plan["solver"].update(collision_backend="counting", iterations=3)
 
     def run(graph):
         scene, _, motion = example.build(weights, cuda_graph=graph)
         try:
             snapshots = []
-            for dz in (0.007, -0.002, 0.004):
+            for dz in (0.007, -0.052, 0.004):
                 motion.set_target(box.vertices + [0, 0, dz])
                 scene.step(update_visualizer=False)
                 scene.nedo_solver.check_errno()
@@ -353,6 +354,9 @@ def test_coupled_graph_matches_eager_across_steps(recorded, weights):
                 for tensor in (
                     motion._pos,
                     body.surface.pos,
+                    body.scratch.detections,
+                    body.joint.trunc.state.refresh_a,
+                    body.joint.trunc.state.refresh_b,
                     motion.optimizer.history.last_update,
                     body.optimizer.history.last_update,
                     motion.optimizer.history.log_scale,

@@ -11,13 +11,21 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     NedoSelfContactPairs,
     NedoSelfContactTopology,
     _array,
+    func_detect_self_contact,
     without_fast_math,
 )
 from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState, func_incremental_position
 from eden.engine.solvers.nedo.data import NedoParticlesInfo
 from eden.engine.solvers.nedo.forces import func_membrane_forces
 from eden.engine.solvers.nedo.model import bending_edges, nedo_graph
-from eden.engine.solvers.nedo.motion import VERTICES, JointProjection, JointScratch, MotionState, func_joint_limits
+from eden.engine.solvers.nedo.motion import (
+    VERTICES,
+    JointProjection,
+    JointScratch,
+    MotionState,
+    func_joint_limits,
+    func_pack,
+)
 from eden.engine.solvers.nedo.network import NetworkBuffers, NetworkGraph, NetworkWeights, func_forward
 from eden.engine.solvers.nedo.optimizer import (
     NedoOptimizer,
@@ -80,6 +88,194 @@ def _predict(n: qd.template(), ids: qd.Tensor, full: MotionState, body: MotionSt
         body.target[i, 0] = target
 
 
+@qd.func
+def _apply_projection(
+    cloth: qd.template(),
+    combined: qd.template(),
+    cloth_topology: NedoSelfContactTopology,
+    cloth_pairs: NedoSelfContactPairs,
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    state: NedoTruncationState,
+    joint: JointScratch,
+    cloth_update: qd.Tensor,
+    body_update: qd.Tensor,
+    initial: qd.template(),
+    pos: qd.Tensor,
+    applied: qd.Tensor,
+    body: MotionState,
+    scratch: SurfaceScratch,
+    ids: qd.Tensor,
+    display: qd.Tensor,
+    gamma: qd.template(),
+    radius: qd.template(),
+):
+    scratch.detections[0] += state.refresh_a[0]
+    state.refresh_a[0] = 0
+    for i in range(combined.particles):
+        if i < cloth.particles:
+            joint.delta[i, 0] = cloth_update[i, 0]
+        else:
+            joint.delta[i, 0] = body_update[i - cloth.particles, 0]
+        if qd.static(initial):
+            joint.delta[i, 0] -= joint.origin[i, 0]
+    func_joint_limits(cloth, combined, cloth_topology, cloth_pairs, topology, pairs, state, joint, gamma)
+    for i in range(combined.particles):
+        x = func_incremental_position(state, joint.origin, joint.delta, radius, True, i, 0)
+        joint.projected[i, 0] = x
+        if i < cloth.particles:
+            pos[i, 0] = x
+            applied[i, 0] = x - joint.origin[i, 0]
+        else:
+            j = i - cloth.particles
+            body.pos[j, 0] = x
+            scratch.applied[j, 0] = x - joint.origin[i, 0]
+            display[ids[j], 0] = x
+
+
+@dataclass(frozen=True)
+class _Query:
+    topology: NedoSelfContactTopology
+    pairs: NedoSelfContactPairs
+    query_radius: qd.f32
+    exclusion_radius: qd.f32
+    edge_parallel_epsilon: qd.f32
+    inv_cell: qd.f32
+    vt_error: qd.i32
+    ee_error: qd.i32
+
+
+@qd.func
+def _search(
+    sizes: qd.template(),
+    query: _Query,
+    pos: qd.template(),
+    errno: qd.template(),
+    refresh: qd.template(),
+):
+    func_detect_self_contact(
+        sizes,
+        query.topology,
+        query.pairs,
+        pos,
+        query.query_radius,
+        query.exclusion_radius,
+        query.edge_parallel_epsilon,
+        query.inv_cell,
+        errno,
+        query.vt_error,
+        query.ee_error,
+        True,
+        refresh,
+    )
+
+
+@qd.func
+def _prepare_queries(
+    cloth: qd.template(),
+    combined: qd.template(),
+    cq: _Query,
+    jq: _Query,
+    state: NedoTruncationState,
+    joint: JointScratch,
+    body: MotionState,
+    pos: qd.template(),
+    prev: qd.template(),
+    interval: qd.template(),
+    errno: qd.template(),
+):
+    func_pack(
+        cloth.particles,
+        combined.particles,
+        joint,
+        body,
+        pos,
+        prev,
+        state.ref_pos,
+        state.refresh_a,
+        state.refresh_b,
+        False,
+        interval,
+    )
+    _search(cloth, cq, pos, errno, state.refresh_a)
+    _search(combined, jq, joint.origin, errno, state.refresh_a)
+
+
+@qd.kernel(graph=True)
+def _coupled_queries(
+    cloth: qd.template(),
+    combined: qd.template(),
+    cq: _Query,
+    jq: _Query,
+    state: NedoTruncationState,
+    joint: JointScratch,
+    body: MotionState,
+    pos: qd.Tensor,
+    prev: qd.Tensor,
+    interval: qd.template(),
+    errno: qd.Tensor,
+):
+    _prepare_queries(cloth, combined, cq, jq, state, joint, body, pos, prev, interval, errno)
+
+
+@qd.kernel(graph=True)
+def _predict_coupled(
+    cloth: qd.template(),
+    combined: qd.template(),
+    cq: _Query,
+    jq: _Query,
+    state: NedoTruncationState,
+    joint: JointScratch,
+    body: MotionState,
+    pos: qd.Tensor,
+    prev: qd.Tensor,
+    interval: qd.template(),
+    errno: qd.Tensor,
+    passes: qd.template(),
+    counter: qd.types.ndarray(),
+    fresh: qd.i32,
+    target: qd.Tensor,
+    applied: qd.Tensor,
+    scratch: SurfaceScratch,
+    ids: qd.Tensor,
+    display: qd.Tensor,
+    gamma: qd.template(),
+    radius: qd.template(),
+):
+    """Keep the conditional loop at graph top level so the runtime can replay its body."""
+    for _ in range(1):
+        counter[None] = passes
+        if fresh != 0:
+            state.refresh_a[0] = 1
+    while qd.graph.do_while(counter):
+        _prepare_queries(cloth, combined, cq, jq, state, joint, body, pos, prev, interval, errno)
+        _apply_projection(
+            cloth,
+            combined,
+            cq.topology,
+            cq.pairs,
+            jq.topology,
+            jq.pairs,
+            state,
+            joint,
+            target,
+            scratch.prediction,
+            True,
+            pos,
+            applied,
+            body,
+            scratch,
+            ids,
+            display,
+            gamma,
+            radius,
+        )
+        # A separation plane alone ends prediction. Preserve a pending
+        # refresh on the final pass for the first learned iteration.
+        for _ in range(1):
+            counter[None] = counter[None] - 1 if state.refresh_a[0] != 0 else 0
+
+
 @_step_kernel
 def _project_coupled(
     cloth: qd.template(),
@@ -110,27 +306,27 @@ def _project_coupled(
     cap: qd.template(),
 ):
     """Project both meshes and publish their applied updates in one strict graph."""
-    scratch.detections[0] += state.refresh_a[0]
-    state.refresh_a[0] = 0
-    for i in range(combined.particles):
-        if i < cloth.particles:
-            joint.delta[i, 0] = cloth_update[i, 0]
-        else:
-            joint.delta[i, 0] = body_update[i - cloth.particles, 0]
-        if qd.static(initial):
-            joint.delta[i, 0] -= joint.origin[i, 0]
-    func_joint_limits(cloth, combined, cloth_topology, cloth_pairs, topology, pairs, state, joint, gamma)
-    for i in range(combined.particles):
-        x = func_incremental_position(state, joint.origin, joint.delta, radius, True, i, 0)
-        joint.projected[i, 0] = x
-        if i < cloth.particles:
-            pos[i, 0] = x
-            applied[i, 0] = x - joint.origin[i, 0]
-        else:
-            j = i - cloth.particles
-            body.pos[j, 0] = x
-            scratch.applied[j, 0] = x - joint.origin[i, 0]
-            display[ids[j], 0] = x
+    _apply_projection(
+        cloth,
+        combined,
+        cloth_topology,
+        cloth_pairs,
+        topology,
+        pairs,
+        state,
+        joint,
+        cloth_update,
+        body_update,
+        initial,
+        pos,
+        applied,
+        body,
+        scratch,
+        ids,
+        display,
+        gamma,
+        radius,
+    )
     if qd.static(not initial):
         # Both histories must see the clipped displacement, never the raw proposal.
         func_nedo_commit(
@@ -323,6 +519,27 @@ class DeformableBody:
             },
             bilateral=True,
         )
+        self._counter = None
+        if solver.options.cuda_graph and hasattr(qd.graph, "do_while"):
+            self._counter = qd.ndarray(qd.i32, shape=())
+            contacts = motion.self_contact, self.joint.contacts
+            self._queries = (
+                motion.self_contact.sizes,
+                self.joint.contacts.sizes,
+                *(
+                    _Query(
+                        c.topology_data,
+                        c.pairs,
+                        c.query_radius,
+                        c.exclusion_radius,
+                        c.edge_parallel_epsilon,
+                        c.inv_cell,
+                        motion._vt_overflow_code,
+                        motion._ee_overflow_code,
+                    )
+                    for c in contacts
+                ),
+            )
         self._cap = float(np.float32(math.log(self.joint.trunc.max_displacement)))
         source, target, row = nedo_graph(self.edges, count)
         self.optimizer = NedoOptimizer(
@@ -385,6 +602,36 @@ class DeformableBody:
                 self._cap,
             )
 
+    def _run_queries(self, motion, errno, passes):
+        joint = self.joint
+        with without_fast_math():
+            inputs = (
+                *self._queries,
+                joint.trunc.state,
+                joint.data,
+                self.surface,
+                motion._pos,
+                motion._pos_prev,
+                joint.interval or 0,
+                errno,
+            )
+            if not passes:
+                _coupled_queries(*inputs)
+                return
+            _predict_coupled(
+                *inputs,
+                passes,
+                self._counter,
+                int(not motion._continuous),
+                motion.truncation.state.target,
+                motion.scratch.applied,
+                self.scratch,
+                self.ids,
+                motion.body.pos,
+                joint.trunc.relaxation,
+                joint.trunc.max_displacement,
+            )
+
     def step(self, motion, solver):
         cfg = self.config
         opts = solver.options
@@ -392,15 +639,18 @@ class DeformableBody:
         motion._start_kernel(*motion._start, solver.pin_steps_left)
         _predict(self.count, self.ids, motion.body, self.surface, self.scratch)
         prepare = (self.surface, motion._pos, motion._pos_prev, motion.self_contact, errors)
-        for i in range(cfg.init_substeps):
-            self.joint.prepare(*prepare, i == 0 and not motion._continuous)
-            self.project(
-                motion, solver.nedo_info.particles, motion.truncation.state.target, self.scratch.prediction, True
-            )
-            # A separation plane can stop the predictor without exhausting the
-            # query budget. Only the latter warrants another projection.
-            if i + 1 < cfg.init_substeps and not self.joint.refresh_pending():
-                break
+        if self._counter is not None:
+            self._run_queries(motion, errors[0], cfg.init_substeps)
+        else:
+            for i in range(cfg.init_substeps):
+                self.joint.prepare(*prepare, i == 0 and not motion._continuous)
+                self.project(
+                    motion, solver.nedo_info.particles, motion.truncation.state.target, self.scratch.prediction, True
+                )
+                # A separation plane can stop the predictor without exhausting the
+                # query budget. Only the latter warrants another projection.
+                if i + 1 < cfg.init_substeps and not self.joint.refresh_pending():
+                    break
         cloth, body = motion.optimizer, self.optimizer
         inputs = (
             cloth.sizes,
@@ -419,7 +669,10 @@ class DeformableBody:
             a, b = motion._network.network, self.network.network
             networks = (a.sizes, a.weights, a.graph, a.buffers, b.sizes, b.weights, b.graph, b.buffers)
         for k in range(motion._iterations):
-            self.joint.prepare(*prepare, False)
+            if self._counter is not None:
+                self._run_queries(motion, errors[0], 0)
+            else:
+                self.joint.prepare(*prepare, False)
             buffers = motion.forces.buffers
             self.joint.pressure(buffers.body_contact, motion._dt, motion.friction, motion.epsilon)
             motion.constraints.apply(motion._pos, motion.body.pos, buffers.body_contact)

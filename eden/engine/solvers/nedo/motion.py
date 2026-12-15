@@ -52,7 +52,6 @@ def _advance(body: MotionState, count: qd.template(), joint: qd.template()):
             body.pos[i, 0] = body.target[i, 0]
 
 
-@qd.kernel
 def _pack(
     n: qd.template(),
     total: qd.template(),
@@ -82,6 +81,10 @@ def _pack(
             joint.previous[i, 0] = body.previous[i - n, 0]
         if refresh[0] != 0:
             ref[i, 0] = joint.origin[i, 0]
+
+
+func_pack = qd.func(_pack)
+_pack = qd.kernel(_pack)
 
 
 @qd.kernel
