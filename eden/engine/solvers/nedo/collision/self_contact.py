@@ -2313,9 +2313,7 @@ def func_self_contact_force(
             out[p, b] = acc
 
 
-@ieee_kernel
-@qd.kernel
-def kernel_scatter_contact_force(
+def _scatter_contact_force(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
     pairs: NedoSelfContactPairs,
@@ -2385,6 +2383,10 @@ def kernel_scatter_contact_force(
                 True,
             )
             k += sizes.vt_lanes
+
+
+func_scatter_contact_force = qd.func(_scatter_contact_force)
+kernel_scatter_contact_force = ieee_kernel(qd.kernel(_scatter_contact_force))
 
 
 @ieee_kernel

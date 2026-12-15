@@ -4,7 +4,6 @@ no host sync; a capture leaves the outputs as it found them; a dropped graph is 
 refused; the rigid network replays as the deformable one does.
 """
 
-import eden as en
 import genesis as gs
 import numpy as np
 import pytest
@@ -12,10 +11,11 @@ import quadrants as qd
 import torch
 from genesis.utils.misc import qd_to_torch
 
+import eden as en
 from eden.engine.solvers.nedo.network_graph import NedoTorchGraph
-from tests.engine.solvers.nedo.test_network import checkpoint, rigid_checkpoint  # noqa: F401 -- fixtures
-from tests.engine.solvers.nedo.test_network import grasp_topology, rigid_inputs
+from tests.engine.solvers.nedo.test_network import checkpoint, grasp_topology, rigid_checkpoint, rigid_inputs  # noqa: F401 -- fixtures
 from tests.engine.solvers.nedo.test_network_triton import grid_topology
+from tests.engine.solvers.nedo.test_standalone import check_coupled_replay, recorded, weights  # noqa: F401 -- fixtures
 
 if not torch.cuda.is_available():
     pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)
@@ -34,6 +34,11 @@ def genesis_on_cuda():
     yield
     gs.destroy()
     en.init(debug=True)
+
+
+@pytest.mark.parametrize("interval", [None, 2])
+def test_coupled_triton_replay(recorded, weights, interval):  # noqa: F811
+    check_coupled_replay(recorded, weights, interval, "counting", network_backend="triton", precision="fp16")
 
 
 def _inputs(topology, seed: int) -> tuple[torch.Tensor, torch.Tensor]:

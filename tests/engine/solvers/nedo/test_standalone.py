@@ -335,15 +335,19 @@ def test_invalid_body_config(setting):
         DeformableBodyConfig(**setting)
 
 
-@pytest.mark.parametrize("interval", [None, 2])
-def test_coupled_graph_matches_eager_across_steps(recorded, weights, interval):
+@pytest.mark.parametrize(("interval", "backend"), [(None, "counting"), (2, "counting"), (2, "grid")])
+def test_coupled_graph_matches_eager_across_steps(recorded, weights, interval, backend):
+    check_coupled_replay(recorded, weights, interval, backend)
+
+
+def check_coupled_replay(recorded, weights, interval, backend, **options):
     example, box, _ = recorded
     del example.plan["body_motion"]
     example.plan["deformable_body"] = {"regularization": "membrane", "init_substeps": 2, "refresh_interval": interval}
-    example.plan["solver"].update(collision_backend="counting", iterations=3)
+    example.plan["solver"].update(collision_backend=backend, iterations=3)
 
     def run(graph):
-        scene, _, motion = example.build(weights, cuda_graph=graph)
+        scene, _, motion = example.build(weights, cuda_graph=graph, **options)
         try:
             snapshots = []
             for dz in (0.007, -0.052, 0.004):
@@ -355,6 +359,9 @@ def test_coupled_graph_matches_eager_across_steps(recorded, weights, interval):
                     motion._pos,
                     body.surface.pos,
                     body.scratch.detections,
+                    body.joint.data.force,
+                    motion.forces.buffers.body_contact,
+                    motion.forces.buffers.self_contact,
                     body.joint.trunc.state.refresh_a,
                     body.joint.trunc.state.refresh_b,
                     motion.optimizer.history.last_update,

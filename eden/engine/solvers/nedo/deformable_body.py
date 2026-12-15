@@ -12,11 +12,12 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     NedoSelfContactTopology,
     _array,
     func_detect_self_contact,
+    func_scatter_contact_force,
     without_fast_math,
 )
 from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState, func_incremental_position
 from eden.engine.solvers.nedo.data import NedoParticlesInfo
-from eden.engine.solvers.nedo.forces import func_membrane_forces
+from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements, func_membrane_forces
 from eden.engine.solvers.nedo.model import bending_edges, nedo_graph
 from eden.engine.solvers.nedo.motion import (
     VERTICES,
@@ -30,11 +31,14 @@ from eden.engine.solvers.nedo.network import NetworkBuffers, NetworkGraph, Netwo
 from eden.engine.solvers.nedo.optimizer import (
     NedoOptimizer,
     NedoOptimizerData,
+    NedoOptimizerGraph,
+    NedoOptimizerHistory,
+    NedoOptimizerScratch,
     func_nedo_commit,
     func_nedo_evaluate_inputs,
     func_nedo_evaluate_update,
 )
-from eden.engine.solvers.nedo.stepper import _step_kernel
+from eden.engine.solvers.nedo.stepper import _step_kernel, func_nedo_iteration_inputs
 
 
 @dataclass(frozen=True)
@@ -143,6 +147,8 @@ class _Query:
     inv_cell: qd.f32
     vt_error: qd.i32
     ee_error: qd.i32
+    penalty: qd.i32
+    margin: qd.f32
 
 
 @qd.func
@@ -201,6 +207,41 @@ def _prepare_queries(
     _search(combined, jq, joint.origin, errno, state.refresh_a)
 
 
+@qd.func
+def _contact_pass(
+    sizes: qd.template(),
+    query: _Query,
+    pos: qd.template(),
+    prev: qd.template(),
+    out: qd.template(),
+    errno: qd.template(),
+    refresh: qd.template(),
+    dt: qd.template(),
+    ke: qd.template(),
+    kd: qd.template(),
+    mu: qd.template(),
+    epsilon: qd.template(),
+):
+    _search(sizes, query, pos, errno, refresh)
+    # Reuse the previous pairs on masked steps, but always recompute forces.
+    func_scatter_contact_force(
+        sizes,
+        query.topology,
+        query.pairs,
+        pos,
+        prev,
+        out,
+        query.penalty,
+        dt,
+        query.margin,
+        ke,
+        kd,
+        mu,
+        epsilon,
+        query.edge_parallel_epsilon,
+    )
+
+
 @qd.kernel(graph=True)
 def _coupled_queries(
     cloth: qd.template(),
@@ -214,8 +255,54 @@ def _coupled_queries(
     prev: qd.Tensor,
     interval: qd.template(),
     errno: qd.Tensor,
+    scatter: qd.template(),
+    self_force: qd.Tensor,
+    body_force: qd.Tensor,
+    dt: qd.f32,
+    ke: qd.f32,
+    kd: qd.f32,
+    mu: qd.f32,
+    joint_ke: qd.f32,
+    joint_mu: qd.f32,
+    epsilon: qd.f32,
 ):
-    _prepare_queries(cloth, combined, cq, jq, state, joint, body, pos, prev, interval, errno)
+    if qd.static(scatter):
+        func_pack(
+            cloth.particles,
+            combined.particles,
+            joint,
+            body,
+            pos,
+            prev,
+            state.ref_pos,
+            state.refresh_a,
+            state.refresh_b,
+            False,
+            interval,
+        )
+        # Separate pair pools and output buffers. Only the atomic overflow bits are shared.
+        with qd.graph.parallel_context():
+            with qd.graph.parallel():
+                _contact_pass(cloth, cq, pos, prev, self_force, errno, state.refresh_a, dt, ke, kd, mu, epsilon)
+            with qd.graph.parallel():
+                _contact_pass(
+                    combined,
+                    jq,
+                    joint.origin,
+                    joint.previous,
+                    joint.force,
+                    errno,
+                    state.refresh_a,
+                    dt,
+                    joint_ke,
+                    0.0,
+                    joint_mu,
+                    epsilon,
+                )
+                for i in range(cloth.particles):
+                    body_force[i, 0] = joint.force[i, 0]
+    else:
+        _prepare_queries(cloth, combined, cq, jq, state, joint, body, pos, prev, interval, errno)
 
 
 @qd.kernel(graph=True)
@@ -376,6 +463,68 @@ def _surface_inputs(
     )
 
 
+@qd.kernel(graph=True)
+def _paired_inputs(
+    fs: qd.template(),
+    terms: qd.template(),
+    cloth_sizes: qd.template(),
+    clear_vectors: qd.template(),
+    reset_scale: qd.template(),
+    dt: qd.Tensor,
+    pos: qd.Tensor,
+    prev: qd.Tensor,
+    inertia: qd.Tensor,
+    cloth_info: NedoParticlesInfo,
+    elements: NedoForceElements,
+    forces: NedoForceBuffers,
+    graph: NedoOptimizerGraph,
+    history: NedoOptimizerHistory,
+    scratch: NedoOptimizerScratch,
+    sizes: qd.template(),
+    surface: _SurfaceInputs,
+    target_stiffness: qd.f32,
+    stiffness: qd.f32,
+    regularize: qd.template(),
+    membrane: qd.template(),
+    num_elements: qd.template(),
+):
+    with qd.graph.parallel_context():
+        with qd.graph.parallel():
+            func_nedo_iteration_inputs(
+                fs,
+                terms,
+                cloth_sizes,
+                clear_vectors,
+                reset_scale,
+                dt[None],
+                pos,
+                prev,
+                inertia,
+                cloth_info,
+                elements,
+                forces,
+                graph,
+                history,
+                scratch,
+            )
+        with qd.graph.parallel():
+            _surface_inputs(
+                cloth_sizes.particles, sizes, surface, target_stiffness, stiffness, regularize, membrane, num_elements
+            )
+
+
+@qd.kernel(graph=True)
+def _paired_updates(
+    cloth_sizes: qd.template(),
+    cloth: NedoOptimizerData,
+    cloth_info: NedoParticlesInfo,
+    sizes: qd.template(),
+    surface: _SurfaceInputs,
+):
+    func_nedo_evaluate_update(cloth_sizes, cloth.graph, cloth.scratch, cloth_info)
+    func_nedo_evaluate_update(sizes, surface.opt.graph, surface.opt.scratch, surface.info)
+
+
 @_step_kernel
 def _body_inputs(
     cloth_sizes: qd.template(),
@@ -520,9 +669,11 @@ class DeformableBody:
             bilateral=True,
         )
         self._counter = None
+        self._parallel_contacts = False
         if solver.options.cuda_graph and hasattr(qd.graph, "do_while"):
             self._counter = qd.ndarray(qd.i32, shape=())
             contacts = motion.self_contact, self.joint.contacts
+            self._parallel_contacts = hasattr(qd.graph, "parallel_context") and all(c.sizes.scatter for c in contacts)
             self._queries = (
                 motion.self_contact.sizes,
                 self.joint.contacts.sizes,
@@ -536,6 +687,8 @@ class DeformableBody:
                         c.inv_cell,
                         motion._vt_overflow_code,
                         motion._ee_overflow_code,
+                        c.contact_penalty,
+                        c.margin,
                     )
                     for c in contacts
                 ),
@@ -562,6 +715,9 @@ class DeformableBody:
             self.surface, self.joint.data, self.scratch, self.elements, self.optimizer.data, self.info
         )
         self.network = motion._make_network(solver.options, weights, self.optimizer)
+        self._paired_net = None
+        if solver.options.cuda_graph and motion.network_backend == "triton" and hasattr(qd.graph, "parallel_context"):
+            self._paired_net = motion._network.paired_graph(self.network)
         solver.register_struct("surface", self.surface)
         solver.register_struct("surface_scratch", self.scratch)
         solver.register_struct("surface_info", self.info)
@@ -602,7 +758,7 @@ class DeformableBody:
                 self._cap,
             )
 
-    def _run_queries(self, motion, errno, passes):
+    def _run_queries(self, motion, errno, passes, opts):
         joint = self.joint
         with without_fast_math():
             inputs = (
@@ -616,7 +772,20 @@ class DeformableBody:
                 errno,
             )
             if not passes:
-                _coupled_queries(*inputs)
+                buffers = motion.forces.buffers
+                _coupled_queries(
+                    *inputs,
+                    self._parallel_contacts,
+                    buffers.self_contact,
+                    buffers.body_contact,
+                    motion._dt,
+                    opts.soft_contact_ke,
+                    opts.soft_contact_kd,
+                    opts.soft_contact_mu,
+                    joint.k,
+                    motion.friction,
+                    motion.epsilon,
+                )
                 return
             _predict_coupled(
                 *inputs,
@@ -640,7 +809,7 @@ class DeformableBody:
         _predict(self.count, self.ids, motion.body, self.surface, self.scratch)
         prepare = (self.surface, motion._pos, motion._pos_prev, motion.self_contact, errors)
         if self._counter is not None:
-            self._run_queries(motion, errors[0], cfg.init_substeps)
+            self._run_queries(motion, errors[0], cfg.init_substeps, opts)
         else:
             for i in range(cfg.init_substeps):
                 self.joint.prepare(*prepare, i == 0 and not motion._continuous)
@@ -670,26 +839,32 @@ class DeformableBody:
             networks = (a.sizes, a.weights, a.graph, a.buffers, b.sizes, b.weights, b.graph, b.buffers)
         for k in range(motion._iterations):
             if self._counter is not None:
-                self._run_queries(motion, errors[0], 0)
+                self._run_queries(motion, errors[0], 0, opts)
             else:
                 self.joint.prepare(*prepare, False)
             buffers = motion.forces.buffers
-            self.joint.pressure(buffers.body_contact, motion._dt, motion.friction, motion.epsilon)
+            if not self._parallel_contacts:
+                self.joint.pressure(buffers.body_contact, motion._dt, motion.friction, motion.epsilon)
+                motion.self_contact.force(
+                    motion._pos,
+                    motion._pos_prev,
+                    buffers.self_contact,
+                    dt=motion._dt,
+                    ke=opts.soft_contact_ke,
+                    kd=opts.soft_contact_kd,
+                    mu=opts.soft_contact_mu,
+                    friction_epsilon=motion.epsilon,
+                )
             motion.constraints.apply(motion._pos, motion.body.pos, buffers.body_contact)
-            motion.self_contact.force(
-                motion._pos,
-                motion._pos_prev,
-                buffers.self_contact,
-                dt=motion._dt,
-                ke=opts.soft_contact_ke,
-                kd=opts.soft_contact_kd,
-                mu=opts.soft_contact_mu,
-                friction_epsilon=motion.epsilon,
-            )
-            motion._launch_inputs[k == 0]()
-            if paired:
+            if self._paired_net is not None:
+                _paired_inputs(*motion._inputs[k == 0], *inputs[3:])
+                self._paired_net()
+                _paired_updates(*inputs[:5])
+            elif paired:
+                motion._launch_inputs[k == 0]()
                 _paired_proposals(*networks, *inputs)
             else:
+                motion._launch_inputs[k == 0]()
                 motion._network()
                 self._body_inputs(*inputs)
                 self.network()

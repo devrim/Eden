@@ -944,6 +944,22 @@ class _TritonNetwork:
         self.use_graph = True
         self._graph = NedoTorchGraph(self.forward, outputs=(self._direction, self._new_log_scale))
 
+    def paired_graph(self, other):
+        """Capture independent optimizer networks on two streams, joined before the next Quadrants launch."""
+        stream = torch.cuda.Stream(device=self._direction.device)
+
+        def forward():
+            main = torch.cuda.current_stream(stream.device)
+            stream.wait_stream(main)
+            with torch.cuda.stream(stream):
+                other.forward()
+            self.forward()
+            main.wait_stream(stream)
+
+        return NedoTorchGraph(
+            forward, outputs=(self._direction, self._new_log_scale, other._direction, other._new_log_scale)
+        )
+
     def arrays(self) -> dict[str, Any]:
         # Torch tensors, freed with the stepper
         return {}
