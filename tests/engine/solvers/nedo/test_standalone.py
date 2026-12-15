@@ -78,9 +78,10 @@ def test_axis_scales_and_lower_bound(weights):
         load_standalone_checkpoint(weights)
 
 
-def test_signed_contact_transports_friction():
+@pytest.mark.parametrize("graph", [False, True])
+def test_signed_contact_transports_friction(graph):
     box = trimesh.creation.box()
-    contact = AnimatedContact(box.vertices, box.faces, 3, "cpu")
+    contact = AnimatedContact(box.vertices, box.faces, 3, "cpu", graph=graph)
     points = vectors(np.array([[0.501, 0, 0], [0.4, 0.02, 0], [0.51, 0, 0]])[:, None])
     out = vectors(np.zeros((3, 1, 3)))
     contact.query(points, vectors((box.vertices - [0, 0.1, 0])[:, None]), vectors(box.vertices[:, None]), 0.05)
@@ -100,7 +101,7 @@ def test_seam_balance_and_attachment_frame():
         "barycentric": np.array([[0.25, 0.25, 0.5]]),
         "local_offset": np.array([[0.2, 0.1, 0.3]]),
     }
-    constraints = GarmentConstraints(data, 4, 3, {"stitch_stiffness": 2.0, "attachment_stiffness": 1.0}, "cpu")
+    constraints = GarmentConstraints(data, 4, 3, {"stitch_stiffness": 2.0, "attachment_stiffness": 1.0})
     pos = vectors(np.array([[1, 0, 0], [0, 0, 0], [0, 2, 0], [0, 0, 0]])[:, None])
     body = vectors(np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]])[:, None])
     out = vectors(np.zeros((4, 1, 3)))
@@ -293,7 +294,8 @@ def test_coupled_body(recorded, weights, regularization):
         scene.destroy()
 
 
-def test_coupled_cache_reuse_and_reset(recorded, weights):
+@pytest.mark.parametrize("device_refresh", [False, True])
+def test_coupled_cache_reuse_and_reset(recorded, weights, device_refresh):
     example, box, _ = recorded
     del example.plan["body_motion"]
     example.plan["deformable_body"] = {"regularization": "none"}
@@ -301,6 +303,8 @@ def test_coupled_cache_reuse_and_reset(recorded, weights):
     example.plan["physics"]["gravity"] = 0
     scene, _, motion = example.build(weights)
     try:
+        # Also exercise the masked CUDA graph policy on a CPU backend.
+        motion.joint.device_refresh = device_refresh
         for continuous, count in ((False, 1), (True, 0), (False, 1)):
             if not continuous:
                 scene.reset()
@@ -534,7 +538,8 @@ def test_reuse_refreshes_moving_layers(tmp_path, weights):
 
 
 @pytest.mark.parametrize(("nodes", "envs"), [(3, 1), (7, 2), (8, 1)])
-def test_cuda_tile_layout_matches_scalar_network(weights, nodes, envs):
+@pytest.mark.parametrize(("columns", "unroll"), [(3, 4), (6, 2)])
+def test_cuda_tile_layout_matches_scalar_network(weights, nodes, envs, columns, unroll):
     checkpoint = load_standalone_checkpoint(weights)
     graph = NetworkTopology(np.roll(np.arange(nodes), 1), np.arange(nodes + 1), np.zeros(nodes, dtype=int))
     network = NedoNetwork(checkpoint, graph, envs)
@@ -543,7 +548,47 @@ def test_cuda_tile_layout_matches_scalar_network(weights, nodes, envs):
     expected = run_quadrants(network, features, scales)
     # Exercise complete tiles, a partial last tile and a mesh shorter than one tile on CPU.
     values = {name: getattr(network.sizes, name) for name in type(network.sizes).__annotations__}
-    network.sizes = type(network.sizes)(**(values | {"rows": 4, "columns": 3, "unroll": 4}))
+    network.sizes = type(network.sizes)(**(values | {"rows": 4, "columns": columns, "unroll": unroll}))
     actual = run_quadrants(network, features, scales)
     for x, y in zip(actual, expected, strict=True):
         torch.testing.assert_close(x, y, atol=2e-6, rtol=2e-6)
+
+
+def test_sparse_seams_preserve_existing_forces():
+    data = {"stitch_indices": np.array([[5, 2, 3], [2, 5, 3]]), "stitch_ratio": np.array([0.5, 0.25])}
+    constraints = GarmentConstraints(data, 7, 0, {"stitch_stiffness": 2.0})
+    x = np.arange(21, dtype=np.float32).reshape(7, 3)
+    expected = np.full_like(x, 3.0)
+    out = vectors(expected[:, None].copy())
+    pos = vectors(x[:, None])
+    constraints.apply(pos, pos, out)
+    for (i, j, k), u in zip(data["stitch_indices"], data["stitch_ratio"], strict=True):
+        force = -2 * (x[i] - x[j] - u * (x[k] - x[j]))
+        expected[i] += force
+        expected[j] -= (1 - u) * force
+        expected[k] -= u * force
+    np.testing.assert_allclose(out.to_numpy()[:, 0], expected)
+
+
+def test_refit_graph_tracks_moving_components():
+    # Unequal depths put leaf and internal nodes in the same refit level.
+    large = trimesh.creation.icosphere(subdivisions=1, radius=0.5)
+    small = trimesh.creation.icosphere(subdivisions=0, radius=0.1)
+    small.apply_translation([1, 0, 0])
+    mesh = trimesh.util.concatenate([large, small])
+    points = vectors(np.array([[0.52, 0.01, 0], [1.13, 0.02, 0]])[:, None])
+    eager, graph = (AnimatedContact(mesh.vertices, mesh.faces, 2, "cpu", graph=g) for g in (False, True))
+    old = np.array(mesh.vertices)
+    planes = []
+    for shift in (0.0, 0.03, -0.01):
+        new = np.array(mesh.vertices)
+        new[: len(large.vertices), 0] += shift
+        new[len(large.vertices) :, 0] -= shift
+        previous, current = vectors(old[:, None]), vectors(new[:, None])
+        for contact in (eager, graph):
+            contact.query(points, previous, current, 0.15)
+        torch.testing.assert_close(graph.planes, eager.planes, rtol=0, atol=0)
+        planes.append(graph.planes.clone())
+        old = new
+    assert not torch.equal(planes[0], planes[1])
+    assert not torch.equal(planes[1], planes[2])

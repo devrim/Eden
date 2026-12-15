@@ -11,7 +11,7 @@ import torch
 from scipy import sparse
 
 from eden.engine.solvers.nedo.collision.colliders import func_ray_hits_triangle
-from eden.engine.solvers.nedo.collision.self_contact import func_triangle_closest_point
+from eden.engine.solvers.nedo.collision.self_contact import _array, func_triangle_closest_point
 from eden.engine.solvers.nedo.forces import func_contact_load, func_standalone_friction
 
 
@@ -53,36 +53,50 @@ def _row(a: qd.template(), i):
     return qd.Vector([a[i, 0], a[i, 1], a[i, 2]], dt=qd.f32)
 
 
-@qd.kernel
+class _RefitLevels:
+    """Static ranges in a single array of node IDs, from leaves to roots."""
+
+    def __init__(self, levels):
+        self.offsets = tuple(map(int, np.cumsum([0, *map(len, levels)])))
+
+
 def _refit(
-    level: qd.types.ndarray(),
-    nodes: qd.types.ndarray(),
-    faces: qd.types.ndarray(),
+    levels: qd.template(),
+    order: qd.Tensor,
+    nodes: qd.Tensor,
+    faces: qd.Tensor,
     body: qd.Tensor,
-    lo: qd.types.ndarray(),
-    hi: qd.types.ndarray(),
+    lo: qd.Tensor,
+    hi: qd.Tensor,
 ):
-    for k in range(level.shape[0]):
-        i = level[k]
-        first, count = nodes[i, 1], nodes[i, 2]
-        low = qd.Vector.zero(qd.f32, 3)
-        high = qd.Vector.zero(qd.f32, 3)
-        if count > 0:
-            low = body[faces[first, 0], 0]
-            high = low
-            for f in range(first, first + count):
-                for j in qd.static(range(3)):
-                    v = body[faces[f, j], 0]
-                    low = qd.min(low, v)
-                    high = qd.max(high, v)
-        else:
-            left = i + 1
-            right = nodes[left, 0]
-            low = qd.min(_row(lo, left), _row(lo, right))
-            high = qd.max(_row(hi, left), _row(hi, right))
-        for j in qd.static(range(3)):
-            lo[i, j] = low[j]
-            hi[i, j] = high[j]
+    # Separate ordered loops keep the child-before-parent dependency inside
+    # the graph without dispatching a kernel from Python for each tree depth.
+    for depth in qd.static(range(len(levels.offsets) - 1)):
+        for k in range(levels.offsets[depth], levels.offsets[depth + 1]):
+            i = order[k]
+            first, count = nodes[i, 1], nodes[i, 2]
+            low = qd.Vector.zero(qd.f32, 3)
+            high = qd.Vector.zero(qd.f32, 3)
+            if count > 0:
+                low = body[faces[first, 0], 0]
+                high = low
+                for f in range(first, first + count):
+                    for j in qd.static(range(3)):
+                        v = body[faces[f, j], 0]
+                        low = qd.min(low, v)
+                        high = qd.max(high, v)
+            else:
+                left = i + 1
+                right = nodes[left, 0]
+                low = qd.min(_row(lo, left), _row(lo, right))
+                high = qd.max(_row(hi, left), _row(hi, right))
+            for j in qd.static(range(3)):
+                lo[i, j] = low[j]
+                hi[i, j] = high[j]
+
+
+_graph_refit = qd.kernel(graph=True)(_refit)
+_eager_refit = qd.kernel(graph=False)(_refit)
 
 
 @qd.func
@@ -120,11 +134,11 @@ def _query(
     pos: qd.Tensor,
     old: qd.Tensor,
     body: qd.Tensor,
-    roots: qd.types.ndarray(),
-    nodes: qd.types.ndarray(),
-    faces: qd.types.ndarray(),
-    lo: qd.types.ndarray(),
-    hi: qd.types.ndarray(),
+    roots: qd.Tensor,
+    nodes: qd.Tensor,
+    faces: qd.Tensor,
+    lo: qd.Tensor,
+    hi: qd.Tensor,
     planes: qd.types.ndarray(),
     reach: qd.f32,
 ):
@@ -206,21 +220,23 @@ def _evaluate(
 class AnimatedContact:
     """Workspace for one recorded example. Transient BVH and planes are recomputed after reset."""
 
-    def __init__(self, vertices, faces, particles, device):
+    def __init__(self, vertices, faces, particles, device, *, graph=False):
         nodes, roots, faces, levels = _forest(vertices, faces)
 
         def indices(values):
-            return torch.as_tensor(np.asarray(values, dtype=np.int32), device=device).contiguous()
+            data = np.asarray(values, dtype=np.int32)
+            return _array(qd.i32, data.shape, data)
 
         self.nodes, self.roots, self.faces = map(indices, (nodes, roots, faces))
-        self.levels = [indices(level) for level in levels]
-        self.lo = torch.empty((len(nodes), 3), device=device, dtype=torch.float32)
-        self.hi = torch.empty_like(self.lo)
+        self.levels = _RefitLevels(levels)
+        self.order = indices(np.concatenate(levels))
+        self.lo = _array(qd.f32, (len(nodes), 3))
+        self.hi = _array(qd.f32, (len(nodes), 3))
+        self._refit = _graph_refit if graph else _eager_refit
         self.planes = torch.empty((particles, len(roots), 9), device=device, dtype=torch.float32)
 
     def query(self, pos, old, body, reach):
-        for level in self.levels:
-            _refit(level, self.nodes, self.faces, body, self.lo, self.hi)
+        self._refit(self.levels, self.order, self.nodes, self.faces, body, self.lo, self.hi)
         _query(pos, old, body, self.roots, self.nodes, self.faces, self.lo, self.hi, self.planes, reach)
 
     def evaluate(self, pos, prev, out, radius, stiffness, mu, eps):

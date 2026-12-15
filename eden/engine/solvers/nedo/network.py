@@ -536,6 +536,8 @@ class NedoNetwork:
         # Processing four nodes per thread reduces parallelism on small graphs.
         # Keep the single-row layout below 1024 four-row tiles per channel block.
         rows = 4 if tiled and topology.node_count >= 4096 else 1
+        # Wider tiles reuse each node load across six channels on large meshes.
+        wide = tiled and topology.node_count >= 16384
         self.sizes = NetworkSizes(
             nodes=topology.node_count,
             envs=self.n_envs,
@@ -545,8 +547,8 @@ class NedoNetwork:
             width=width,
             hidden=4 * width,
             rows=rows,
-            columns=3 if tiled else 1,
-            unroll=4 if tiled else 1,
+            columns=6 if wide else (3 if tiled else 1),
+            unroll=2 if wide else (4 if tiled else 1),
             vectors=settings["vector_size"],
             scales=settings["scale_size"],
             log_reciprocal=settings["scale_response"] == "log_reciprocal",

@@ -7,12 +7,26 @@ import numpy as np
 import quadrants as qd
 from genesis.utils.data import ENVS, Data, DataKind, field
 
-from eden.engine.solvers.nedo.collision.self_contact import _array, without_fast_math
+from eden.engine.solvers.nedo.collision.self_contact import (
+    NedoSelfContactPairs,
+    NedoSelfContactTopology,
+    _array,
+    without_fast_math,
+)
+from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState, func_incremental_position
 from eden.engine.solvers.nedo.data import NedoParticlesInfo
 from eden.engine.solvers.nedo.forces import func_membrane_forces
 from eden.engine.solvers.nedo.model import bending_edges, nedo_graph
-from eden.engine.solvers.nedo.motion import VERTICES, JointProjection, JointScratch, MotionState
-from eden.engine.solvers.nedo.optimizer import NedoOptimizer
+from eden.engine.solvers.nedo.motion import VERTICES, JointProjection, JointScratch, MotionState, func_joint_limits
+from eden.engine.solvers.nedo.optimizer import (
+    NedoOptimizer,
+    NedoOptimizerGraph,
+    NedoOptimizerHistory,
+    NedoOptimizerScratch,
+    func_nedo_evaluate_inputs,
+    func_nedo_evaluate_update,
+)
+from eden.engine.solvers.nedo.stepper import _step_kernel
 
 
 @dataclass(frozen=True)
@@ -66,54 +80,92 @@ def _predict(n: qd.template(), ids: qd.Tensor, full: MotionState, body: MotionSt
         body.target[i, 0] = target
 
 
-@qd.kernel
-def _proposals(
-    n: qd.template(),
-    total: qd.template(),
+@_step_kernel
+def _project_coupled(
+    cloth: qd.template(),
+    combined: qd.template(),
+    cloth_topology: NedoSelfContactTopology,
+    cloth_pairs: NedoSelfContactPairs,
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    state: NedoTruncationState,
     joint: JointScratch,
-    cloth: qd.Tensor,
-    body: qd.Tensor,
+    cloth_update: qd.Tensor,
+    body_update: qd.Tensor,
     initial: qd.template(),
-    refresh: qd.Tensor,
+    pos: qd.Tensor,
+    applied: qd.Tensor,
+    body: MotionState,
     scratch: SurfaceScratch,
+    ids: qd.Tensor,
+    display: qd.Tensor,
+    gamma: qd.template(),
+    radius: qd.template(),
 ):
-    scratch.detections[0] += refresh[0]
-    for i in range(total):
-        if i < n:
-            joint.delta[i, 0] = cloth[i, 0]
+    """Project both meshes and publish their applied updates in one strict graph."""
+    scratch.detections[0] += state.refresh_a[0]
+    state.refresh_a[0] = 0
+    for i in range(combined.particles):
+        if i < cloth.particles:
+            joint.delta[i, 0] = cloth_update[i, 0]
         else:
-            joint.delta[i, 0] = body[i - n, 0]
+            joint.delta[i, 0] = body_update[i - cloth.particles, 0]
         if qd.static(initial):
             joint.delta[i, 0] -= joint.origin[i, 0]
+    func_joint_limits(cloth, combined, cloth_topology, cloth_pairs, topology, pairs, state, joint, gamma)
+    for i in range(combined.particles):
+        x = func_incremental_position(state, joint.origin, joint.delta, radius, True, i, 0)
+        joint.projected[i, 0] = x
+        if i < cloth.particles:
+            pos[i, 0] = x
+            applied[i, 0] = x - joint.origin[i, 0]
+        else:
+            j = i - cloth.particles
+            body.pos[j, 0] = x
+            scratch.applied[j, 0] = x - joint.origin[i, 0]
+            display[ids[j], 0] = x
 
 
-@qd.kernel
-def _scatter(
+@_step_kernel
+def _body_inputs(
+    cloth_sizes: qd.template(),
+    cloth_graph: NedoOptimizerGraph,
+    cloth_scratch: NedoOptimizerScratch,
+    cloth_info: NedoParticlesInfo,
     n: qd.template(),
     count: qd.template(),
-    ids: qd.Tensor,
-    full: MotionState,
     body: MotionState,
     joint: JointScratch,
     scratch: SurfaceScratch,
+    target_stiffness: qd.f32,
+    stiffness: qd.f32,
+    regularize: qd.template(),
+    membrane: qd.template(),
+    num_elements: qd.template(),
+    elements: qd.Tensor,
+    sizes: qd.template(),
+    graph: NedoOptimizerGraph,
+    history: NedoOptimizerHistory,
+    opt: NedoOptimizerScratch,
+    info: NedoParticlesInfo,
 ):
+    """Finish the cloth proposal and prepare the second network in one replay."""
+    func_nedo_evaluate_update(cloth_sizes, cloth_graph, cloth_scratch, cloth_info)
     for i in range(count):
-        x = body.pos[i, 0]
-        scratch.applied[i, 0] = x - joint.origin[n + i, 0]
-        full.pos[ids[i], 0] = x
+        scratch.force[i, 0] = joint.force[n + i, 0] + target_stiffness * (body.target[i, 0] - body.pos[i, 0])
+    if qd.static(regularize):
+        _regularize(num_elements, elements, body, scratch.force, stiffness, membrane)
+    func_nedo_evaluate_inputs(sizes, True, graph, history, opt, info, scratch.force, body.pos)
 
 
-@qd.kernel
-def _spring(
-    n: qd.template(), count: qd.template(), body: MotionState, joint: JointScratch, scratch: SurfaceScratch, k: qd.f32
-):
-    for i in range(count):
-        scratch.force[i, 0] = joint.force[n + i, 0] + k * (body.target[i, 0] - body.pos[i, 0])
-
-
-@qd.kernel
+@qd.func
 def _regularize(
-    count: qd.template(), elements: qd.Tensor, body: MotionState, force: qd.Tensor, k: qd.f32, membrane: qd.template()
+    count: qd.template(),
+    elements: qd.template(),
+    body: MotionState,
+    force: qd.template(),
+    k: qd.template(),
+    membrane: qd.template(),
 ):
     for t in range(count):
         i, j = elements[t, 0], elements[t, 1]
@@ -142,6 +194,8 @@ class DeformableBody:
     """Share checkpoint parameters, keeping independent histories for the two mesh graphs."""
 
     def __init__(self, motion, solver, weights):
+        self._body_inputs = _body_inputs if solver.options.cuda_graph else _body_inputs.eager
+        self._project = _project_coupled if solver.options.cuda_graph else _project_coupled.eager
         cfg = self.config = body_config(motion.plan)
         # Display-only vertices follow the recording directly and must not affect graph reductions.
         ids, inverse = np.unique(motion.faces, return_inverse=True)
@@ -199,26 +253,29 @@ class DeformableBody:
 
     def project(self, motion, cloth_update, body_update, initial):
         joint = self.joint
-        _proposals(
-            joint.n,
-            joint.total,
-            joint.data,
-            cloth_update,
-            body_update,
-            initial,
-            joint.trunc.state.refresh_a,
-            self.scratch,
-        )
-        joint.project(
-            self.surface,
-            motion._pos,
-            None,
-            initial,
-            motion.self_contact,
-            motion.truncation.state,
-            motion.scratch.applied,
-        )
-        _scatter(joint.n, self.count, self.ids, motion.body, self.surface, joint.data, self.scratch)
+        cloth = motion.self_contact
+        with without_fast_math():
+            self._project(
+                cloth.sizes,
+                joint.contacts.sizes,
+                cloth.topology_data,
+                cloth.pairs,
+                joint.contacts.topology_data,
+                joint.contacts.pairs,
+                joint.trunc.state,
+                joint.data,
+                cloth_update,
+                body_update,
+                initial,
+                motion._pos,
+                motion.scratch.applied,
+                self.surface,
+                self.scratch,
+                self.ids,
+                motion.body.pos,
+                joint.trunc.relaxation,
+                joint.trunc.max_displacement,
+            )
 
     def step(self, motion, solver):
         cfg = self.config
@@ -252,21 +309,32 @@ class DeformableBody:
             )
             motion._launch_inputs[k == 0]()
             motion._network()
-            cloth_update = motion.optimizer.evaluate_update(solver.nedo_info.particles)
-            _spring(self.joint.n, self.count, self.surface, self.joint.data, self.scratch, cfg.target_stiffness)
-            if cfg.regularization != "none" and cfg.membrane_stiffness > 0:
-                _regularize(
-                    self.num_elements,
-                    self.elements,
-                    self.surface,
-                    self.scratch.force,
-                    cfg.membrane_stiffness,
-                    cfg.regularization == "membrane",
-                )
-            self.optimizer.evaluate_inputs(self.info, self.scratch.force, self.surface.pos)
+            cloth, body = motion.optimizer, self.optimizer
+            self._body_inputs(
+                cloth.sizes,
+                cloth.graph,
+                cloth.scratch,
+                solver.nedo_info.particles,
+                self.joint.n,
+                self.count,
+                self.surface,
+                self.joint.data,
+                self.scratch,
+                cfg.target_stiffness,
+                cfg.membrane_stiffness,
+                cfg.regularization != "none" and cfg.membrane_stiffness > 0,
+                cfg.regularization == "membrane",
+                self.num_elements,
+                self.elements,
+                body.sizes,
+                body.graph,
+                body.history,
+                body.scratch,
+                self.info,
+            )
             self.network()
             body_update = self.optimizer.evaluate_update(self.info)
-            self.project(motion, cloth_update, body_update, False)
+            self.project(motion, cloth.scratch.update, body_update, False)
             with without_fast_math():
                 motion.optimizer.commit(solver.nedo_info.particles, motion.scratch.applied, cap)
                 self.optimizer.commit(self.info, self.scratch.applied, cap)

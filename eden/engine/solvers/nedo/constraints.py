@@ -2,10 +2,9 @@
 
 import numpy as np
 import quadrants as qd
-import torch
 from scipy import sparse
 
-from eden.engine.solvers.nedo.collision.self_contact import SelfContactTopology
+from eden.engine.solvers.nedo.collision.self_contact import SelfContactTopology, _array
 
 
 def stitched_topology(model, rings, seams, ratios):
@@ -55,16 +54,18 @@ def stitched_topology(model, rings, seams, ratios):
 def _seam_force(
     pos: qd.Tensor,
     out: qd.Tensor,
-    ptr: qd.types.ndarray(),
-    entries: qd.types.ndarray(),
-    ids: qd.types.ndarray(),
-    ratio: qd.types.ndarray(),
+    vertices: qd.Tensor,
+    ptr: qd.Tensor,
+    entries: qd.Tensor,
+    ids: qd.Tensor,
+    ratio: qd.Tensor,
     stiffness: qd.f32,
 ):
-    # One thread per particle, gathering all three roles in source order. No floating atomics.
-    for v in range(ptr.shape[0] - 1):
+    # One thread per constrained particle, gathering all three roles in source order. No floating atomics.
+    for row in range(ptr.shape[0] - 1):
+        v = vertices[row]
         force = qd.Vector.zero(qd.f32, 3)
-        for t in range(ptr[v], ptr[v + 1]):
+        for t in range(ptr[row], ptr[row + 1]):
             code = entries[t]
             r, role = code // 3, code % 3
             u = ratio[r]
@@ -84,15 +85,17 @@ def _attachment_force(
     pos: qd.Tensor,
     body: qd.Tensor,
     out: qd.Tensor,
-    ptr: qd.types.ndarray(),
-    ids: qd.types.ndarray(),
-    weights: qd.types.ndarray(),
-    offset: qd.types.ndarray(),
+    vertices: qd.Tensor,
+    ptr: qd.Tensor,
+    ids: qd.Tensor,
+    weights: qd.Tensor,
+    offset: qd.Tensor,
     stiffness: qd.f32,
 ):
-    for v in range(ptr.shape[0] - 1):
+    for row in range(ptr.shape[0] - 1):
+        v = vertices[row]
         force = qd.Vector.zero(qd.f32, 3)
-        for r in range(ptr[v], ptr[v + 1]):
+        for r in range(ptr[row], ptr[row + 1]):
             a, b, c = body[ids[r, 0], 0], body[ids[r, 1], 0], body[ids[r, 2], 0]
             edge = b - a
             u = edge / qd.max(edge.norm(), qd.f32(1.0e-12))
@@ -107,9 +110,10 @@ def _attachment_force(
 class GarmentConstraints:
     """CSR rows for the source garment.npz schema, indexed in the original vertex order."""
 
-    def __init__(self, data, n, body_count, plan, device):
-        def tensor(x, dtype=torch.float32):
-            return torch.as_tensor(np.ascontiguousarray(x), device=device, dtype=dtype)
+    def __init__(self, data, n, body_count, plan):
+        def tensor(x, dtype=qd.f32):
+            x = np.asarray(x, dtype=np.int32 if dtype == qd.i32 else np.float32)
+            return _array(dtype, x.shape, x)
 
         def ids(key, width, limit):
             a = np.asarray(data[key])
@@ -118,8 +122,10 @@ class GarmentConstraints:
             return a.astype(np.int32)
 
         def csr(row):
-            ptr = np.r_[0, np.cumsum(np.bincount(row, minlength=n))]
-            return tensor(ptr, torch.int32), np.argsort(row, kind="stable")
+            # Skip empty rows without changing the per-vertex summation order.
+            vertices, counts = np.unique(row, return_counts=True)
+            ptr = np.r_[0, np.cumsum(counts)]
+            return tensor(vertices, qd.i32), tensor(ptr, qd.i32), np.argsort(row, kind="stable")
 
         self.seam = self.attachment = None
         if len(data.get("stitch_indices", ())):
@@ -127,11 +133,12 @@ class GarmentConstraints:
             self.ratios = np.asarray(data["stitch_ratio"]).reshape(-1)
             if len(self.seams) != len(self.ratios) or not ((self.ratios >= 0) & (self.ratios <= 1)).all():
                 raise ValueError("Expected a stitch_ratio in [0, 1] for every stitch_indices row.")
-            ptr, order = csr(self.seams.ravel())
+            vertices, ptr, order = csr(self.seams.ravel())
             self.seam = (
+                vertices,
                 ptr,
-                tensor(order, torch.int32),
-                tensor(self.seams, torch.int32),
+                tensor(order, qd.i32),
+                tensor(self.seams, qd.i32),
                 tensor(self.ratios),
                 float(plan["stitch_stiffness"]),
             )
@@ -139,7 +146,7 @@ class GarmentConstraints:
             cloth = np.asarray(data["cloth_vertex_ids"]).reshape(-1)
             if cloth.dtype.kind not in "iu" or (cloth < 0).any() or (cloth >= n).any():
                 raise ValueError(f"cloth_vertex_ids must be indices in [0, {n}).")
-            ptr, order = csr(cloth)
+            vertices, ptr, order = csr(cloth)
             links = ids("body_vertex_ids", 3, body_count)
             bary, offset = data["barycentric"], data["local_offset"]
             if any(x.shape != (len(cloth), 3) for x in (links, bary, offset)) or not np.isfinite([bary, offset]).all():
@@ -147,8 +154,9 @@ class GarmentConstraints:
                     "Each attachment requires one body triangle, barycentric triple and finite local offset."
                 )
             self.attachment = (
+                vertices,
                 ptr,
-                tensor(links[order], torch.int32),
+                tensor(links[order], qd.i32),
                 tensor(bary[order]),
                 tensor(offset[order]),
                 float(plan["attachment_stiffness"]),

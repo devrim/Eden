@@ -1888,9 +1888,7 @@ def func_detect_self_contact(
         func_build_reverse_index(sizes, pairs, masked, active_envs)
 
 
-@ieee_kernel
-@qd.kernel
-def kernel_detect_self_contact_masked(
+def _detect_masked(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
     pairs: NedoSelfContactPairs,
@@ -1919,6 +1917,10 @@ def kernel_detect_self_contact_masked(
         True,
         active_envs,
     )
+
+
+kernel_detect_self_contact_masked = ieee_kernel(qd.kernel(_detect_masked))
+_graph_detect_masked = ieee_kernel(qd.kernel(graph=True)(_detect_masked))
 
 
 @ieee_kernel
@@ -1959,6 +1961,15 @@ def _standalone_pair_force(dis, band, n, dx, ke, mu, eps_u, dt):
 
 
 @qd.func
+def _within_force_band(lower, upper, other_lower, other_upper, band):
+    # Cached lists cover a much wider query radius than the force band. Test
+    # current boxes, leaving room for FP32 rounding at large world coordinates.
+    gap = qd.max(lower - other_upper, other_lower - upper)
+    scale = qd.max(qd.max(upper, other_upper), -qd.min(lower, other_lower)).max()
+    return gap.max() <= band + 1e-5 * qd.max(1.0, scale)
+
+
+@qd.func
 def func_self_contact_ee_contribution(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -1996,7 +2007,18 @@ def func_self_contact_ee_contribution(
     b2 = topology.edge_vertices[right, 1]
     f0 = zero
     f1 = zero
-    s, t, dis = func_closest_point_edge_edge(pos[a1, b], pos[a2, b], pos[b1, b], pos[b2, b], edge_parallel_epsilon)
+    check = True
+    if qd.static(distribute):
+        check = _within_force_band(
+            qd.min(pos[a1, b], pos[a2, b]),
+            qd.max(pos[a1, b], pos[a2, b]),
+            qd.min(pos[b1, b], pos[b2, b]),
+            qd.max(pos[b1, b], pos[b2, b]),
+            band,
+        )
+    s, t, dis = qd.f32(0.0), qd.f32(0.0), qd.f32(0.0)
+    if check:
+        s, t, dis = func_closest_point_edge_edge(pos[a1, b], pos[a2, b], pos[b1, b], pos[b2, b], edge_parallel_epsilon)
     if qd.f32(0.0) < dis < band:
         c1 = pos[a1, b] + (pos[a2, b] - pos[a1, b]) * s
         c2 = pos[b1, b] + (pos[b2, b] - pos[b1, b]) * t
@@ -2067,12 +2089,19 @@ def func_self_contact_vt_contribution(
     fb = zero
     fc = zero
     closest, bary = zero, zero
-    if qd.static(sizes.standalone):
-        closest, bary = func_standalone_closest_point(pos[ta, b], pos[tb, b], pos[tc, b], pos[v, b])
-    else:
-        closest, bary = func_triangle_closest_point(pos[ta, b], pos[tb, b], pos[tc, b], pos[v, b])
-    diff = pos[v, b] - closest
-    dis = qd.sqrt(diff.norm_sqr())
+    check = True
+    if qd.static(distribute):
+        lower = qd.min(pos[ta, b], qd.min(pos[tb, b], pos[tc, b]))
+        upper = qd.max(pos[ta, b], qd.max(pos[tb, b], pos[tc, b]))
+        check = _within_force_band(lower, upper, pos[v, b], pos[v, b], band)
+    diff, dis = zero, qd.f32(0.0)
+    if check:
+        if qd.static(sizes.standalone):
+            closest, bary = func_standalone_closest_point(pos[ta, b], pos[tb, b], pos[tc, b], pos[v, b])
+        else:
+            closest, bary = func_triangle_closest_point(pos[ta, b], pos[tb, b], pos[tc, b], pos[v, b])
+        diff = pos[v, b] - closest
+        dis = qd.sqrt(diff.norm_sqr())
     if qd.f32(0.0) < dis < band:
         n = diff / dis
         closest_prev = bary[0] * pos_prev[ta, b] + bary[1] * pos_prev[tb, b] + bary[2] * pos_prev[tc, b]
@@ -2704,6 +2733,7 @@ class SelfContact:
         vt_error: int = 0,
         ee_error: int = 0,
         active_envs: qd.Tensor | None = None,
+        graph: bool = False,
     ) -> None:
         """Find the pairs at ``pos`` ([N, B] vectors) and index them by triangle.
 
@@ -2733,7 +2763,8 @@ class SelfContact:
                     ee_err,
                 )
             else:
-                kernel_detect_self_contact_masked(
+                launch = _graph_detect_masked if graph else kernel_detect_self_contact_masked
+                launch(
                     self.sizes,
                     self.topology_data,
                     self.pairs,

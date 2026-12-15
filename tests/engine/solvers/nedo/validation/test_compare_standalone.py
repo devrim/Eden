@@ -62,3 +62,18 @@ def test_iteration_trace_checks_shapes_and_vector_rms():
     for invalid in (x.ravel(), x + np.nan, x + np.inf):
         with pytest.raises(ValueError, match="trace tensors"):
             differences(x, invalid)
+
+
+def test_benchmark_uses_matching_diagnostic_boundaries(tmp_path):
+    from tests.engine.solvers.nedo.validation.benchmark_standalone import throughput
+
+    (tmp_path / "result.json").write_text('{"steps": 180, "total_steps": 180, "status": "complete"}')
+    path = tmp_path / "metrics.jsonl"
+    path.write_text('{"step":60,"seconds":11}\n{"step":120,"seconds":13}\n{"step":180,"seconds":14}\n')
+    assert throughput(tmp_path, 60, 120) == 30
+    assert throughput(tmp_path, 120, None) == 60
+    with pytest.raises(ValueError, match="diagnostics"):
+        throughput(tmp_path, 90, 180)
+    path.write_text('{"step":60,"seconds":11}\n{"step":180,"seconds":14,"ee_dropped_last_query":1}\n')
+    with pytest.raises(ValueError, match="Dropped contacts"):
+        throughput(tmp_path, 60, None)

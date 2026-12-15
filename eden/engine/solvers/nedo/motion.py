@@ -103,6 +103,26 @@ def _propose(
             joint.delta[i, 0] = delta
 
 
+@qd.func
+def func_joint_limits(
+    cloth: qd.template(),
+    combined: qd.template(),
+    cloth_topology: NedoSelfContactTopology,
+    cloth_pairs: NedoSelfContactPairs,
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    state: NedoTruncationState,
+    joint: JointScratch,
+    gamma: qd.template(),
+):
+    # Initialize all vertices once. Cloth IDs are the prefix of the joint mesh,
+    # so both passes can take atomic minima directly into the joint limits.
+    func_planar_truncation_from(combined, topology, pairs, joint.origin, joint.delta, state.ts_bits, gamma)
+    func_planar_truncation_from(
+        cloth, cloth_topology, cloth_pairs, joint.origin, joint.delta, state.ts_bits, gamma, False, None, False
+    )
+
+
 @_step_kernel
 def _project(
     cloth: qd.template(),
@@ -111,7 +131,6 @@ def _project(
     cloth_pairs: NedoSelfContactPairs,
     topology: NedoSelfContactTopology,
     pairs: NedoSelfContactPairs,
-    cloth_limits: qd.Tensor,
     state: NedoTruncationState,
     joint: JointScratch,
     body: MotionState,
@@ -121,11 +140,7 @@ def _project(
     radius: qd.template(),
 ):
     """Intersect both DAT limits before advancing either surface. One strict graph replay."""
-    func_planar_truncation_from(cloth, cloth_topology, cloth_pairs, joint.origin, joint.delta, cloth_limits, gamma)
-    func_planar_truncation_from(combined, topology, pairs, joint.origin, joint.delta, state.ts_bits, gamma)
-    for i in range(cloth.particles):
-        # Nonnegative float fractions are ordered by their integer bits.
-        state.ts_bits[i, 0] = qd.min(state.ts_bits[i, 0], cloth_limits[i, 0])
+    func_joint_limits(cloth, combined, cloth_topology, cloth_pairs, topology, pairs, state, joint, gamma)
     func_apply_incremental_truncation(combined, state, joint.origin, joint.delta, joint.projected, radius, True)
     for i in range(combined.particles):
         x = joint.projected[i, 0]
@@ -185,6 +200,7 @@ class JointProjection:
             edge_parallel_epsilon=options.edge_parallel_epsilon,
         )
         self.trunc = Truncation(self.total, 1, self.contacts, options.dat_conservative_bound_relaxation)
+        self.device_refresh = bilateral and solver.options.cuda_graph and gs.backend == gs.cuda
         self._refresh = None
         if bilateral and gs.backend == gs.cuda and gs.use_ndarray:
             # A persistent view avoids staging a new NumPy array at every iteration.
@@ -216,12 +232,12 @@ class JointProjection:
             initial,
             self.interval or 0,
         )
-        if self.contacts.sizes.bilateral and not initial and not self.refresh_pending():
+        if self.contacts.sizes.bilateral and not self.device_refresh and not initial and not self.refresh_pending():
             return
-        cloth.detect(pos, *errors, active_envs=state.refresh_a)
-        self.contacts.detect(self.data.origin, *errors, active_envs=state.refresh_a)
+        cloth.detect(pos, *errors, active_envs=state.refresh_a, graph=self.device_refresh)
+        self.contacts.detect(self.data.origin, *errors, active_envs=state.refresh_a, graph=self.device_refresh)
 
-    def project(self, body, pos, update, initial, cloth, cloth_state, applied):
+    def project(self, body, pos, update, initial, cloth, applied):
         with without_fast_math():
             if update is not None:
                 _propose(self.n, self.total, self.data, body, update, initial)
@@ -232,7 +248,6 @@ class JointProjection:
                 cloth.pairs,
                 self.contacts.topology_data,
                 self.contacts.pairs,
-                cloth_state.ts_bits,
                 self.trunc.state,
                 self.data,
                 body,
@@ -321,16 +336,16 @@ class MotionStepper(NedoLearnedStepper):
             raise ValueError(
                 "Recorded NeDO motion needs one unbatched scene, one substep, one subcycle and no other colliders."
             )
-        self.constraints = GarmentConstraints(
-            self.garment, solver.n_particles, len(self.vertices), self.plan, gs.device
-        )
+        self.constraints = GarmentConstraints(self.garment, solver.n_particles, len(self.vertices), self.plan)
         super().build(solver)
         self.body = MotionState(sizes={"motion_vertices": len(self.vertices), "envs": 1}, env_first=False)
         self.body.pos.from_numpy(self.vertices[:, None, :].copy())
         self.set_target(self.vertices)
         solver.register_struct("motion_body", self.body)
         solver.render_body = (np.asarray(self.display_faces, dtype=gs.np_int), self.body.pos)
-        self.contact = AnimatedContact(self.vertices, self.faces, solver.n_particles, gs.device)
+        self.contact = AnimatedContact(
+            self.vertices, self.faces, solver.n_particles, gs.device, graph=solver.options.cuda_graph
+        )
         physics = self.plan["physics"]
         self.radius = float(physics["body_contact_radius"])
         self.query_reach = max(0.05, self.radius + self.plan["solver"]["query_radius"])
@@ -386,7 +401,7 @@ class MotionStepper(NedoLearnedStepper):
         applied = self.scratch.applied
         options = solver.options
         joint.prepare(self.body, self._pos, self._pos_prev, cloth, errors, True)
-        joint.project(self.body, self._pos, state.displacement, True, cloth, state, applied)
+        joint.project(self.body, self._pos, state.displacement, True, cloth, applied)
         for k in range(self._iterations):
             joint.prepare(self.body, self._pos, self._pos_prev, cloth, errors, False)
             self._query(self._pos)
@@ -405,7 +420,7 @@ class MotionStepper(NedoLearnedStepper):
             self._launch_inputs[k == 0]()
             self._network()
             update = self.optimizer.evaluate_update(solver.nedo_info.particles)
-            joint.project(self.body, self._pos, update, False, cloth, state, applied)
+            joint.project(self.body, self._pos, update, False, cloth, applied)
             with without_fast_math():
                 self.optimizer.commit(solver.nedo_info.particles, applied, math.log(joint.trunc.max_displacement))
         self._launch_end()

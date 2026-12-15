@@ -401,15 +401,18 @@ def func_planar_truncation_from(
     gamma: qd.template(),
     masked: qd.template() = False,
     active_envs: qd.template() = None,
+    reset_limits: qd.template() = True,
 ):
     """Planar Divide-and-Truncate against stored pairs: build each pair's separating plane at ``origin`` (either the
     detection reference or the current iterate ``pos_before`` for incremental DAT) and lower ``ts_bits`` for each
     vertex's displacement ``delta``. When ``masked`` is True, environments with ``active_envs[b] == 0`` are left
     untouched.
     """
-    for i, b in qd.ndrange(sizes.particles, sizes.envs):
-        if _trunc_env_active(masked, active_envs, b):
-            ts_bits[i, b] = ONE_BITS
+    # Joint DAT can lower the same limits with a second set of pairs.
+    if qd.static(reset_limits):
+        for i, b in qd.ndrange(sizes.particles, sizes.envs):
+            if _trunc_env_active(masked, active_envs, b):
+                ts_bits[i, b] = ONE_BITS
 
     # Thread j of an environment holds edge-edge slot j and vertex-triangle slot j: the loop spans the larger slot
     # count, never more than ee_edge or vt_tri holds, so its i32 bound fits wherever those arrays do (the sum of
@@ -579,6 +582,43 @@ def func_apply_truncation(
 
 
 @qd.func
+def func_incremental_position(
+    state: NedoTruncationState,
+    origin: qd.template(),
+    delta: qd.template(),
+    max_displacement: qd.template(),
+    track_refresh: qd.template(),
+    i,
+    b,
+):
+    t = qd.bit_cast(state.ts_bits[i, b], qd.f32)
+    direction = delta[i, b] * t
+    offset = origin[i, b] - state.ref_pos[i, b]
+    a = direction.dot(direction)
+    end = offset + direction
+    budget = qd.f32(1.0)
+    if qd.sqrt(end.norm_sqr()) > max_displacement and a > qd.f32(0.0):
+        b_coef = qd.f32(2.0) * offset.dot(direction)
+        c_coef = offset.dot(offset) - max_displacement * max_displacement
+        disc = qd.sqrt(qd.max(b_coef * b_coef - qd.f32(4.0) * a * c_coef, qd.f32(0.0)))
+        root = qd.f32(0.0)
+        if b_coef >= qd.f32(0.0):
+            root = -qd.f32(2.0) * c_coef / qd.max(b_coef + disc, qd.f32(1.0e-30))
+        else:
+            root = (-b_coef + disc) / qd.max(qd.f32(2.0) * a, qd.f32(1.0e-30))
+        budget = qd.min(qd.max(root, qd.f32(0.0)), qd.f32(1.0))
+    new_pos = origin[i, b] + direction * budget
+    displacement = new_pos - state.ref_pos[i, b]
+    state.displacement[i, b] = displacement
+    if qd.static(track_refresh):
+        # A rounded position can lie just inside the radius even after clipping.
+        limit = max_displacement * qd.f32(0.999999)
+        if budget < 1.0 or displacement.norm_sqr() >= limit * limit:
+            qd.atomic_max(state.refresh_a[b], 1)
+    return new_pos
+
+
+@qd.func
 def func_apply_incremental_truncation(
     sizes: qd.template(),
     state: NedoTruncationState,
@@ -597,31 +637,7 @@ def func_apply_incremental_truncation(
         for b in range(sizes.envs):
             state.refresh_a[b] = 0
     for i, b in qd.ndrange(sizes.particles, sizes.envs):
-        t = qd.bit_cast(state.ts_bits[i, b], qd.f32)
-        direction = delta[i, b] * t
-        offset = origin[i, b] - state.ref_pos[i, b]
-        a = direction.dot(direction)
-        end = offset + direction
-        budget = qd.f32(1.0)
-        if qd.sqrt(end.norm_sqr()) > max_displacement and a > qd.f32(0.0):
-            b_coef = qd.f32(2.0) * offset.dot(direction)
-            c_coef = offset.dot(offset) - max_displacement * max_displacement
-            disc = qd.sqrt(qd.max(b_coef * b_coef - qd.f32(4.0) * a * c_coef, qd.f32(0.0)))
-            root = qd.f32(0.0)
-            if b_coef >= qd.f32(0.0):
-                root = -qd.f32(2.0) * c_coef / qd.max(b_coef + disc, qd.f32(1.0e-30))
-            else:
-                root = (-b_coef + disc) / qd.max(qd.f32(2.0) * a, qd.f32(1.0e-30))
-            budget = qd.min(qd.max(root, qd.f32(0.0)), qd.f32(1.0))
-        new_pos = origin[i, b] + direction * budget
-        pos[i, b] = new_pos
-        displacement = new_pos - state.ref_pos[i, b]
-        state.displacement[i, b] = displacement
-        if qd.static(track_refresh):
-            # A rounded position can lie just inside the radius even after clipping.
-            limit = max_displacement * qd.f32(0.999999)
-            if budget < 1.0 or displacement.norm_sqr() >= limit * limit:
-                qd.atomic_max(state.refresh_a[b], 1)
+        pos[i, b] = func_incremental_position(state, origin, delta, max_displacement, track_refresh, i, b)
 
 
 @qd.func

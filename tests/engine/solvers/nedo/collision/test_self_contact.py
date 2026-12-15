@@ -913,7 +913,8 @@ def test_per_slot_storage_past_the_tensor_limit_raises_at_build():
         SelfContact(topology, 1, margin=0.005, gap=0.005, force_storage="slots")
 
 
-def test_counting_matches_grid_with_shared_pool():
+@pytest.mark.parametrize("graph", [False, True])
+def test_counting_matches_grid_with_shared_pool(graph):
     model = _two_sheets()
     topology = SelfContactTopology.from_model(model)
     pos = _positions(model.particle_q, model.particle_q + 0.001)
@@ -943,7 +944,9 @@ def test_counting_matches_grid_with_shared_pool():
 
     lifted = model.particle_q.copy()
     lifted[9:, 2] += 0.05
-    contact.detect(_positions(lifted, lifted), active_envs=_array(qd.i32, (2,), np.array([0, 1], np.int32)))
+    contact.detect(
+        _positions(lifted, lifted), active_envs=_array(qd.i32, (2,), np.array([0, 1], np.int32)), graph=graph
+    )
     for key, value in outputs[1][1][0].items():
         np.testing.assert_array_equal(contact.pair_lists(0)[key], value)
     assert not contact.pair_lists(1)["vt_pairs"].size
