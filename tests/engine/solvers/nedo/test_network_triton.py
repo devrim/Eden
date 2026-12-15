@@ -2,6 +2,8 @@
 environment, in both precisions and at every tile size; the deformable network, then the rigid one.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
@@ -58,6 +60,19 @@ def grid_topology(nx: int, ny: int, groups: int = 2) -> NetworkTopology:
     row_ptr = np.concatenate(([0], np.cumsum(np.bincount(target, minlength=nx * ny))))
     group = np.minimum(np.arange(nx * ny) * groups // (nx * ny), groups - 1)
     return NetworkTopology(source[order], row_ptr, group)
+
+
+def test_ada_fp16_tile_threshold(monkeypatch):
+    device = torch.device("cuda")
+    gpu = SimpleNamespace(major=8, minor=9, multi_processor_count=100)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: gpu)
+    small = grid_topology(64, 199, groups=1)
+    large = grid_topology(64, 200, groups=1)
+    assert network_triton.tile_rows_for(small, device, "fp16", 96) == (32, 2)
+    assert network_triton.tile_rows_for(large, device, "fp16", 96) == (64, 2)
+    assert network_triton.tile_rows_for(large, device, "tf32", 96) == (16, 4)
+    gpu.minor = 6
+    assert network_triton.tile_rows_for(large, device, "fp16", 96) == (32, 2)
 
 
 def run_triton(network, features: torch.Tensor, log_scale: torch.Tensor):

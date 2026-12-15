@@ -75,8 +75,8 @@ Every pair of Linear layers runs over its hidden layer :data:`CHUNK` (32) channe
 then ``y += u_k @ B[k, :]``, the chunks in order. The neighbour mean gathers both parts of a source row per edge, so
 each edge index is read once. In TF32 an activation is rounded once per layer, before the products that read it.
 
-Tiles and warps: the first of :data:`TILE_CHOICES` that gives :data:`TILES_PER_SM` tiles per SM, from the mesh, the GPU
-and the precision alone. Small meshes take 16-row tiles to keep the SMs busy; large ones take 64-row tiles so that each
+Tile selection depends on the mesh, GPU, width and precision. See :func:`tile_rows_for`.
+Small meshes use fewer rows to keep the SMs busy. Large ones can use wider tiles so that each
 weight block loaded serves more rows (64 in TF32, 32 in IEEE float32, whose FMA products hold more registers per
 row). The tile sets the pool's bits, which is why the batch never picks it. ``tile_rows=``, ``num_warps=`` and
 ``envs_per_program=`` override the choices.
@@ -621,7 +621,8 @@ def max_program_rows(width: int) -> int:
 def tile_rows_for(
     topology: NetworkTopology, device: torch.device, precision: str = "tf32", width: int = CHOSEN_PROGRAM_WIDTH
 ) -> tuple[int, int]:
-    """``(tile rows, warps)``: the first of :data:`TILE_CHOICES` that gives at least :data:`TILES_PER_SM` tiles per SM
+    """Choose 64 rows and two warps for width-96 Ada FP16 with at least two 64-row tiles per SM.
+    Otherwise return the first of :data:`TILE_CHOICES` that gives at least :data:`TILES_PER_SM` tiles per SM
     of ``device``, else the last, among those that fit :func:`max_program_rows` of ``width``; from the mesh, the GPU,
     the width and the precision alone, so the batch never changes it. A graph whose groups have at most
     :data:`SMALL_GROUP` nodes takes the next power of two of its largest group, at least 4 rows, and 4 warps.
@@ -629,7 +630,15 @@ def tile_rows_for(
     largest = int(topology.group_size.max()) if topology.group_count else 1
     if largest <= SMALL_GROUP:
         return _power_of_two(largest, 4), 4
-    sms = torch.cuda.get_device_properties(device).multi_processor_count
+    gpu = torch.cuda.get_device_properties(device)
+    sms = gpu.multi_processor_count
+    # Ada FP16, width 96: two warps per 64-row tile improved the L40S
+    # cloth pass once there were two tiles per SM. Keep the smaller mesh
+    # policy independent of the batch so a row's reductions stay identical.
+    if precision == "fp16" and width == 96 and (gpu.major, gpu.minor) == (8, 9):
+        tiles = int(np.sum((topology.group_size + 63) // 64))
+        if tiles >= 2 * sms:
+            return 64, 2
     choices = tuple(choice for choice in TILE_CHOICES[precision] if choice[0] <= max_program_rows(width))
     for rows, warps in choices:
         tiles = int(np.sum((topology.group_size + rows - 1) // rows))

@@ -225,6 +225,7 @@ class NetworkSizes(Config):
     rows: int = 1
     columns: int = 1
     unroll: int = 1
+    norm_unroll: int = 1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -361,16 +362,22 @@ def _layer_norm(sizes: qd.template(), x: qd.template(), y: qd.template(), gain: 
     eps = qd.f32(LAYER_NORM_EPS)
     for i, b in qd.ndrange(sizes.nodes, sizes.envs):
         mean = qd.f32(0.0)
-        for c in range(sizes.width):
-            mean = mean + x[i, b, c]
+        for block in range(sizes.width // sizes.norm_unroll):
+            for j in qd.static(range(sizes.norm_unroll)):
+                c = block * sizes.norm_unroll + j
+                mean = mean + x[i, b, c]
         mean = mean / width_f
         var = qd.f32(0.0)
-        for c in range(sizes.width):
-            d = x[i, b, c] - mean
-            var = var + d * d
+        for block in range(sizes.width // sizes.norm_unroll):
+            for j in qd.static(range(sizes.norm_unroll)):
+                c = block * sizes.norm_unroll + j
+                d = x[i, b, c] - mean
+                var = var + d * d
         rstd = qd.f32(1.0) / qd.sqrt(var / width_f + eps)
-        for c in range(sizes.width):
-            y[i, b, c] = (x[i, b, c] - mean) * rstd * gain[c] + bias[c]
+        for block in range(sizes.width // sizes.norm_unroll):
+            for j in qd.static(range(sizes.norm_unroll)):
+                c = block * sizes.norm_unroll + j
+                y[i, b, c] = (x[i, b, c] - mean) * rstd * gain[c] + bias[c]
 
 
 @qd.func
@@ -533,10 +540,8 @@ class NedoNetwork:
         width = settings["width"]
         chunk_start, chunk_count, group_chunk_ptr = topology.chunks(pool_rows)
         tiled = gs.backend == gs.cuda and width == 96
-        # Processing four nodes per thread reduces parallelism on small graphs.
-        # Keep the single-row layout below 1024 four-row tiles per channel block.
+        # Larger tiles reuse inputs and weights but need enough nodes to fill the GPU.
         rows = 4 if tiled and topology.node_count >= 4096 else 1
-        # Wider tiles reuse each node load across six channels on large meshes.
         wide = tiled and topology.node_count >= 16384
         self.sizes = NetworkSizes(
             nodes=topology.node_count,
@@ -546,9 +551,10 @@ class NedoNetwork:
             inputs=settings["input_size"],
             width=width,
             hidden=4 * width,
-            rows=rows,
+            rows=8 if wide else rows,
             columns=6 if wide else (3 if tiled else 1),
             unroll=2 if wide else (4 if tiled else 1),
+            norm_unroll=8 if rows > 1 else 1,
             vectors=settings["vector_size"],
             scales=settings["scale_size"],
             log_reciprocal=settings["scale_response"] == "log_reciprocal",

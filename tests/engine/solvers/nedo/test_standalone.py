@@ -335,6 +335,38 @@ def test_invalid_body_config(setting):
         DeformableBodyConfig(**setting)
 
 
+def test_coupled_graph_matches_eager_across_steps(recorded, weights):
+    example, box, _ = recorded
+    del example.plan["body_motion"]
+    example.plan["deformable_body"] = {"regularization": "membrane", "init_substeps": 2}
+    example.plan["solver"].update(collision_backend="counting", iterations=3)
+
+    def run(graph):
+        scene, _, motion = example.build(weights, cuda_graph=graph)
+        try:
+            snapshots = []
+            for dz in (0.007, -0.002, 0.004):
+                motion.set_target(box.vertices + [0, 0, dz])
+                scene.step(update_visualizer=False)
+                scene.nedo_solver.check_errno()
+                body = motion.deformable
+                for tensor in (
+                    motion._pos,
+                    body.surface.pos,
+                    motion.optimizer.history.last_update,
+                    body.optimizer.history.last_update,
+                    motion.optimizer.history.log_scale,
+                    body.optimizer.history.log_scale,
+                ):
+                    snapshots.append(tensor.to_numpy())
+            return snapshots
+        finally:
+            scene.destroy()
+
+    for actual, expected in zip(run(True), run(False), strict=True):
+        np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-6)
+
+
 def test_contact_graph_matches_eager(recorded, weights, tmp_path):
     example, _, _ = recorded
     del example.plan["body_motion"]
@@ -537,7 +569,7 @@ def test_reuse_refreshes_moving_layers(tmp_path, weights):
     assert json.loads((tmp_path / "result.json").read_text())["contact_retries"] == []
 
 
-@pytest.mark.parametrize(("nodes", "envs"), [(3, 1), (7, 2), (8, 1)])
+@pytest.mark.parametrize(("nodes", "envs"), [(3, 1), (15, 2), (16, 1)])
 @pytest.mark.parametrize(("columns", "unroll"), [(3, 4), (6, 2)])
 def test_cuda_tile_layout_matches_scalar_network(weights, nodes, envs, columns, unroll):
     checkpoint = load_standalone_checkpoint(weights)
@@ -548,7 +580,9 @@ def test_cuda_tile_layout_matches_scalar_network(weights, nodes, envs, columns, 
     expected = run_quadrants(network, features, scales)
     # Exercise complete tiles, a partial last tile and a mesh shorter than one tile on CPU.
     values = {name: getattr(network.sizes, name) for name in type(network.sizes).__annotations__}
-    network.sizes = type(network.sizes)(**(values | {"rows": 4, "columns": columns, "unroll": unroll}))
+    network.sizes = type(network.sizes)(
+        **(values | {"rows": 8 if columns == 6 else 4, "columns": columns, "unroll": unroll, "norm_unroll": 8})
+    )
     actual = run_quadrants(network, features, scales)
     for x, y in zip(actual, expected, strict=True):
         torch.testing.assert_close(x, y, atol=2e-6, rtol=2e-6)
