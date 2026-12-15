@@ -391,6 +391,29 @@ def _swept_overlap(lo, hi, other_lo, other_hi, move2, other_move2, scale, eps):
 
 
 @qd.func
+def _edge_bounds(
+    topology: NedoSelfContactTopology, pairs: NedoSelfContactPairs, origin: qd.template(), delta: qd.template(), e, b
+):
+    i = topology.edge_vertices[e, 0]
+    j = topology.edge_vertices[e, 1]
+    x, y = origin[i, b], origin[j, b]
+    lo, hi = qd.min(x, y), qd.max(x, y)
+    move2 = qd.max(delta[i, b].norm_sqr(), delta[j, b].norm_sqr())
+    scale = qd.max(qd.f32(1.0), qd.max(-lo, hi).max())
+    pairs.dat_lower[e, b] = qd.Vector([lo[0], lo[1], lo[2], move2])
+    pairs.dat_upper[e, b] = qd.Vector([hi[0], hi[1], hi[2], scale])
+
+
+@qd.func
+def _edge_overlap(pairs: NedoSelfContactPairs, e, f, b):
+    lo, hi = pairs.dat_lower[e, b], pairs.dat_upper[e, b]
+    other_lo, other_hi = pairs.dat_lower[f, b], pairs.dat_upper[f, b]
+    scale = qd.max(hi[3], other_hi[3])
+    eps = func_dat_separation_epsilon(scale)
+    return _swept_overlap(lo.xyz, hi.xyz, other_lo.xyz, other_hi.xyz, lo[3], other_lo[3], scale, eps)
+
+
+@qd.func
 def func_planar_truncation_from(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -414,6 +437,12 @@ def func_planar_truncation_from(
             if _trunc_env_active(masked, active_envs, b):
                 ts_bits[i, b] = ONE_BITS
 
+    if qd.static(sizes.scatter):
+        # Origins and proposals change even when the contact list is reused.
+        for e, b in qd.ndrange(sizes.edges, sizes.envs):
+            if _trunc_env_active(masked, active_envs, b):
+                _edge_bounds(topology, pairs, origin, delta, e, b)
+
     # Thread j of an environment holds edge-edge slot j and vertex-triangle slot j: the loop spans the larger slot
     # count, never more than ee_edge or vt_tri holds, so its i32 bound fits wherever those arrays do (the sum of
     # both counts passed i32 at cloth_sphere B=4096)
@@ -424,43 +453,47 @@ def func_planar_truncation_from(
                 k = j % sizes.ee_lanes
                 while k < qd.min(pairs.ee_count[e1, b], sizes.ee_capacity):
                     e2 = func_partner(pairs.ee_edge, pairs.ee_offset, sizes.ee_stride, sizes.counting, e1, k, b)
-                    i1 = topology.edge_vertices[e1, 0]
-                    i2 = topology.edge_vertices[e1, 1]
-                    j1 = topology.edge_vertices[e2, 0]
-                    j2 = topology.edge_vertices[e2, 1]
-                    x1 = origin[i1, b]
-                    x2 = origin[i2, b]
-                    y1 = origin[j1, b]
-                    y2 = origin[j2, b]
-                    dx1 = delta[i1, b]
-                    dx2 = delta[i2, b]
-                    dy1 = delta[j1, b]
-                    dy2 = delta[j2, b]
-                    # create_edge_edge_division_plane_closest_pt (NW/pk:2234-2275): n points toward edge e1
-                    scale = _coordinate_scale(x1, x2, y1, y2)
-                    eps = func_dat_separation_epsilon(scale)
-                    check = True
-                    if qd.static(sizes.standalone and sizes.counting):
-                        check = _swept_overlap(
-                            qd.min(x1, x2),
-                            qd.max(x1, x2),
-                            qd.min(y1, y2),
-                            qd.max(y1, y2),
-                            qd.max(dx1.norm_sqr(), dx2.norm_sqr()),
-                            qd.max(dy1.norm_sqr(), dy2.norm_sqr()),
-                            scale,
-                            eps,
-                        )
-                    if check:
-                        valid, n, edge1_support, gap = func_edge_edge_separator(x1, x2, y1, y2, eps)
-                        if valid:
-                            approach_e1 = qd.max(qd.max(-n.dot(dx1), -n.dot(dx2)), qd.f32(0.0))
-                            approach_e2 = qd.max(qd.max(n.dot(dy1), n.dot(dy2)), qd.f32(0.0))
-                            d = func_place_division_plane(n, edge1_support, gap, approach_e1, approach_e2, eps)
-                            _lower_t(ts_bits, i1, b, func_planar_t(x1, dx1, n, d, gamma, eps))
-                            _lower_t(ts_bits, i2, b, func_planar_t(x2, dx2, n, d, gamma, eps))
-                            _lower_t(ts_bits, j1, b, func_planar_t(y1, dy1, -n, d, gamma, eps))
-                            _lower_t(ts_bits, j2, b, func_planar_t(y2, dy2, -n, d, gamma, eps))
+                    candidate = True
+                    if qd.static(sizes.scatter):
+                        candidate = _edge_overlap(pairs, e1, e2, b)
+                    if candidate:
+                        i1 = topology.edge_vertices[e1, 0]
+                        i2 = topology.edge_vertices[e1, 1]
+                        j1 = topology.edge_vertices[e2, 0]
+                        j2 = topology.edge_vertices[e2, 1]
+                        x1 = origin[i1, b]
+                        x2 = origin[i2, b]
+                        y1 = origin[j1, b]
+                        y2 = origin[j2, b]
+                        dx1 = delta[i1, b]
+                        dx2 = delta[i2, b]
+                        dy1 = delta[j1, b]
+                        dy2 = delta[j2, b]
+                        # create_edge_edge_division_plane_closest_pt (NW/pk:2234-2275): n points toward edge e1
+                        scale = _coordinate_scale(x1, x2, y1, y2)
+                        eps = func_dat_separation_epsilon(scale)
+                        check = True
+                        if qd.static(sizes.standalone and sizes.counting and not sizes.scatter):
+                            check = _swept_overlap(
+                                qd.min(x1, x2),
+                                qd.max(x1, x2),
+                                qd.min(y1, y2),
+                                qd.max(y1, y2),
+                                qd.max(dx1.norm_sqr(), dx2.norm_sqr()),
+                                qd.max(dy1.norm_sqr(), dy2.norm_sqr()),
+                                scale,
+                                eps,
+                            )
+                        if check:
+                            valid, n, edge1_support, gap = func_edge_edge_separator(x1, x2, y1, y2, eps)
+                            if valid:
+                                approach_e1 = qd.max(qd.max(-n.dot(dx1), -n.dot(dx2)), qd.f32(0.0))
+                                approach_e2 = qd.max(qd.max(n.dot(dy1), n.dot(dy2)), qd.f32(0.0))
+                                d = func_place_division_plane(n, edge1_support, gap, approach_e1, approach_e2, eps)
+                                _lower_t(ts_bits, i1, b, func_planar_t(x1, dx1, n, d, gamma, eps))
+                                _lower_t(ts_bits, i2, b, func_planar_t(x2, dx2, n, d, gamma, eps))
+                                _lower_t(ts_bits, j1, b, func_planar_t(y1, dy1, -n, d, gamma, eps))
+                                _lower_t(ts_bits, j2, b, func_planar_t(y2, dy2, -n, d, gamma, eps))
                     k += sizes.ee_lanes
             if j < sizes.particles * sizes.vt_lanes:
                 v = j // sizes.vt_lanes

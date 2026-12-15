@@ -22,10 +22,11 @@ vertex ignores the triangles incident to the vertices at most ``n - 1`` edges aw
 the edges incident to the vertices at most ``n - 1`` edges away from either end, except the edges sharing one of its
 own vertices. The external maps (row -> set of ignored partners) are added to those sets.
 
-Counting mode. A count pass reserves a contiguous span per row in a shared pool for each environment.
-A second pass writes and sorts the partners. The totals include overflow. An unrepresentable row or a
-span outside the pool sets the overflow bit and leaves that row empty. Both layouts use the same sorted
-reverse index and gather order. Always read the partners through ``func_partner``.
+Counting mode. Ordinary gathers count pairs, reserve contiguous spans in a shared pool per environment,
+then fill and sort them. Coupled scatter writes partners directly during counting. If any row exceeds its
+stride, that table uses pooled spans and a second search in the affected environment. Totals include
+overflow. An unrepresentable row or a span outside the pool sets the overflow bit and leaves that row
+empty. Always read the partners through ``func_partner``.
 
 Grid pair order. Each row (a vertex, or an edge) holds its partners in ascending index order, at most ``vt_capacity``
 (Newton's ``particle_vertex_contact_buffer_size``, 32) or ``ee_capacity`` (``particle_edge_contact_buffer_size``,
@@ -527,7 +528,7 @@ class NedoSelfContactPairs(Data, kind=DataKind.SCRATCH):
     ascending (`tri_rev_count` is the scratch of its counting sort). `vt_force[v, k, c, b]` is the force of pair
     `(v, k)` on the vertex (`c = 0`) and on the triangle's corners (`c = 1, 2, 3`), `ee_force[e, k, c, b]` the force
     of pair `(e, k)` on the ends of edge `e`. Counting mode flattens each table, uses the offsets for
-    addressing and stores the number of retained pairs in each count. It always gathers forces.
+    addressing and stores the number of retained pairs in each count.
 
     The grid: `tri_cell[t, b]` is the cell of triangle `t`'s box centre and `tri_extent_bits[b]` the float bits of the
     largest half extent of a triangle box; the triangles of hash bucket `k` are
@@ -541,8 +542,15 @@ class NedoSelfContactPairs(Data, kind=DataKind.SCRATCH):
 
     vt_offset: qd.Tensor = field(qd.i32, shape=(PARTICLES, ENVS))
     ee_offset: qd.Tensor = field(qd.i32, shape=(CONTACT_EDGES, ENVS))
+    # A dense row requires repacking its entire table, independently per environment.
+    vt_repack: qd.Tensor = field(qd.i32, shape=(ENVS,))
+    ee_repack: qd.Tensor = field(qd.i32, shape=(ENVS,))
     vt_total: qd.Tensor = field(qd.i32, shape=(ENVS,))
     ee_total: qd.Tensor = field(qd.i32, shape=(ENVS,))
+    # Per-projection bounds for the coupled DAT broad phase. The fourth
+    # components hold the maximum squared motion and coordinate scale.
+    dat_lower: qd.Tensor = field((qd.f32, 4), shape=(CONTACT_EDGES, ENVS))
+    dat_upper: qd.Tensor = field((qd.f32, 4), shape=(CONTACT_EDGES, ENVS))
     vt_tri: qd.Tensor = field(qd.i32, shape=(PARTICLES, VT_SLOTS, ENVS), oversize_hint=SLOT_OVERSIZE_HINT)
     vt_count: qd.Tensor = field(qd.i32, shape=(PARTICLES, ENVS))
     vt_min_dist: qd.Tensor = field(qd.f32, shape=(PARTICLES, ENVS))
@@ -977,19 +985,28 @@ def _emit(
     bits: qd.template(),
     stride: qd.template(),
     counting: qd.template(),
-    scatter: qd.template(),
+    refill: qd.template(),
+    direct: qd.template(),
+    repack: qd.template(),
     row,
     b,
     partner,
     distance,
 ):
+    # During counting, unordered rows can keep their first-pass hits. A
+    # single row exceeding its stride triggers a pooled refill for this table.
     if qd.static(counting):
-        if qd.static(scatter):
+        if qd.static(refill):
             if offsets[row, b] >= 0:
                 index = offsets[row, b] + qd.atomic_add(counts[row, b], 1)
                 table[index // stride, index % stride, b] = partner
         else:
-            qd.atomic_add(counts[row, b], 1)
+            slot = qd.atomic_add(counts[row, b], 1)
+            if qd.static(direct):
+                if slot < stride:
+                    table[row, slot, b] = partner
+                elif slot == stride:
+                    qd.atomic_max(repack[b], 1)
             qd.atomic_min(bits[row, b], qd.bit_cast(distance, qd.i32))
     else:
         _claim(table, counts, bits, row, b, partner, distance, stride)
@@ -1000,6 +1017,9 @@ def _reserve(
     counts: qd.template(),
     offsets: qd.template(),
     total: qd.template(),
+    repack: qd.template(),
+    direct: qd.template(),
+    stride: qd.template(),
     overflow: qd.template(),
     errno: qd.template(),
     limit: qd.template(),
@@ -1012,12 +1032,15 @@ def _reserve(
     # Reserve a disjoint span for each row. Its physical order is irrelevant to the sorted gather.
     n = counts[row, b]
     start = qd.atomic_add(total[b], n)
-    offsets[row, b] = start
-    if n > limit or start + n > capacity:
-        offsets[row, b] = -1
-        qd.atomic_or(overflow[b], flag)
-        qd.atomic_or(errno[b], error)
-    counts[row, b] = 0
+    if direct and repack[b] == 0:
+        offsets[row, b] = row * stride
+    else:
+        offsets[row, b] = start
+        if n > limit or start + n > capacity:
+            offsets[row, b] = -1
+            qd.atomic_or(overflow[b], flag)
+            qd.atomic_or(errno[b], error)
+        counts[row, b] = 0
 
 
 @qd.func
@@ -1091,7 +1114,7 @@ def _vt_row(
     query_radius,
     exclusion_radius,
     inv_cell,
-    scatter: qd.template() = False,
+    refill: qd.template() = False,
 ):
     """The vertex-triangle pairs of vertex ``v`` that lane ``lane`` of ``lanes`` tests: of the partners the query
     visits, in its fixed order, every ``lanes``-th from the ``lane``-th. With one lane each pair goes into the row
@@ -1149,7 +1172,9 @@ def _vt_row(
                                                 pairs.vt_min_bits,
                                                 sizes.vt_stride,
                                                 sizes.counting,
-                                                scatter,
+                                                refill,
+                                                sizes.scatter,
+                                                pairs.vt_repack,
                                                 v,
                                                 b,
                                                 t,
@@ -1173,7 +1198,9 @@ def _vt_row(
                         pairs.vt_min_bits,
                         sizes.vt_stride,
                         sizes.counting,
-                        scatter,
+                        refill,
+                        sizes.scatter,
+                        pairs.vt_repack,
                         v,
                         b,
                         t,
@@ -1197,7 +1224,7 @@ def _ee_row(
     exclusion_radius,
     edge_parallel_epsilon,
     inv_cell,
-    scatter: qd.template() = False,
+    refill: qd.template() = False,
 ):
     """The edge-edge pairs of edge ``e`` that lane ``lane`` of ``lanes`` tests; see :func:`_vt_row`."""
     pa0 = pos[topology.edge_vertices[e, 0], b]
@@ -1271,7 +1298,9 @@ def _ee_row(
                                                 pairs.ee_min_bits,
                                                 sizes.ee_stride,
                                                 sizes.counting,
-                                                scatter,
+                                                refill,
+                                                sizes.scatter,
+                                                pairs.ee_repack,
                                                 e,
                                                 b,
                                                 f,
@@ -1309,7 +1338,9 @@ def _ee_row(
                         pairs.ee_min_bits,
                         sizes.ee_stride,
                         sizes.counting,
-                        scatter,
+                        refill,
+                        sizes.scatter,
+                        pairs.ee_repack,
                         e,
                         b,
                         f,
@@ -1494,7 +1525,9 @@ def func_detect_prepare(
             if i == 0:
                 pairs.overflow[b] = 0
                 pairs.vt_total[b] = 0
+                pairs.vt_repack[b] = 0
                 pairs.ee_total[b] = 0
+                pairs.ee_repack[b] = 0
                 pairs.tri_extent_bits[b] = 0
                 pairs.edge_extent_bits[b] = 0
             if i < sizes.tris:
@@ -1631,6 +1664,9 @@ def func_detect_pairs(
                         pairs.vt_count,
                         pairs.vt_offset,
                         pairs.vt_total,
+                        pairs.vt_repack,
+                        sizes.scatter,
+                        sizes.vt_stride,
                         pairs.overflow,
                         errno,
                         sizes.vt_capacity,
@@ -1645,6 +1681,9 @@ def func_detect_pairs(
                         pairs.ee_count,
                         pairs.ee_offset,
                         pairs.ee_total,
+                        pairs.ee_repack,
+                        sizes.scatter,
+                        sizes.ee_stride,
                         pairs.overflow,
                         errno,
                         sizes.ee_capacity,
@@ -1658,36 +1697,38 @@ def func_detect_pairs(
             for i, lane, b in qd.ndrange(sizes.particles + sizes.edges, sizes.lanes, sizes.envs):
                 if _env_active(masked, active_envs, b):
                     if i < sizes.particles:
-                        _vt_row(
-                            sizes,
-                            topology,
-                            pairs,
-                            pos,
-                            i,
-                            b,
-                            lane,
-                            sizes.lanes,
-                            query_radius,
-                            exclusion_radius,
-                            inv_cell,
-                            True,
-                        )
+                        if not sizes.scatter or pairs.vt_repack[b] != 0:
+                            _vt_row(
+                                sizes,
+                                topology,
+                                pairs,
+                                pos,
+                                i,
+                                b,
+                                lane,
+                                sizes.lanes,
+                                query_radius,
+                                exclusion_radius,
+                                inv_cell,
+                                True,
+                            )
                     else:
-                        _ee_row(
-                            sizes,
-                            topology,
-                            pairs,
-                            pos,
-                            i - sizes.particles,
-                            b,
-                            lane,
-                            sizes.lanes,
-                            query_radius,
-                            exclusion_radius,
-                            edge_parallel_epsilon,
-                            inv_cell,
-                            True,
-                        )
+                        if not sizes.scatter or pairs.ee_repack[b] != 0:
+                            _ee_row(
+                                sizes,
+                                topology,
+                                pairs,
+                                pos,
+                                i - sizes.particles,
+                                b,
+                                lane,
+                                sizes.lanes,
+                                query_radius,
+                                exclusion_radius,
+                                edge_parallel_epsilon,
+                                inv_cell,
+                                True,
+                            )
 
     for i, b in qd.ndrange(sizes.particles + sizes.edges, sizes.envs):
         if _env_active(masked, active_envs, b):
@@ -2706,7 +2747,12 @@ class SelfContact:
         self.pairs = NedoSelfContactPairs(
             sizes=pair_sizes,
             env_first=False,
-            unused={NedoSelfContactPairs.vt_force: gather, NedoSelfContactPairs.ee_force: gather},
+            unused={
+                NedoSelfContactPairs.vt_force: gather,
+                NedoSelfContactPairs.ee_force: gather,
+                NedoSelfContactPairs.dat_lower: not scatter,
+                NedoSelfContactPairs.dat_upper: not scatter,
+            },
         )
         for name in (
             "tri_indices",

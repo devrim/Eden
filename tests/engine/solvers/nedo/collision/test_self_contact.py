@@ -1021,3 +1021,92 @@ def test_two_level_grid_matches_exhaustive_detection():
         for key in ("vt_pairs", "ee_pairs"):
             assert len(reference[key]) and len(reference[key]) == len(actual[key])
             assert _pair_set(reference[key]) == _pair_set(actual[key])
+
+
+@pytest.mark.parametrize("graph", [False, True])
+def test_scatter_repack_is_per_table_and_environment(graph):
+    model = _two_sheets()
+    x = model.particle_q
+    lifted = x.copy()
+    lifted[9:, 2] += 0.05
+    topology = SelfContactTopology.from_model(model)
+
+    def contact(vt, ee):
+        return SelfContact(
+            topology,
+            2,
+            margin=0.005,
+            gap=0.002,
+            broadphase="grid",
+            standalone=True,
+            counting=True,
+            scatter=True,
+            vt_capacity=vt,
+            ee_capacity=ee,
+        )
+
+    reference = contact(32, 64)
+    reference.detect(_positions(x, lifted))
+    expected = reference.pair_lists(0)
+    mask = _array(qd.i32, (2,), np.array([1, 1], np.int32))
+    for vt, ee in [(2, 64), (32, 2), (32, 64)]:
+        sc = contact(vt, ee)
+        sc.detect(_positions(x, lifted), active_envs=mask, graph=graph)
+        actual = sc.pair_lists(0)
+        assert not actual["overflow"]
+        for kind, capacity in (("vt", vt), ("ee", ee)):
+            flag = getattr(sc.pairs, kind + "_repack").to_numpy()
+            assert flag.tolist() == [int(capacity == 2), 0]
+            key = kind + "_pairs"
+            assert len(actual[key]) == len(expected[key])
+            assert _pair_set(actual[key]) == _pair_set(expected[key])
+        # Rebuild just the second environment, preserving the first one's offsets and flags.
+        sc.detect(_positions(lifted, x), active_envs=_array(qd.i32, (2,), np.array([0, 1], np.int32)), graph=graph)
+        for env in range(2):
+            for key in ("vt_pairs", "ee_pairs"):
+                assert _pair_set(sc.pair_lists(env)[key]) == _pair_set(expected[key])
+        sc.detect(_positions(lifted, lifted), active_envs=mask, graph=graph)
+        for kind in ("vt", "ee"):
+            assert not getattr(sc.pairs, kind + "_repack").to_numpy().any()
+            assert not getattr(sc.pairs, kind + "_count").to_numpy().any()
+
+
+def test_scatter_repack_reports_pool_exhaustion():
+    model = _two_sheets()
+    sc = SelfContact(
+        SelfContactTopology.from_model(model),
+        1,
+        margin=0.005,
+        gap=0.012,
+        counting=True,
+        standalone=True,
+        scatter=True,
+        vt_capacity=1,
+        ee_capacity=1,
+    )
+    errno = _array(qd.i32, (1,), np.array([64], np.int32))
+    sc.detect(_positions(model.particle_q), errno, vt_error=1, ee_error=2)
+    assert sc.pairs.overflow.to_numpy()[0] == VT_OVERFLOW | EE_OVERFLOW
+    assert errno.to_numpy()[0] == 67
+
+
+def test_scatter_bounds_follow_each_proposal():
+    model = _two_sheets()
+    topology = SelfContactTopology.from_model(model)
+    x = model.particle_q
+    origin = _positions(x)
+    trajectories = []
+    for scatter in (False, True):
+        sc = SelfContact(topology, 1, margin=0.005, gap=0.012, standalone=True, counting=True, scatter=scatter)
+        sc.detect(origin)
+        trunc = truncation_module.Truncation(model.particle_count, 1, sc)
+        trunc.reset_reference(origin)
+        proposals = []
+        for dz in (0.0, -0.005, 0.001):
+            delta = np.zeros_like(x)
+            delta[9:, 2] = dz
+            result = _positions(x)
+            trunc.truncate_incremental(result, origin, _positions(delta))
+            proposals.append(result.to_numpy())
+        trajectories.append(proposals)
+    np.testing.assert_array_equal(*trajectories)
