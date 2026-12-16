@@ -153,7 +153,7 @@ CELL_LIMIT = 1.0e6
 #: Threads of the block that scans one array of one environment on the GPU (:func:`func_scan_buckets`).
 SCAN_THREADS = 1024
 #: Lanes per row of the GPU detection by default (``SelfContact(query_lanes=None)``): the most, up to
-#: GPU_MAX_QUERY_LANES, that keep rows x environments x lanes within GPU_QUERY_THREADS; the CPU takes one. cloth_sphere
+#: GPU_MAX_QUERY_LANES, that keep rows x environments x lanes within the thread budget. CPU takes one. cloth_sphere
 #: (9409 rows), ms, RTX 3080: at B=1 1 lane 0.52, 4 lanes 0.21, 16 lanes 0.16; at B=16 1 lane 0.65, 2 lanes 0.53,
 #: 8 lanes 0.68; at B=256 1 lane 18.9, 2 lanes 19.3. two_layer (338 rows) at B=256: 2 lanes 0.29, 4 lanes 0.31.
 GPU_MAX_QUERY_LANES = 16
@@ -461,6 +461,8 @@ class SelfContactSizes(Config):
     counting: bool
     vt_lanes: int
     ee_lanes: int
+    ee_rows: int
+    edge_grid_start: int
     vt_stride: int
     ee_stride: int
     vt_capacity: int
@@ -1185,6 +1187,9 @@ def _vt_row(
                     lo, hi = coarse_lo, coarse_hi
                 for cx in range(lo[0], hi[0] + 1):
                     tag = cx * sizes.levels + level
+                    if qd.static(sizes.cross_split > 0 and not sizes.body_self_contact and sizes.scatter):
+                        # Only visit triangles from the opposite surface.
+                        tag = 2 * tag + qd.cast(v < sizes.cross_split, qd.i32)
                     for cy in range(lo[1], hi[1] + 1):
                         for cz in range(lo[2], hi[2] + 1):
                             k = _bucket_of(qd.Vector([tag, cy, cz], dt=qd.i32), sizes.tri_buckets - 1)
@@ -1594,7 +1599,7 @@ def func_detect_prepare(
                     pairs.ee_min_bits[i, b] = qd.bit_cast(query_radius, qd.i32)
 
     if qd.static(sizes.grid):
-        for i, b in qd.ndrange(sizes.tris + sizes.edges, sizes.envs):
+        for i, b in qd.ndrange(sizes.tris + sizes.edges - sizes.edge_grid_start, sizes.envs):
             if _env_active(masked, active_envs, b):
                 lower = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(0.0)], dt=qd.f32)
                 upper = lower
@@ -1605,8 +1610,8 @@ def func_detect_prepare(
                     lower = qd.min(qd.min(u1, u2), u3)
                     upper = qd.max(qd.max(u1, u2), u3)
                 else:
-                    p0 = pos[topology.edge_vertices[i - sizes.tris, 0], b]
-                    p1 = pos[topology.edge_vertices[i - sizes.tris, 1], b]
+                    p0 = pos[topology.edge_vertices[i - sizes.tris + sizes.edge_grid_start, 0], b]
+                    p1 = pos[topology.edge_vertices[i - sizes.tris + sizes.edge_grid_start, 1], b]
                     lower = qd.min(p0, p1)
                     upper = qd.max(p0, p1)
                 half = (upper - lower) * qd.f32(0.5)
@@ -1621,11 +1626,13 @@ def func_detect_prepare(
                         cell = _cell_of((lower + upper) * qd.f32(0.5), inv_cell * 0.25)
                     cell[0] = 2 * cell[0] + level
                 if i < sizes.tris:
+                    if qd.static(sizes.cross_split > 0 and not sizes.body_self_contact and sizes.scatter):
+                        cell[0] = 2 * cell[0] + qd.cast(topology.tri_indices[i, 0] >= sizes.cross_split, qd.i32)
                     pairs.tri_cell[i, b] = cell
                     qd.atomic_add(pairs.tri_bucket_count[_bucket_of(cell, sizes.tri_buckets - 1), b], 1)
                     qd.atomic_max(pairs.tri_extent_bits[b], extent)
                 else:
-                    pairs.edge_cell[i - sizes.tris, b] = cell
+                    pairs.edge_cell[i - sizes.tris + sizes.edge_grid_start, b] = cell
                     qd.atomic_add(pairs.edge_bucket_count[_bucket_of(cell, sizes.edge_buckets - 1), b], 1)
                     qd.atomic_max(pairs.edge_extent_bits[b], extent)
 
@@ -1738,7 +1745,7 @@ def func_detect_pairs(
     so that it keeps the lowest partners. The lists, counts and distances are the same bits either way.
     """
     if qd.static(sizes.grid):
-        for i, b in qd.ndrange(sizes.tris + sizes.edges, sizes.envs):
+        for i, b in qd.ndrange(sizes.tris + sizes.edges - sizes.edge_grid_start, sizes.envs):
             if _env_active(masked, active_envs, b):
                 if i < sizes.tris:
                     cell = pairs.tri_cell[i, b]
@@ -1752,7 +1759,7 @@ def func_detect_pairs(
                     pairs.tri_sorted_lower[j, b] = qd.min(qd.min(u1, u2), u3)
                     pairs.tri_sorted_upper[j, b] = qd.max(qd.max(u1, u2), u3)
                 else:
-                    e = i - sizes.tris
+                    e = i - sizes.tris + sizes.edge_grid_start
                     cell = pairs.edge_cell[e, b]
                     k = _bucket_of(cell, sizes.edge_buckets - 1)
                     j = pairs.edge_bucket_offsets[k, b] + qd.atomic_add(pairs.edge_bucket_count[k, b], 1)
@@ -1764,7 +1771,7 @@ def func_detect_pairs(
                     pairs.edge_sorted_upper[j, b] = qd.max(p0, p1)
 
     if qd.static(sizes.lanes > 1):
-        for i, lane, b in qd.ndrange(sizes.particles + sizes.edges, sizes.lanes, sizes.envs):
+        for i, lane, b in qd.ndrange(sizes.particles + sizes.ee_rows, sizes.lanes, sizes.envs):
             if _env_active(masked, active_envs, b):
                 if i < sizes.particles:
                     _vt_row(
@@ -1824,7 +1831,7 @@ def func_detect_pairs(
                         b,
                     )
         if qd.static(sizes.lanes > 1):
-            for i, lane, b in qd.ndrange(sizes.particles + sizes.edges, sizes.lanes, sizes.envs):
+            for i, lane, b in qd.ndrange(sizes.particles + sizes.ee_rows, sizes.lanes, sizes.envs):
                 if _env_active(masked, active_envs, b):
                     if i < sizes.particles:
                         if not sizes.scatter or pairs.vt_repack[b] != 0:
@@ -2526,16 +2533,23 @@ def _scatter_contact_force(
     friction_epsilon: qd.f32,
     edge_parallel_epsilon: qd.f32,
     drift: qd.Tensor,
+    snapshot: qd.Tensor,
 ):
     """Counted, symmetric NeDO contacts. Atomic accumulation can change the last bits."""
     for p, b in qd.ndrange(sizes.particles, sizes.envs):
         out[p, b] = qd.Vector.zero(qd.f32, 3)
-    for j, b in qd.ndrange(sizes.edges * sizes.ee_lanes, sizes.envs):
+    for j, b in qd.ndrange(sizes.ee_rows * sizes.ee_lanes, sizes.envs):
         e = j // sizes.ee_lanes
         k = j % sizes.ee_lanes
         limit = qd.min(pairs.ee_count[e, b], sizes.ee_capacity)
         if qd.static(sizes.bin_um > 0):
-            limit = pairs.ee_ends[e, b, func_distance_bin(band + 2.01 * qd.bit_cast(drift[b], qd.f32), sizes.bin_um)]
+            # The row endpoints bound the motion of the whole edge. Its
+            # unknown partners still need the maximum drift over the mesh.
+            a = topology.edge_vertices[e, 0]
+            c = topology.edge_vertices[e, 1]
+            local = qd.max(qd.abs(pos[a, b] - snapshot[a, b]).max(), qd.abs(pos[c, b] - snapshot[c, b]).max())
+            bound = band + 1.005 * (local + qd.bit_cast(drift[b], qd.f32))
+            limit = pairs.ee_ends[e, b, func_distance_bin(bound, sizes.bin_um)]
         while k < limit:
             func_self_contact_ee_contribution(
                 sizes,
@@ -2564,7 +2578,9 @@ def _scatter_contact_force(
         k = j % sizes.vt_lanes
         limit = qd.min(pairs.vt_count[v, b], sizes.vt_capacity)
         if qd.static(sizes.bin_um > 0):
-            limit = pairs.vt_ends[v, b, func_distance_bin(band + 2.01 * qd.bit_cast(drift[b], qd.f32), sizes.bin_um)]
+            local = qd.abs(pos[v, b] - snapshot[v, b]).max()
+            bound = band + 1.005 * (local + qd.bit_cast(drift[b], qd.f32))
+            limit = pairs.vt_ends[v, b, func_distance_bin(bound, sizes.bin_um)]
         while k < limit:
             func_self_contact_vt_contribution(
                 sizes,
@@ -2724,7 +2740,7 @@ class SelfContact:
             chosen.
         query_lanes: threads per row of the detection; None takes 1 on the CPU and, on the GPU, the most up to
             :data:`GPU_MAX_QUERY_LANES` that keep rows x environments x lanes within :data:`GPU_QUERY_THREADS`.
-            Every count gives the same outputs, bit for bit.
+            Single-environment CUDA scatter uses four times this budget.
         force_storage: "per_slot" (the force arrays of every pair slot, then a sum per particle), "gather" (no force
             arrays: each particle recomputes its pairs' contributions), or "auto" (the default): "per_slot" below
             :data:`GATHER_MIN_THREADS` particles x environments and "gather" from there, and wherever the per-slot
@@ -2787,11 +2803,18 @@ class SelfContact:
             and not rest_shape_contact_exclusion_radius
             and (not cross_split or bilateral)
         )
+        single_cuda_scatter = scatter and gs.backend == gs.cuda and n_envs == 1
+        contact_lanes = 16 if single_cuda_scatter else 32
         if query_lanes is None:
             query_lanes = 1
             if gs.backend != gs.cpu:
                 rows = max(topology.particle_count + topology.edge_count, 1) * int(n_envs)
-                while query_lanes < GPU_MAX_QUERY_LANES and rows * query_lanes * 2 <= GPU_QUERY_THREADS:
+                # Dense, single-environment scatter has enough candidates per
+                # row to amortize more lanes. Keep the cap for batched meshes.
+                budget = GPU_QUERY_THREADS
+                if single_cuda_scatter:
+                    budget *= 4
+                while query_lanes < GPU_MAX_QUERY_LANES and rows * query_lanes * 2 <= budget:
                     query_lanes *= 2
         for name, value in (
             ("vt_capacity", vt_capacity),
@@ -2842,7 +2865,18 @@ class SelfContact:
             name: (n, _scan_block(n), -(-n // _scan_block(n)))
             for name, n in (("tri", tri_buckets), ("edge", edge_buckets), ("rev", topology.tri_count))
         }
+        # Symmetric scatter keeps e < f. On a cloth-first joint mesh with
+        # body self-contact off, only cloth rows can query body edges.
+        # Keep the full search if either side is empty or edges interleave.
+        ee_rows, edge_grid_start = topology.edge_count, 0
+        if scatter and cross_split > 0 and not body_self_contact:
+            cloth_edges = topology.edge_vertices[:, 0] < cross_split
+            split = int(np.count_nonzero(cloth_edges))
+            if 0 < split < topology.edge_count and cloth_edges[:split].all():
+                ee_rows = edge_grid_start = split
         self.sizes = SelfContactSizes(
+            ee_rows=ee_rows,
+            edge_grid_start=edge_grid_start,
             cross_split=cross_split,
             bilateral=bilateral,
             standalone=standalone,
@@ -2860,8 +2894,8 @@ class SelfContact:
             counting=counting,
             # Counted rows have variable length. Stride through dense rows without
             # launching a thread per reserved slot on every masked DAT pass.
-            vt_lanes=min(32, int(vt_capacity)) if counting else int(vt_capacity),
-            ee_lanes=min(32, int(ee_capacity)) if counting else int(ee_capacity),
+            vt_lanes=min(contact_lanes, int(vt_capacity)) if counting else int(vt_capacity),
+            ee_lanes=min(contact_lanes, int(ee_capacity)) if counting else int(ee_capacity),
             vt_stride=int(vt_capacity),
             ee_stride=int(ee_capacity),
             vt_capacity=min(max(1, topology.tri_count), 2147483647 // max(1, topology.particle_count))
@@ -3043,7 +3077,7 @@ class SelfContact:
             mu,
             friction_epsilon,
             self.edge_parallel_epsilon,
-            *((self._all_distances,) if self.sizes.scatter else ()),
+            *((self._all_distances, pos) if self.sizes.scatter else ()),
         )
 
     # -------------------------------------------------------------------------------------------- host reads

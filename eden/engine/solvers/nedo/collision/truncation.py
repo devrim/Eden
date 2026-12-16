@@ -449,6 +449,7 @@ def func_planar_truncation_from(
     reset_limits: qd.template() = True,
     reach: qd.template() = None,
     bounded: qd.template() = False,
+    snapshot: qd.template() = None,
 ):
     """Planar Divide-and-Truncate against stored pairs: build each pair's separating plane at ``origin`` (either the
     detection reference or the current iterate ``pos_before`` for incremental DAT) and lower ``ts_bits`` for each
@@ -473,14 +474,25 @@ def func_planar_truncation_from(
     # Thread j of an environment holds edge-edge slot j and vertex-triangle slot j: the loop spans the larger slot
     # count, never more than ee_edge or vt_tri holds, so its i32 bound fits wherever those arrays do (the sum of
     # both counts passed i32 at cloth_sphere B=4096)
-    for j, b in qd.ndrange(qd.static(max(sizes.edges * sizes.ee_lanes, sizes.particles * sizes.vt_lanes)), sizes.envs):
+    for j, b in qd.ndrange(
+        qd.static(max(sizes.ee_rows * sizes.ee_lanes, sizes.particles * sizes.vt_lanes)), sizes.envs
+    ):
         if _trunc_env_active(masked, active_envs, b):
-            if j < sizes.edges * sizes.ee_lanes:
+            if j < sizes.ee_rows * sizes.ee_lanes:
                 e1 = j // sizes.ee_lanes
                 k = j % sizes.ee_lanes
                 limit = qd.min(pairs.ee_count[e1, b], sizes.ee_capacity)
                 if qd.static(sizes.bin_um > 0 and bounded):
-                    limit = pairs.ee_ends[e1, b, func_distance_bin(qd.bit_cast(reach[b], qd.f32), sizes.bin_um)]
+                    a = topology.edge_vertices[e1, 0]
+                    c = topology.edge_vertices[e1, 1]
+                    drift = qd.max(
+                        qd.abs(origin[a, b] - snapshot[a, b]).max(), qd.abs(origin[c, b] - snapshot[c, b]).max()
+                    )
+                    # Half the global two-sided reach covers any partner.
+                    # Use the same margins on the row's actual drift and motion.
+                    motion = qd.sqrt(pairs.dat_lower[e1, b][3])
+                    bound = 0.5 * qd.bit_cast(reach[b], qd.f32) + 1.03 * drift + 1.07 * motion
+                    limit = pairs.ee_ends[e1, b, func_distance_bin(bound, sizes.bin_um)]
                 while k < limit:
                     e2 = func_partner(pairs.ee_edge, pairs.ee_offset, sizes.ee_stride, sizes.counting, e1, k, b)
                     candidate = True
@@ -530,7 +542,10 @@ def func_planar_truncation_from(
                 k = j % sizes.vt_lanes
                 limit = qd.min(pairs.vt_count[v, b], sizes.vt_capacity)
                 if qd.static(sizes.bin_um > 0 and bounded):
-                    limit = pairs.vt_ends[v, b, func_distance_bin(qd.bit_cast(reach[b], qd.f32), sizes.bin_um)]
+                    drift = qd.abs(origin[v, b] - snapshot[v, b]).max()
+                    motion = qd.sqrt(delta[v, b].norm_sqr())
+                    bound = 0.5 * qd.bit_cast(reach[b], qd.f32) + 1.03 * drift + 1.07 * motion
+                    limit = pairs.vt_ends[v, b, func_distance_bin(bound, sizes.bin_um)]
                 while k < limit:
                     tri = func_partner(pairs.vt_tri, pairs.vt_offset, sizes.vt_stride, sizes.counting, v, k, b)
                     candidate = True

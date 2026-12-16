@@ -251,6 +251,7 @@ def _contact_pass(
     mu: qd.template(),
     epsilon: qd.template(),
     drift: qd.template(),
+    snapshot: qd.template(),
     search: qd.template() = True,
 ):
     if qd.static(search):
@@ -272,6 +273,7 @@ def _contact_pass(
         epsilon,
         query.edge_parallel_epsilon,
         drift,
+        snapshot,
     )
 
 
@@ -334,7 +336,22 @@ def _coupled_queries(
         # Separate pair pools and output buffers. Only the atomic overflow bits are shared.
         with qd.graph.parallel_context():
             with qd.graph.parallel():
-                _contact_pass(cloth, cq, pos, prev, self_force, errno, state.refresh_a, dt, ke, kd, mu, epsilon, drift)
+                _contact_pass(
+                    cloth,
+                    cq,
+                    pos,
+                    prev,
+                    self_force,
+                    errno,
+                    state.refresh_a,
+                    dt,
+                    ke,
+                    kd,
+                    mu,
+                    epsilon,
+                    drift,
+                    state.ref_pos,
+                )
             with qd.graph.parallel():
                 _contact_pass(
                     combined,
@@ -350,6 +367,7 @@ def _coupled_queries(
                     joint_mu,
                     epsilon,
                     drift,
+                    state.ref_pos,
                 )
                 for i in range(cloth.particles):
                     body_force[i, 0] = joint.force[i, 0]
@@ -775,6 +793,7 @@ def _learn_coupled(
                         mu,
                         epsilon,
                         surface.scratch.drift,
+                        state.ref_pos,
                         False,
                     )
                 with qd.graph.parallel():
@@ -792,6 +811,7 @@ def _learn_coupled(
                         joint_mu,
                         epsilon,
                         surface.scratch.drift,
+                        state.ref_pos,
                         False,
                     )
             for i in range(cloth.particles):

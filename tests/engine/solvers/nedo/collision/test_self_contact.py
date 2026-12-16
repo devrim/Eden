@@ -995,7 +995,8 @@ def test_coupled_scatter_matches_gather_and_dat():
         assert expected == set(map(tuple, compact[key]))
 
 
-def test_two_level_grid_matches_exhaustive_detection():
+@pytest.mark.parametrize("joint", [False, True])
+def test_two_level_grid_matches_exhaustive_detection(joint):
     floor = morphs.cloth_grid(dim_x=2, dim_y=2, cell_x=0.25, cell_y=0.25, mass=0.01, label="floor")
     patch = morphs.cloth_grid(
         dim_x=2, dim_y=2, cell_x=0.012, cell_y=0.012, mass=0.01, pos=(0.242, 0.242, 0.003), label="patch"
@@ -1004,7 +1005,16 @@ def test_two_level_grid_matches_exhaustive_detection():
     topology = SelfContactTopology.from_model(model)
     contacts = [
         SelfContact(
-            topology, 1, margin=0.005, gap=0.019, broadphase=method, standalone=True, counting=True, scatter=True
+            topology,
+            1,
+            margin=0.005,
+            gap=0.019,
+            broadphase=method,
+            standalone=True,
+            counting=True,
+            scatter=True,
+            bilateral=joint,
+            cross_split=9 if joint else 0,
         )
         for method in ("brute_force", "grid")
     ]
@@ -1169,3 +1179,40 @@ def test_distance_bins_preserve_distant_contacts():
         assert _pair_set(lists[0][key]) == _pair_set(lists[1][key])
     assert np.linalg.norm(samples[0]) > 0
     np.testing.assert_allclose(*samples, atol=2e-6, rtol=2e-6)
+
+
+@pytest.mark.parametrize("layout", ["cloth_first", "interleaved", "body_self"])
+def test_joint_grid_matches_full_search(layout):
+    model = _two_sheets()
+    edges = model.edge_indices.copy()
+    if layout == "interleaved":
+        edges[[0, -1]] = edges[[-1, 0]]
+    topology = SelfContactTopology.build(model.particle_q, model.tri_indices, edges)
+    pos = _positions(model.particle_q)
+    pairs = []
+    triangles = []
+    # Reference visits both orientations and uses neither the grid nor
+    # the scatter row restriction. Compare the undirected pair sets.
+    for scatter in (False, True):
+        contact = SelfContact(
+            topology,
+            1,
+            margin=0.005,
+            gap=0.002,
+            broadphase="grid" if scatter else "brute_force",
+            standalone=True,
+            counting=True,
+            scatter=scatter,
+            bilateral=True,
+            cross_split=9,
+            body_self_contact=layout == "body_self",
+            distance_bins=scatter,
+        )
+        contact.detect(pos)
+        result = contact.pair_lists()
+        assert not result["overflow"]
+        assert bool(contact.sizes.edge_grid_start) == (scatter and layout == "cloth_first")
+        triangles.append(_pair_set(result["vt_pairs"]))
+        pairs.append({(min(e, f), max(e, f)) for e, f in result["ee_pairs"]})
+    assert pairs[0] and pairs[0] == pairs[1]
+    assert triangles[0] and triangles[0] == triangles[1]

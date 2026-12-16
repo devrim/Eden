@@ -123,7 +123,19 @@ def func_joint_limits(
     # Initialize all vertices once. Cloth IDs are the prefix of the joint mesh,
     # so both passes can take atomic minima directly into the joint limits.
     func_planar_truncation_from(
-        combined, topology, pairs, joint.origin, joint.delta, state.ts_bits, gamma, False, None, True, reach, bounded
+        combined,
+        topology,
+        pairs,
+        joint.origin,
+        joint.delta,
+        state.ts_bits,
+        gamma,
+        False,
+        None,
+        True,
+        reach,
+        bounded,
+        state.ref_pos,
     )
     func_planar_truncation_from(
         cloth,
@@ -138,6 +150,7 @@ def func_joint_limits(
         False,
         reach,
         bounded,
+        state.ref_pos,
     )
 
 
