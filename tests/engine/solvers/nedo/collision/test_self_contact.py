@@ -1024,14 +1024,15 @@ def test_two_level_grid_matches_exhaustive_detection():
 
 
 @pytest.mark.parametrize("graph", [False, True])
-def test_scatter_repack_is_per_table_and_environment(graph):
+@pytest.mark.parametrize("bins", [False, True])
+def test_scatter_repack_is_per_table_and_environment(graph, bins):
     model = _two_sheets()
     x = model.particle_q
     lifted = x.copy()
     lifted[9:, 2] += 0.05
     topology = SelfContactTopology.from_model(model)
 
-    def contact(vt, ee):
+    def contact(vt, ee, distance_bins=False):
         return SelfContact(
             topology,
             2,
@@ -1041,6 +1042,7 @@ def test_scatter_repack_is_per_table_and_environment(graph):
             standalone=True,
             counting=True,
             scatter=True,
+            distance_bins=distance_bins,
             vt_capacity=vt,
             ee_capacity=ee,
         )
@@ -1050,7 +1052,7 @@ def test_scatter_repack_is_per_table_and_environment(graph):
     expected = reference.pair_lists(0)
     mask = _array(qd.i32, (2,), np.array([1, 1], np.int32))
     for vt, ee in [(2, 64), (32, 2), (32, 64)]:
-        sc = contact(vt, ee)
+        sc = contact(vt, ee, bins)
         sc.detect(_positions(x, lifted), active_envs=mask, graph=graph)
         actual = sc.pair_lists(0)
         assert not actual["overflow"]
@@ -1133,3 +1135,37 @@ def test_scatter_force_bounds_follow_current_pose():
     assert not forces[0][0].any()
     assert np.linalg.norm(forces[0][1]) > 0
     np.testing.assert_allclose(*forces, rtol=2e-6, atol=2e-6)
+
+
+def test_distance_bins_preserve_distant_contacts():
+    """A distant pair can re-enter the force band without a new detection."""
+    model = _two_sheets(height=0.012)
+    topology = SelfContactTopology.from_model(model)
+    x = model.particle_q
+    origin = _positions(x)
+    close = x.copy()
+    close[9:, 2] -= 0.009
+    samples = []
+    lists = []
+    for bins in (False, True):
+        sc = SelfContact(
+            topology, 1, margin=0.005, gap=0.012, standalone=True, counting=True, scatter=True, distance_bins=bins
+        )
+        sc.detect(origin)
+        lists.append(sc.pair_lists())
+        if bins:
+            for kind in ("vt", "ee"):
+                ends = getattr(sc.pairs, kind + "_ends").to_numpy()
+                assert np.all(np.diff(ends, axis=2) >= 0)
+                near = ends[:, :, 7]
+                total = getattr(sc.pairs, kind + "_count").to_numpy()
+                np.testing.assert_array_equal(ends[:, :, -1], total)
+                assert np.all(near <= total)
+                assert near.sum() < total.sum()
+        out = _array(vec3, (model.particle_count, 1))
+        sc.force(_positions(close), origin, out, dt=1 / 300, ke=1000, kd=0, mu=0.6, friction_epsilon=0.01)
+        samples.append(out.to_numpy())
+    for key in ("vt_pairs", "ee_pairs"):
+        assert _pair_set(lists[0][key]) == _pair_set(lists[1][key])
+    assert np.linalg.norm(samples[0]) > 0
+    np.testing.assert_allclose(*samples, atol=2e-6, rtol=2e-6)

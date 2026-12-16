@@ -443,6 +443,14 @@ class SelfContactTopology:
 # ----------------------------------------------------------------------------------------------------------------
 
 
+# Four high bits of a nonnegative i32 hold the bin only during detection.
+DISTANCE_BINS = 16
+_PARTNER_BITS = 27
+PARTNER_MASK = (1 << _PARTNER_BITS) - 1
+_BIN_THREADS = 64
+_BIN_CACHE = 512
+
+
 class SelfContactSizes(Config):
     """Compile-time sizes of the self-contact kernels; every top-level loop is bounded by them."""
 
@@ -476,6 +484,8 @@ class SelfContactSizes(Config):
     bilateral: bool = False
     standalone: bool = False
     scatter: bool = False
+    # Static configs store integers. Zero disables distance partitioning.
+    bin_um: int = 0
     levels: int = 1
     body_self_contact: bool = False
     surface_only: bool = False
@@ -554,10 +564,12 @@ class NedoSelfContactPairs(Data, kind=DataKind.SCRATCH):
     tri_lower: qd.Tensor = field((qd.f32, 4), shape=(CONTACT_TRIS, ENVS))
     tri_upper: qd.Tensor = field((qd.f32, 4), shape=(CONTACT_TRIS, ENVS))
     vt_tri: qd.Tensor = field(qd.i32, shape=(PARTICLES, VT_SLOTS, ENVS), oversize_hint=SLOT_OVERSIZE_HINT)
+    vt_ends: qd.Tensor = field(qd.i32, shape=(PARTICLES, ENVS, DISTANCE_BINS))
     vt_count: qd.Tensor = field(qd.i32, shape=(PARTICLES, ENVS))
     vt_min_dist: qd.Tensor = field(qd.f32, shape=(PARTICLES, ENVS))
     vt_min_bits: qd.Tensor = field(qd.i32, shape=(PARTICLES, ENVS))
     ee_edge: qd.Tensor = field(qd.i32, shape=(CONTACT_EDGES, EE_SLOTS, ENVS), oversize_hint=SLOT_OVERSIZE_HINT)
+    ee_ends: qd.Tensor = field(qd.i32, shape=(CONTACT_EDGES, ENVS, DISTANCE_BINS))
     ee_count: qd.Tensor = field(qd.i32, shape=(CONTACT_EDGES, ENVS))
     ee_min_dist: qd.Tensor = field(qd.f32, shape=(CONTACT_EDGES, ENVS))
     ee_min_bits: qd.Tensor = field(qd.i32, shape=(CONTACT_EDGES, ENVS))
@@ -847,6 +859,24 @@ def _boxes_apart(lower, upper, other_lower, other_upper):
 
 
 @qd.func
+def _tag_partner(partner, lower, upper, other_lower, other_upper, split):
+    # Snapshot AABB separation is a lower bound even for nearly parallel edges.
+    # Reserve the extent and floating-point terms of truncation._swept_overlap.
+    gap = qd.max(lower - other_upper, other_lower - upper).max()
+    extent = (upper - lower).max() + (other_upper - other_lower).max()
+    scale = qd.max(qd.max(upper, other_upper), -qd.min(lower, other_lower)).max()
+    safe = qd.max(0.0, gap - 0.012 * extent - 0.0001 * qd.max(1.0, scale))
+    bucket = qd.cast(qd.min(safe / split, float(DISTANCE_BINS - 1)), qd.i32)
+    return partner | (bucket << _PARTNER_BITS)
+
+
+@qd.func
+def func_distance_bin(distance, bin_um: qd.template()):
+    # Saturate before converting to integer. An unbounded pass supplies infinity.
+    return qd.cast(qd.min(distance / (bin_um * 1e-6), float(DISTANCE_BINS - 1)), qd.i32)
+
+
+@qd.func
 def _vt_pair(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -861,6 +891,7 @@ def _vt_pair(
     exclusion_radius,
 ):
     """Whether triangle ``t`` pairs with vertex ``v`` at ``x`` (box ``lower``/``upper``), and their distance."""
+    encoded = t
     hit = False
     dist = radius
     i0 = topology.tri_indices[t, 0]
@@ -891,7 +922,11 @@ def _vt_pair(
                 if not excluded and d < radius:
                     hit = True
                     dist = d
-    return hit, dist
+                    if qd.static(sizes.bin_um > 0):
+                        encoded = _tag_partner(
+                            t, x, x, qd.min(qd.min(u1, u2), u3), qd.max(qd.max(u1, u2), u3), sizes.bin_um * 1e-6
+                        )
+    return hit, dist, encoded
 
 
 @qd.func
@@ -911,6 +946,7 @@ def _ee_pair(
     edge_parallel_epsilon,
 ):
     """Whether edge ``f`` pairs with edge ``e`` (ends ``pa0``, ``pa1``, box ``lower``/``upper``), and their distance."""
+    encoded = f
     hit = False
     dist = radius
     a0 = topology.edge_vertices[e, 0]
@@ -948,7 +984,16 @@ def _ee_pair(
                 if not excluded and d < radius:
                     hit = True
                     dist = d
-    return hit, dist
+                    if qd.static(sizes.bin_um > 0):
+                        encoded = _tag_partner(
+                            f,
+                            qd.min(pa0, pa1),
+                            qd.max(pa0, pa1),
+                            qd.min(pb0, pb1),
+                            qd.max(pb0, pb1),
+                            sizes.bin_um * 1e-6,
+                        )
+    return hit, dist, encoded
 
 
 @qd.func
@@ -1158,7 +1203,7 @@ def _vt_row(
                                     )
                                 ):
                                     t = pairs.tri_bucket_items[j, b]
-                                    hit, d = _vt_pair(
+                                    hit, d, encoded = _vt_pair(
                                         sizes, topology, pos, v, b, t, x, lower, upper, query_radius, exclusion_radius
                                     )
                                     if hit:
@@ -1179,14 +1224,14 @@ def _vt_row(
                                                 pairs.vt_repack,
                                                 v,
                                                 b,
-                                                t,
+                                                encoded,
                                                 d,
                                             )
                                 j += lanes
     if scan_all:
         t = lane
         while t < sizes.tris:
-            hit, d = _vt_pair(sizes, topology, pos, v, b, t, x, lower, upper, query_radius, exclusion_radius)
+            hit, d, encoded = _vt_pair(sizes, topology, pos, v, b, t, x, lower, upper, query_radius, exclusion_radius)
             if hit:
                 if qd.static(lanes == 1):
                     min_dist = qd.min(min_dist, d)
@@ -1205,7 +1250,7 @@ def _vt_row(
                         pairs.vt_repack,
                         v,
                         b,
-                        t,
+                        encoded,
                         d,
                     )
             t += lanes
@@ -1272,7 +1317,7 @@ def _ee_row(
                                     )
                                 ):
                                     f = pairs.edge_bucket_items[j, b]
-                                    hit, d = _ee_pair(
+                                    hit, d, encoded = _ee_pair(
                                         sizes,
                                         topology,
                                         pos,
@@ -1305,14 +1350,14 @@ def _ee_row(
                                                 pairs.ee_repack,
                                                 e,
                                                 b,
-                                                f,
+                                                encoded,
                                                 d,
                                             )
                                 j += lanes
     if scan_all:
         f = lane
         while f < sizes.edges:
-            hit, d = _ee_pair(
+            hit, d, encoded = _ee_pair(
                 sizes,
                 topology,
                 pos,
@@ -1345,7 +1390,7 @@ def _ee_row(
                         pairs.ee_repack,
                         e,
                         b,
-                        f,
+                        encoded,
                         d,
                     )
             f += lanes
@@ -1586,6 +1631,88 @@ def func_detect_prepare(
 
 
 @qd.func
+def _bin_rows(
+    rows: qd.template(),
+    envs: qd.template(),
+    stride: qd.template(),
+    gpu: qd.template(),
+    offsets: qd.template(),
+    counts: qd.template(),
+    table: qd.template(),
+    ends: qd.template(),
+    masked: qd.template(),
+    active: qd.template(),
+):
+    """Group the final direct or pooled spans. Only ordinary ids leave this pass."""
+    if qd.static(gpu):
+        # Each block owns one row. All branches enclosing a barrier are uniform.
+        qd.loop_config(block_dim=_BIN_THREADS)
+        for index in range(rows * envs * _BIN_THREADS):
+            tid = index % _BIN_THREADS
+            row = index // _BIN_THREADS // envs
+            b = index // _BIN_THREADS % envs
+            if _env_active(masked, active, b):
+                start = offsets[row, b]
+                count = counts[row, b]
+                if count <= _BIN_CACHE:
+                    cache = qd.simt.block.SharedArray((_BIN_CACHE,), qd.i32)
+                    hist = qd.simt.block.SharedArray((DISTANCE_BINS,), qd.i32)
+                    if tid < DISTANCE_BINS:
+                        hist[tid] = 0
+                    qd.simt.block.sync()
+                    k = tid
+                    while k < count:
+                        slot = start + k
+                        code = table[slot // stride, slot % stride, b]
+                        cache[k] = code
+                        qd.atomic_add(hist[code >> _PARTNER_BITS], 1)
+                        k += _BIN_THREADS
+                    qd.simt.block.sync()
+                    if tid == 0:
+                        total = 0
+                        for j in qd.static(range(DISTANCE_BINS)):
+                            n = hist[j]
+                            hist[j] = total
+                            total += n
+                            ends[row, b, j] = total
+                    qd.simt.block.sync()
+                    k = tid
+                    while k < count:
+                        code = cache[k]
+                        dst = start + qd.atomic_add(hist[code >> _PARTNER_BITS], 1)
+                        table[dst // stride, dst % stride, b] = code & PARTNER_MASK
+                        k += _BIN_THREADS
+                    # A block can process another row. Neither warp may clear
+                    # the histogram while the other is still scattering.
+                    qd.simt.block.sync()
+                else:
+                    # Dense pooled rows stay intact and are visited in full.
+                    if tid < DISTANCE_BINS:
+                        ends[row, b, tid] = count
+                    k = tid
+                    while k < count:
+                        slot = start + k
+                        table[slot // stride, slot % stride, b] = table[slot // stride, slot % stride, b] & PARTNER_MASK
+                        k += _BIN_THREADS
+    else:
+        for row, b in qd.ndrange(rows, envs):
+            if _env_active(masked, active, b):
+                count = counts[row, b]
+                start = offsets[row, b]
+                _sort_span(table, offsets, stride, row, b, count)
+                boundary = 0
+                for k in range(count):
+                    slot = start + k
+                    code = table[slot // stride, slot % stride, b]
+                    while boundary < (code >> _PARTNER_BITS):
+                        ends[row, b, boundary] = k
+                        boundary += 1
+                    table[slot // stride, slot % stride, b] = code & PARTNER_MASK
+                for j in range(boundary, DISTANCE_BINS):
+                    ends[row, b, j] = count
+
+
+@qd.func
 def func_detect_pairs(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -1816,6 +1943,32 @@ def func_detect_pairs(
                     qd.atomic_or(errno[b], ee_error)
                 pairs.ee_count[e, b] = count
                 pairs.ee_min_dist[e, b] = min_dist
+
+    if qd.static(sizes.bin_um > 0):
+        _bin_rows(
+            sizes.particles,
+            sizes.envs,
+            sizes.vt_stride,
+            sizes.simt_scan,
+            pairs.vt_offset,
+            pairs.vt_count,
+            pairs.vt_tri,
+            pairs.vt_ends,
+            masked,
+            active_envs,
+        )
+        _bin_rows(
+            sizes.edges,
+            sizes.envs,
+            sizes.ee_stride,
+            sizes.simt_scan,
+            pairs.ee_offset,
+            pairs.ee_count,
+            pairs.ee_edge,
+            pairs.ee_ends,
+            masked,
+            active_envs,
+        )
 
 
 @qd.func
@@ -2372,6 +2525,7 @@ def _scatter_contact_force(
     mu: qd.f32,
     friction_epsilon: qd.f32,
     edge_parallel_epsilon: qd.f32,
+    drift: qd.Tensor,
 ):
     """Counted, symmetric NeDO contacts. Atomic accumulation can change the last bits."""
     for p, b in qd.ndrange(sizes.particles, sizes.envs):
@@ -2379,7 +2533,10 @@ def _scatter_contact_force(
     for j, b in qd.ndrange(sizes.edges * sizes.ee_lanes, sizes.envs):
         e = j // sizes.ee_lanes
         k = j % sizes.ee_lanes
-        while k < qd.min(pairs.ee_count[e, b], sizes.ee_capacity):
+        limit = qd.min(pairs.ee_count[e, b], sizes.ee_capacity)
+        if qd.static(sizes.bin_um > 0):
+            limit = pairs.ee_ends[e, b, func_distance_bin(band + 2.01 * qd.bit_cast(drift[b], qd.f32), sizes.bin_um)]
+        while k < limit:
             func_self_contact_ee_contribution(
                 sizes,
                 topology,
@@ -2405,7 +2562,10 @@ def _scatter_contact_force(
     for j, b in qd.ndrange(sizes.particles * sizes.vt_lanes, sizes.envs):
         v = j // sizes.vt_lanes
         k = j % sizes.vt_lanes
-        while k < qd.min(pairs.vt_count[v, b], sizes.vt_capacity):
+        limit = qd.min(pairs.vt_count[v, b], sizes.vt_capacity)
+        if qd.static(sizes.bin_um > 0):
+            limit = pairs.vt_ends[v, b, func_distance_bin(band + 2.01 * qd.bit_cast(drift[b], qd.f32), sizes.bin_um)]
+        while k < limit:
             func_self_contact_vt_contribution(
                 sizes,
                 topology,
@@ -2601,6 +2761,7 @@ class SelfContact:
         bilateral: bool = False,
         standalone: bool = False,
         scatter: bool = False,
+        distance_bins: bool = False,
         body_self_contact: bool = False,
         surface_only: bool = False,
         counting: bool = False,
@@ -2686,6 +2847,9 @@ class SelfContact:
             bilateral=bilateral,
             standalone=standalone,
             scatter=scatter,
+            bin_um=min(np.iinfo(np.int32).max, int(self.query_radius * (1_000_000 / DISTANCE_BINS)))
+            if scatter and distance_bins and max(topology.tri_count, topology.edge_count) <= PARTNER_MASK + 1
+            else 0,
             levels=levels,
             body_self_contact=body_self_contact,
             surface_only=surface_only,
@@ -2725,6 +2889,12 @@ class SelfContact:
                 for key, value in (("block", block), ("blocks", blocks))
             },
         )
+        if scatter:
+            # Ordinary force() has no snapshot drift bound. Infinity selects
+            # the full row even for a mesh configured for coupled replay.
+            self._all_distances = _array(
+                qd.i32, (self.n_envs,), np.full(self.n_envs, np.inf, np.float32).view(np.int32)
+            )
         topology_sizes = {
             "particles": topology.particle_count,
             "contact_tris": topology.tri_count,
@@ -2754,7 +2924,9 @@ class SelfContact:
                 NedoSelfContactPairs.tri_rev: scatter,
                 NedoSelfContactPairs.tri_rev_count: scatter,
                 NedoSelfContactPairs.tri_rev_offsets: scatter,
+                NedoSelfContactPairs.vt_ends: self.sizes.bin_um == 0,
                 NedoSelfContactPairs.vt_force: gather,
+                NedoSelfContactPairs.ee_ends: self.sizes.bin_um == 0,
                 NedoSelfContactPairs.ee_force: gather,
                 NedoSelfContactPairs.dat_lower: not scatter,
                 NedoSelfContactPairs.dat_upper: not scatter,
@@ -2871,6 +3043,7 @@ class SelfContact:
             mu,
             friction_epsilon,
             self.edge_parallel_epsilon,
+            *((self._all_distances,) if self.sizes.scatter else ()),
         )
 
     # -------------------------------------------------------------------------------------------- host reads

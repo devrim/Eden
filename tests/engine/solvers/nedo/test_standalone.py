@@ -329,6 +329,8 @@ def test_coupled_cache_reuse_and_reset(recorded, weights, device_refresh, monkey
         {"init_substeps": 0},
         {"target_stiffness": float("nan")},
         {"self_contact": "false"},
+        {"distance_bins": 1},
+        {"iteration_graph": "yes"},
     ],
 )
 def test_invalid_body_config(setting):
@@ -343,13 +345,44 @@ def test_coupled_graph_matches_eager_across_steps(recorded, weights, interval, b
     check_coupled_replay(recorded, weights, interval, backend)
 
 
-def check_coupled_replay(recorded, weights, interval, backend, **options):
+@pytest.mark.parametrize("interval", [None, 2])
+def test_coupled_distance_bins_match_unfiltered_replay(recorded, weights, interval):
+    check_coupled_replay(recorded, weights, interval, "counting", bins=True)
+
+
+@pytest.mark.parametrize("interval", [None, 1, 2])
+def test_resident_iterations(recorded, weights, interval):
+    check_coupled_replay(recorded, weights, interval, "counting", resident=True)
+
+
+@pytest.mark.parametrize("setting", ["distance_bins", "iteration_graph"])
+def test_coupled_optimizations_require_scatter(recorded, weights, setting):
+    example, _, _ = recorded
+    del example.plan["body_motion"]
+    example.plan["deformable_body"] = {setting: True}
+    with pytest.raises(ValueError, match=setting):
+        example.build(weights, collision_backend="grid")
+
+
+def check_coupled_replay(recorded, weights, interval, backend, resident=False, bins=False, **options):
     example, box, _ = recorded
     del example.plan["body_motion"]
     example.plan["deformable_body"] = {"regularization": "membrane", "init_substeps": 2, "refresh_interval": interval}
+    if resident and interval == 2:
+        example.plan.update(stitch_stiffness=2.0, attachment_stiffness=1.0)
+        example.garment.update(
+            stitch_indices=np.array([[0, 1, 2]]),
+            stitch_ratio=np.array([0.25]),
+            cloth_vertex_ids=np.array([1]),
+            body_vertex_ids=box.faces[:1],
+            barycentric=np.array([[0.25, 0.25, 0.5]]),
+            local_offset=np.array([[0.2, 0.1, 0.3]]),
+        )
     example.plan["solver"].update(collision_backend=backend, iterations=3)
 
     def run(graph):
+        if resident or bins:
+            example.plan["deformable_body"].update(distance_bins=graph, iteration_graph=graph and resident)
         scene, _, motion = example.build(weights, cuda_graph=graph, **options)
         try:
             snapshots = []

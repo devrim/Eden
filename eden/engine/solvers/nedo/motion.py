@@ -117,12 +117,27 @@ def func_joint_limits(
     state: NedoTruncationState,
     joint: JointScratch,
     gamma: qd.template(),
+    reach: qd.template() = None,
+    bounded: qd.template() = False,
 ):
     # Initialize all vertices once. Cloth IDs are the prefix of the joint mesh,
     # so both passes can take atomic minima directly into the joint limits.
-    func_planar_truncation_from(combined, topology, pairs, joint.origin, joint.delta, state.ts_bits, gamma)
     func_planar_truncation_from(
-        cloth, cloth_topology, cloth_pairs, joint.origin, joint.delta, state.ts_bits, gamma, False, None, False
+        combined, topology, pairs, joint.origin, joint.delta, state.ts_bits, gamma, False, None, True, reach, bounded
+    )
+    func_planar_truncation_from(
+        cloth,
+        cloth_topology,
+        cloth_pairs,
+        joint.origin,
+        joint.delta,
+        state.ts_bits,
+        gamma,
+        False,
+        None,
+        False,
+        reach,
+        bounded,
     )
 
 
@@ -198,6 +213,7 @@ class JointProjection:
             bilateral=bilateral,
             standalone=bilateral,
             scatter=bilateral,
+            distance_bins=config.get("distance_bins", False),
             body_self_contact=config.get("self_contact", False),
             force_storage="gather",
             edge_parallel_epsilon=options.edge_parallel_epsilon,
@@ -310,6 +326,10 @@ class MotionStepper(NedoLearnedStepper):
         self.garment = garment
         self._shape_contacts = True
         self._scatter_contacts = plan.get("deformable_body") not in (None, False)
+        if self._scatter_contacts:
+            from eden.engine.solvers.nedo.deformable_body import body_config
+
+            self._distance_bins = body_config(plan).distance_bins
         self.joint = None
         self.deformable = None
         self.contact_graph = None

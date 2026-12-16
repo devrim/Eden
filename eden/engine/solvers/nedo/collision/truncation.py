@@ -45,6 +45,7 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     NedoSelfContactTopology,
     SelfContact,
     func_closest_point_edge_edge,
+    func_distance_bin,
     func_partner,
     func_triangle_closest_point,
     ieee_kernel,
@@ -446,6 +447,8 @@ def func_planar_truncation_from(
     masked: qd.template() = False,
     active_envs: qd.template() = None,
     reset_limits: qd.template() = True,
+    reach: qd.template() = None,
+    bounded: qd.template() = False,
 ):
     """Planar Divide-and-Truncate against stored pairs: build each pair's separating plane at ``origin`` (either the
     detection reference or the current iterate ``pos_before`` for incremental DAT) and lower ``ts_bits`` for each
@@ -475,7 +478,10 @@ def func_planar_truncation_from(
             if j < sizes.edges * sizes.ee_lanes:
                 e1 = j // sizes.ee_lanes
                 k = j % sizes.ee_lanes
-                while k < qd.min(pairs.ee_count[e1, b], sizes.ee_capacity):
+                limit = qd.min(pairs.ee_count[e1, b], sizes.ee_capacity)
+                if qd.static(sizes.bin_um > 0 and bounded):
+                    limit = pairs.ee_ends[e1, b, func_distance_bin(qd.bit_cast(reach[b], qd.f32), sizes.bin_um)]
+                while k < limit:
                     e2 = func_partner(pairs.ee_edge, pairs.ee_offset, sizes.ee_stride, sizes.counting, e1, k, b)
                     candidate = True
                     if qd.static(sizes.scatter):
@@ -522,7 +528,10 @@ def func_planar_truncation_from(
             if j < sizes.particles * sizes.vt_lanes:
                 v = j // sizes.vt_lanes
                 k = j % sizes.vt_lanes
-                while k < qd.min(pairs.vt_count[v, b], sizes.vt_capacity):
+                limit = qd.min(pairs.vt_count[v, b], sizes.vt_capacity)
+                if qd.static(sizes.bin_um > 0 and bounded):
+                    limit = pairs.vt_ends[v, b, func_distance_bin(qd.bit_cast(reach[b], qd.f32), sizes.bin_um)]
+                while k < limit:
                     tri = func_partner(pairs.vt_tri, pairs.vt_offset, sizes.vt_stride, sizes.counting, v, k, b)
                     candidate = True
                     if qd.static(sizes.scatter):

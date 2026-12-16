@@ -16,6 +16,7 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     without_fast_math,
 )
 from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState, func_incremental_position
+from eden.engine.solvers.nedo.constraints import ConstraintRows, func_attachment_force, func_seam_force
 from eden.engine.solvers.nedo.data import NedoParticlesInfo
 from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements, func_membrane_forces
 from eden.engine.solvers.nedo.model import bending_edges, nedo_graph
@@ -37,6 +38,7 @@ from eden.engine.solvers.nedo.optimizer import (
     func_nedo_commit,
     func_nedo_evaluate_inputs,
     func_nedo_evaluate_update,
+    func_nedo_history_at_step_start,
 )
 from eden.engine.solvers.nedo.stepper import _step_kernel, func_nedo_iteration_inputs
 
@@ -49,6 +51,8 @@ class DeformableBodyConfig:
     refresh_interval: int | None = None
     init_substeps: int = 8
     self_contact: bool = False
+    distance_bins: bool = False
+    iteration_graph: bool = False
     query_radius_scale: float = 1.2
 
     def __post_init__(self):
@@ -62,6 +66,10 @@ class DeformableBodyConfig:
         for value in (self.init_substeps, self.refresh_interval if self.refresh_interval is not None else 1):
             if type(value) is not int or value < 1:
                 raise ValueError("Expected positive integer body substeps and refresh interval.")
+        if type(self.iteration_graph) is not bool:
+            raise ValueError("iteration_graph must be boolean.")
+        if type(self.distance_bins) is not bool:
+            raise ValueError("distance_bins must be boolean.")
         if type(self.self_contact) is not bool:
             raise ValueError("Body self_contact must be boolean.")
 
@@ -79,6 +87,11 @@ class SurfaceScratch(Data, kind=DataKind.SCRATCH, shape=(VERTICES, ENVS)):
     prediction: qd.Tensor = field((qd.f32, 3))
     force: qd.Tensor = field((qd.f32, 3))
     applied: qd.Tensor = field((qd.f32, 3))
+    # Store non-negative FP32 bounds as their ordered integer bits for
+    # native atomic max. All vertices contribute to these two reductions.
+    motion_bound: qd.Tensor = field(qd.i32, shape=(ENVS,))
+    reach: qd.Tensor = field(qd.i32, shape=(ENVS,))
+    drift: qd.Tensor = field(qd.i32, shape=(ENVS,))
     detections: qd.Tensor = field(qd.i32, shape=(ENVS,))
 
 
@@ -116,6 +129,9 @@ def _apply_projection(
 ):
     scratch.detections[0] += state.refresh_a[0]
     state.refresh_a[0] = 0
+    if qd.static(cloth.bin_um > 0 or combined.bin_um > 0):
+        scratch.drift[0] = 0
+        scratch.motion_bound[0] = 0
     for i in range(combined.particles):
         if i < cloth.particles:
             joint.delta[i, 0] = cloth_update[i, 0]
@@ -123,7 +139,20 @@ def _apply_projection(
             joint.delta[i, 0] = body_update[i - cloth.particles, 0]
         if qd.static(initial):
             joint.delta[i, 0] -= joint.origin[i, 0]
-    func_joint_limits(cloth, combined, cloth_topology, cloth_pairs, topology, pairs, state, joint, gamma)
+        if qd.static(cloth.bin_um > 0 or combined.bin_um > 0):
+            # Bound snapshot drift and the new proposal independently.
+            drift = qd.abs(joint.origin[i, 0] - state.ref_pos[i, 0]).max()
+            qd.atomic_max(scratch.drift[0], qd.bit_cast(drift, qd.i32))
+            qd.atomic_max(scratch.motion_bound[0], qd.bit_cast(joint.delta[i, 0].norm_sqr(), qd.i32))
+    if qd.static(cloth.bin_um > 0 or combined.bin_um > 0):
+        # Drift D can close a gap by 2D and increase the combined extent by
+        # 4D. _swept_overlap adds (2S + 0.01 * 4D) / 0.94 for proposal S.
+        d = qd.bit_cast(scratch.drift[0], qd.f32)
+        step = qd.sqrt(qd.bit_cast(scratch.motion_bound[0], qd.f32))
+        scratch.reach[0] = qd.bit_cast(2.06 * d + 2.14 * step, qd.i32)
+    func_joint_limits(
+        cloth, combined, cloth_topology, cloth_pairs, topology, pairs, state, joint, gamma, scratch.reach, True
+    )
     for i in range(combined.particles):
         x = func_incremental_position(state, joint.origin, joint.delta, radius, True, i, 0)
         joint.projected[i, 0] = x
@@ -221,8 +250,11 @@ def _contact_pass(
     kd: qd.template(),
     mu: qd.template(),
     epsilon: qd.template(),
+    drift: qd.template(),
+    search: qd.template() = True,
 ):
-    _search(sizes, query, pos, errno, refresh)
+    if qd.static(search):
+        _search(sizes, query, pos, errno, refresh)
     # Reuse the previous pairs on masked steps, but always recompute forces.
     func_scatter_contact_force(
         sizes,
@@ -239,7 +271,24 @@ def _contact_pass(
         mu,
         epsilon,
         query.edge_parallel_epsilon,
+        drift,
     )
+
+
+@qd.func
+def _measure_drift(
+    enabled: qd.template(),
+    combined: qd.template(),
+    joint: JointScratch,
+    state: NedoTruncationState,
+    drift: qd.template(),
+):
+    if qd.static(enabled):
+        # Both lists share one snapshot. Each end of a pair can move
+        # by at most this much along any axis since detection.
+        drift[0] = 0
+        for i in range(combined.particles):
+            qd.atomic_max(drift[0], qd.bit_cast(qd.abs(joint.origin[i, 0] - state.ref_pos[i, 0]).max(), qd.i32))
 
 
 @qd.kernel(graph=True)
@@ -265,6 +314,7 @@ def _coupled_queries(
     joint_ke: qd.f32,
     joint_mu: qd.f32,
     epsilon: qd.f32,
+    drift: qd.Tensor,
 ):
     if qd.static(scatter):
         func_pack(
@@ -280,10 +330,11 @@ def _coupled_queries(
             False,
             interval,
         )
+        _measure_drift(cloth.bin_um > 0 or combined.bin_um > 0, combined, joint, state, drift)
         # Separate pair pools and output buffers. Only the atomic overflow bits are shared.
         with qd.graph.parallel_context():
             with qd.graph.parallel():
-                _contact_pass(cloth, cq, pos, prev, self_force, errno, state.refresh_a, dt, ke, kd, mu, epsilon)
+                _contact_pass(cloth, cq, pos, prev, self_force, errno, state.refresh_a, dt, ke, kd, mu, epsilon, drift)
             with qd.graph.parallel():
                 _contact_pass(
                     combined,
@@ -298,6 +349,7 @@ def _coupled_queries(
                     0.0,
                     joint_mu,
                     epsilon,
+                    drift,
                 )
                 for i in range(cloth.particles):
                     body_force[i, 0] = joint.force[i, 0]
@@ -363,7 +415,6 @@ def _predict_coupled(
             counter[None] = counter[None] - 1 if state.refresh_a[0] != 0 else 0
 
 
-@_step_kernel
 def _project_coupled(
     cloth: qd.template(),
     combined: qd.template(),
@@ -422,6 +473,10 @@ def _project_coupled(
         func_nedo_commit(
             body_sizes, body_opt.graph, body_opt.history, body_opt.scratch, body_info, scratch.applied, True, cap
         )
+
+
+_commit_projection = qd.func(_project_coupled)
+_project_coupled = _step_kernel(_project_coupled)
 
 
 @dataclass(frozen=True)
@@ -632,6 +687,202 @@ def _regularize(
             force[j, 0] -= f
 
 
+@qd.kernel(graph=True)
+def _learn_coupled(
+    remaining: qd.Tensor,
+    reuse: qd.Tensor,
+    iterations: qd.template(),
+    cloth: qd.template(),
+    combined: qd.template(),
+    cq: _Query,
+    jq: _Query,
+    state: NedoTruncationState,
+    errno: qd.Tensor,
+    interval: qd.template(),
+    ids: qd.Tensor,
+    display: qd.Tensor,
+    applied: qd.Tensor,
+    gamma: qd.template(),
+    radius: qd.template(),
+    cap: qd.template(),
+    ke: qd.f32,
+    kd: qd.f32,
+    mu: qd.f32,
+    joint_ke: qd.f32,
+    joint_mu: qd.f32,
+    epsilon: qd.f32,
+    seams: qd.template(),
+    seam: ConstraintRows,
+    attachments: qd.template(),
+    attachment: ConstraintRows,
+    cloth_ns: qd.template(),
+    cloth_weights: NetworkWeights,
+    cloth_net: NetworkGraph,
+    cloth_buffers: NetworkBuffers,
+    body_ns: qd.template(),
+    body_weights: NetworkWeights,
+    body_net: NetworkGraph,
+    body_buffers: NetworkBuffers,
+    fs: qd.template(),
+    terms: qd.template(),
+    os: qd.template(),
+    clear: qd.template(),
+    reset: qd.template(),
+    dt: qd.Tensor,
+    pos: qd.Tensor,
+    prev: qd.Tensor,
+    inertia: qd.Tensor,
+    info: NedoParticlesInfo,
+    elements: NedoForceElements,
+    forces: NedoForceBuffers,
+    opt: NedoOptimizerData,
+    bs: qd.template(),
+    surface: _SurfaceInputs,
+    target_k: qd.f32,
+    stiffness: qd.f32,
+    regularize: qd.template(),
+    membrane: qd.template(),
+    num_elements: qd.template(),
+):
+    """One graph per learned solve. Only return to the search when the snapshot expires."""
+    if qd.static(clear or reset):
+        func_nedo_history_at_step_start(os, clear, reset, opt.graph, opt.history)
+    for _ in range(1):
+        remaining[None] = iterations
+    while qd.graph.do_while(remaining):
+        _prepare_queries(cloth, combined, cq, jq, state, surface.joint, surface.body, pos, prev, interval, errno)
+        while qd.graph.do_while(reuse):
+            _measure_drift(
+                cloth.bin_um > 0 or combined.bin_um > 0,
+                combined,
+                surface.joint,
+                state,
+                surface.scratch.drift,
+            )
+            with qd.graph.parallel_context():
+                with qd.graph.parallel():
+                    _contact_pass(
+                        cloth,
+                        cq,
+                        pos,
+                        prev,
+                        forces.self_contact,
+                        errno,
+                        state.refresh_a,
+                        dt[None],
+                        ke,
+                        kd,
+                        mu,
+                        epsilon,
+                        surface.scratch.drift,
+                        False,
+                    )
+                with qd.graph.parallel():
+                    _contact_pass(
+                        combined,
+                        jq,
+                        surface.joint.origin,
+                        surface.joint.previous,
+                        surface.joint.force,
+                        errno,
+                        state.refresh_a,
+                        dt[None],
+                        joint_ke,
+                        0.0,
+                        joint_mu,
+                        epsilon,
+                        surface.scratch.drift,
+                        False,
+                    )
+            for i in range(cloth.particles):
+                forces.body_contact[i, 0] = surface.joint.force[i, 0]
+            if qd.static(seams):
+                func_seam_force(
+                    pos,
+                    forces.body_contact,
+                    seam.vertices,
+                    seam.ptr,
+                    seam.first,
+                    seam.second,
+                    seam.third,
+                    seam.stiffness,
+                )
+            if qd.static(attachments):
+                func_attachment_force(
+                    pos,
+                    display,
+                    forces.body_contact,
+                    attachment.vertices,
+                    attachment.ptr,
+                    attachment.first,
+                    attachment.second,
+                    attachment.third,
+                    attachment.stiffness,
+                )
+            with qd.graph.parallel_context():
+                with qd.graph.parallel():
+                    func_nedo_iteration_inputs(
+                        fs,
+                        terms,
+                        os,
+                        False,
+                        False,
+                        dt[None],
+                        pos,
+                        prev,
+                        inertia,
+                        info,
+                        elements,
+                        forces,
+                        opt.graph,
+                        opt.history,
+                        opt.scratch,
+                    )
+                    _proposal(cloth_ns, cloth_weights, cloth_net, cloth_buffers, os, opt, info)
+                with qd.graph.parallel():
+                    _surface_inputs(os.particles, bs, surface, target_k, stiffness, regularize, membrane, num_elements)
+                    _proposal(body_ns, body_weights, body_net, body_buffers, bs, surface.opt, surface.info)
+            _commit_projection(
+                cloth,
+                combined,
+                cq.topology,
+                cq.pairs,
+                jq.topology,
+                jq.pairs,
+                state,
+                surface.joint,
+                opt.scratch.update,
+                surface.opt.scratch.update,
+                False,
+                pos,
+                applied,
+                surface.body,
+                surface.scratch,
+                ids,
+                display,
+                gamma,
+                radius,
+                os,
+                opt,
+                info,
+                bs,
+                surface.opt,
+                surface.info,
+                cap,
+            )
+            # The predictor and the outer pack each age the snapshot once.
+            # Only advance it here if the next iteration bypasses pack.
+            for _ in range(1):
+                remaining[None] -= 1
+                reuse[None] = 0
+                if remaining[None] > 0 and state.refresh_a[0] == 0 and (interval == 0 or state.refresh_b[0] < interval):
+                    reuse[None] = 1
+                    state.refresh_b[0] += 1
+            for i in range(combined.particles):
+                if reuse[None] != 0:
+                    surface.joint.origin[i, 0] = surface.joint.projected[i, 0]
+
+
 class DeformableBody:
     """Share checkpoint parameters, keeping independent histories for the two mesh graphs."""
 
@@ -665,6 +916,7 @@ class DeformableBody:
                 "pair_contact_stiffness": physics["body_contact_stiffness"],
                 "refresh_interval": cfg.refresh_interval,
                 "self_contact": cfg.self_contact,
+                "distance_bins": cfg.distance_bins,
             },
             bilateral=True,
         )
@@ -693,6 +945,18 @@ class DeformableBody:
                     for c in contacts
                 ),
             )
+        if cfg.distance_bins and not (motion.self_contact.sizes.bin_um and self.joint.contacts.sizes.bin_um):
+            raise ValueError(
+                "distance_bins needs counting scatter contacts on both meshes with a query radius of at least 16 µm and at most 2^27 edges and faces per mesh. "
+                "Use collision_backend='counting' without rest exclusions or disable distance_bins."
+            )
+        if cfg.iteration_graph:
+            if not self._parallel_contacts or motion.network_backend != "quadrants":
+                raise ValueError(
+                    "iteration_graph requires Quadrants networks, CUDA graphs and counting scatter contacts."
+                )
+            self._reuse = qd.ndarray(qd.i32, shape=())
+            self._rows = motion.constraints.graph_rows()
         self._cap = float(np.float32(math.log(self.joint.trunc.max_displacement)))
         source, target, row = nedo_graph(self.edges, count)
         self.optimizer = NedoOptimizer(
@@ -785,6 +1049,7 @@ class DeformableBody:
                     joint.k,
                     motion.friction,
                     motion.epsilon,
+                    self.scratch.drift,
                 )
                 return
             _predict_coupled(
@@ -837,6 +1102,37 @@ class DeformableBody:
         if paired:
             a, b = motion._network.network, self.network.network
             networks = (a.sizes, a.weights, a.graph, a.buffers, b.sizes, b.weights, b.graph, b.buffers)
+        if cfg.iteration_graph:
+            joint = self.joint
+            with without_fast_math():
+                _learn_coupled(
+                    self._counter,
+                    self._reuse,
+                    motion._iterations,
+                    *self._queries,
+                    joint.trunc.state,
+                    errors[0],
+                    joint.interval or 0,
+                    self.ids,
+                    motion.body.pos,
+                    motion.scratch.applied,
+                    joint.trunc.relaxation,
+                    joint.trunc.max_displacement,
+                    self._cap,
+                    opts.soft_contact_ke,
+                    opts.soft_contact_kd,
+                    opts.soft_contact_mu,
+                    joint.k,
+                    motion.friction,
+                    motion.epsilon,
+                    *self._rows,
+                    *networks,
+                    *motion._inputs[True][:-3],
+                    cloth.data,
+                    *inputs[3:],
+                )
+            motion._launch_end()
+            return
         for k in range(motion._iterations):
             if self._counter is not None:
                 self._run_queries(motion, errors[0], 0, opts)

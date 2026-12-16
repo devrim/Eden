@@ -226,6 +226,7 @@ class NetworkSizes(Config):
     columns: int = 1
     unroll: int = 1
     norm_unroll: int = 1
+    norm_rows: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -360,24 +361,64 @@ def _layer_norm(sizes: qd.template(), x: qd.template(), y: qd.template(), gain: 
     """``y = LayerNorm(x)`` over the channels of every (node, environment); two passes, mean then variance."""
     width_f = qd.f32(float(sizes.width))
     eps = qd.f32(LAYER_NORM_EPS)
-    for i, b in qd.ndrange(sizes.nodes, sizes.envs):
-        mean = qd.f32(0.0)
-        for block in range(sizes.width // sizes.norm_unroll):
-            for j in qd.static(range(sizes.norm_unroll)):
-                c = block * sizes.norm_unroll + j
-                mean = mean + x[i, b, c]
-        mean = mean / width_f
-        var = qd.f32(0.0)
-        for block in range(sizes.width // sizes.norm_unroll):
-            for j in qd.static(range(sizes.norm_unroll)):
-                c = block * sizes.norm_unroll + j
-                d = x[i, b, c] - mean
-                var = var + d * d
-        rstd = qd.f32(1.0) / qd.sqrt(var / width_f + eps)
-        for block in range(sizes.width // sizes.norm_unroll):
-            for j in qd.static(range(sizes.norm_unroll)):
-                c = block * sizes.norm_unroll + j
-                y[i, b, c] = (x[i, b, c] - mean) * rstd * gain[c] + bias[c]
+    if qd.static(sizes.norm_rows > 0):
+        # Cooperatively load a tile in channel order. A padded row lets
+        # consecutive threads read the same channel without bank conflicts.
+        # Each thread still sums its own node in the original FP32 order.
+        rows = qd.static(sizes.norm_rows)
+        qd.loop_config(block_dim=rows)
+        for idx in range(((sizes.nodes + rows - 1) // rows) * sizes.envs * rows):
+            tid = idx % rows
+            b = idx // rows % sizes.envs
+            first = idx // rows // sizes.envs * rows
+            tile = qd.simt.block.SharedArray((rows, sizes.width + 1), qd.f32)
+            for k in range(sizes.width):
+                slot = k * rows + tid
+                row, channel = slot // sizes.width, slot % sizes.width
+                tile[row, channel] = x[qd.min(first + row, sizes.nodes - 1), b, channel]
+            qd.simt.block.sync()
+            mean = qd.f32(0.0)
+            for block in range(sizes.width // sizes.norm_unroll):
+                for j in qd.static(range(sizes.norm_unroll)):
+                    c = block * sizes.norm_unroll + j
+                    mean = mean + tile[tid, c]
+            mean = mean / width_f
+            var = qd.f32(0.0)
+            for block in range(sizes.width // sizes.norm_unroll):
+                for j in qd.static(range(sizes.norm_unroll)):
+                    c = block * sizes.norm_unroll + j
+                    d = tile[tid, c] - mean
+                    var = var + d * d
+            rstd = qd.f32(1.0) / qd.sqrt(var / width_f + eps)
+            for block in range(sizes.width // sizes.norm_unroll):
+                for j in qd.static(range(sizes.norm_unroll)):
+                    c = block * sizes.norm_unroll + j
+                    tile[tid, c] = (tile[tid, c] - mean) * rstd * gain[c] + bias[c]
+            qd.simt.block.sync()
+            for k in range(sizes.width):
+                slot = k * rows + tid
+                row, channel = slot // sizes.width, slot % sizes.width
+                if first + row < sizes.nodes:
+                    y[first + row, b, channel] = tile[row, channel]
+    else:
+        for i, b in qd.ndrange(sizes.nodes, sizes.envs):
+            mean = qd.f32(0.0)
+            for block in range(sizes.width // sizes.norm_unroll):
+                for j in qd.static(range(sizes.norm_unroll)):
+                    c = block * sizes.norm_unroll + j
+                    mean = mean + x[i, b, c]
+            mean = mean / width_f
+            var = qd.f32(0.0)
+            for block in range(sizes.width // sizes.norm_unroll):
+                for j in qd.static(range(sizes.norm_unroll)):
+                    c = block * sizes.norm_unroll + j
+                    d = x[i, b, c] - mean
+                    var = var + d * d
+            rstd = qd.f32(1.0) / qd.sqrt(var / width_f + eps)
+            for block in range(sizes.width // sizes.norm_unroll):
+                for j in qd.static(range(sizes.norm_unroll)):
+                    c = block * sizes.norm_unroll + j
+                    y[i, b, c] = (x[i, b, c] - mean) * rstd * gain[c] + bias[c]
 
 
 @qd.func
@@ -555,6 +596,7 @@ class NedoNetwork:
             columns=6 if wide else (3 if tiled else 1),
             unroll=2 if wide else (4 if tiled else 1),
             norm_unroll=8 if rows > 1 else 1,
+            norm_rows=32 if rows > 1 else 0,
             vectors=settings["vector_size"],
             scales=settings["scale_size"],
             log_reciprocal=settings["scale_response"] == "log_reciprocal",

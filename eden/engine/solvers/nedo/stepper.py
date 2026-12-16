@@ -1021,6 +1021,7 @@ class NedoLearnedStepper(NedoStepper):
         self.rigid: NedoRigidStep | None = None
         self._shape_contacts = False
         self._scatter_contacts = False
+        self._distance_bins = False
         self.network_backend: str | None = None
         self.precision: str | None = None
         self._network = None
@@ -1115,6 +1116,7 @@ class NedoLearnedStepper(NedoStepper):
                 counting=options.collision_backend == "counting",
                 standalone=standalone and options.contact_penalty == "cubic",
                 scatter=self._scatter_contacts,
+                distance_bins=self._distance_bins,
             )
         self.truncation = Truncation(
             solver.n_particles,

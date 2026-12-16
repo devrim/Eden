@@ -37,8 +37,9 @@ def genesis_on_cuda():
 
 
 @pytest.mark.parametrize("interval", [None, 2])
-def test_coupled_triton_replay(recorded, weights, interval):  # noqa: F811
-    check_coupled_replay(recorded, weights, interval, "counting", network_backend="triton", precision="fp16")
+@pytest.mark.parametrize("bins", [False, True])
+def test_coupled_triton_replay(recorded, weights, interval, bins):  # noqa: F811
+    check_coupled_replay(recorded, weights, interval, "counting", bins=bins, network_backend="triton", precision="fp16")
 
 
 def _inputs(topology, seed: int) -> tuple[torch.Tensor, torch.Tensor]:

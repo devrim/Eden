@@ -240,6 +240,48 @@ def analyze(path: Path) -> dict:
     }
 
 
+def timeline(path: Path, steps: int) -> dict:
+    """Summarize a single-GPU nsys capture made with --cuda-graph-trace=node.
+
+    Capture exactly the requested number of warmed steps. The span runs from
+    first kernel start to last kernel end. Gaps can include copies and waits.
+    No NVTX attribution is needed, so upstream and Eden use the same analysis.
+    """
+    if steps < 1:
+        raise ValueError("Supply the number of captured steps (at least one).")
+    durations = defaultdict(int)
+    count = busy = 0
+    first = last = device = None
+    with sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True) as db:
+        names = _strings(db)
+        for start, end, name, gpu in db.execute(
+            "SELECT start, end, shortName, deviceId FROM CUPTI_ACTIVITY_KIND_KERNEL ORDER BY start"
+        ):
+            if first is None:
+                first = last = start
+                device = gpu
+            if device != gpu:
+                raise ValueError("Use a single GPU for the captured steps.")
+            # The stream with the last start need not have the last end.
+            busy += max(0, end - max(last, start))
+            last = max(end, last)
+            durations[names[name]] += end - start
+            count += 1
+    if not count:
+        raise ValueError("No kernel events found. Capture with --cuda-graph-trace=node.")
+    unit = steps * 1e6
+    return {
+        "steps": steps,
+        "kernels_per_step": count / steps,
+        "span_ms_per_step": (last - first) / unit,
+        "kernel_busy_ms_per_step": busy / unit,
+        "gap_ms_per_step": (last - first - busy) / unit,
+        "kernel_ms_per_step_including_overlap": {
+            name: total / unit for name, total in sorted(durations.items(), key=lambda item: -item[1])
+        },
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -255,11 +297,15 @@ def main() -> None:
     analyze_parser = sub.add_parser("analyze")
     analyze_parser.add_argument("sqlite", type=Path)
     analyze_parser.add_argument("--out", type=Path)
+    timeline_parser = sub.add_parser("timeline", help="Kernel coverage of a warmed, single-GPU capture")
+    timeline_parser.add_argument("sqlite", type=Path)
+    timeline_parser.add_argument("--steps", type=int, required=True)
+    timeline_parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.command == "run":
         run(args.scene, args.steps, args.hang_cells, args.envs, untracked=args.untracked, warmup=args.warmup)
     else:
-        result = analyze(args.sqlite)
+        result = timeline(args.sqlite, args.steps) if args.command == "timeline" else analyze(args.sqlite)
         text = json.dumps(result, indent=1)
         if args.out:
             args.out.write_text(text)

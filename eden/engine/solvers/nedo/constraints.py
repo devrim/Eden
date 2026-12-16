@@ -1,5 +1,7 @@
 """Finite-stiffness garment seams and material points on animated body triangles."""
 
+from dataclasses import dataclass
+
 import numpy as np
 import quadrants as qd
 from scipy import sparse
@@ -50,7 +52,6 @@ def stitched_topology(model, rings, seams, ratios):
     )
 
 
-@qd.kernel
 def _seam_force(
     pos: qd.Tensor,
     out: qd.Tensor,
@@ -80,7 +81,6 @@ def _seam_force(
         out[v, 0] += force
 
 
-@qd.kernel
 def _attachment_force(
     pos: qd.Tensor,
     body: qd.Tensor,
@@ -105,6 +105,22 @@ def _attachment_force(
             target += offset[r, 0] * u + offset[r, 1] * n.cross(u) + offset[r, 2] * n
             force += stiffness * (target - pos[v, 0])
         out[v, 0] += force
+
+
+func_seam_force = qd.func(_seam_force)
+func_attachment_force = qd.func(_attachment_force)
+_seam_force = qd.kernel(_seam_force)
+_attachment_force = qd.kernel(_attachment_force)
+
+
+@dataclass(frozen=True)
+class ConstraintRows:
+    vertices: qd.Tensor
+    ptr: qd.Tensor
+    first: qd.Tensor
+    second: qd.Tensor
+    third: qd.Tensor
+    stiffness: qd.f32
 
 
 class GarmentConstraints:
@@ -161,6 +177,18 @@ class GarmentConstraints:
                 tensor(offset[order]),
                 float(plan["attachment_stiffness"]),
             )
+
+    def graph_rows(self):
+        # Absent constraints are specialized away. Supply a valid unused
+        # tensor for each field so the graph signature stays fixed.
+        empty = _array(qd.i32, (1,))
+        unused = ConstraintRows(empty, empty, empty, empty, empty, 0.0)
+        return (
+            self.seam is not None,
+            ConstraintRows(*self.seam) if self.seam is not None else unused,
+            self.attachment is not None,
+            ConstraintRows(*self.attachment) if self.attachment is not None else unused,
+        )
 
     def apply(self, pos, body, out):
         if self.seam is not None:
