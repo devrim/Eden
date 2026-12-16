@@ -405,6 +405,27 @@ def _edge_bounds(
 
 
 @qd.func
+def _triangle_bounds(
+    topology: NedoSelfContactTopology, pairs: NedoSelfContactPairs, origin: qd.template(), delta: qd.template(), t, b
+):
+    i, j, k = topology.tri_indices[t, 0], topology.tri_indices[t, 1], topology.tri_indices[t, 2]
+    x, y, z = origin[i, b], origin[j, b], origin[k, b]
+    lo, hi = qd.min(x, qd.min(y, z)), qd.max(x, qd.max(y, z))
+    move2 = qd.max(delta[i, b].norm_sqr(), qd.max(delta[j, b].norm_sqr(), delta[k, b].norm_sqr()))
+    scale = qd.max(qd.f32(1.0), qd.max(-lo, hi).max())
+    pairs.tri_lower[t, b] = qd.Vector([lo[0], lo[1], lo[2], move2])
+    pairs.tri_upper[t, b] = qd.Vector([hi[0], hi[1], hi[2], scale])
+
+
+@qd.func
+def _triangle_overlap(pairs: NedoSelfContactPairs, x, dx, t, b):
+    lo, hi = pairs.tri_lower[t, b], pairs.tri_upper[t, b]
+    scale = qd.max(qd.abs(x).max(), hi[3])
+    eps = func_dat_separation_epsilon(scale)
+    return _swept_overlap(x, x, lo.xyz, hi.xyz, dx.norm_sqr(), lo[3], scale, eps)
+
+
+@qd.func
 def _edge_overlap(pairs: NedoSelfContactPairs, e, f, b):
     lo, hi = pairs.dat_lower[e, b], pairs.dat_upper[e, b]
     other_lo, other_hi = pairs.dat_lower[f, b], pairs.dat_upper[f, b]
@@ -439,9 +460,12 @@ def func_planar_truncation_from(
 
     if qd.static(sizes.scatter):
         # Origins and proposals change even when the contact list is reused.
-        for e, b in qd.ndrange(sizes.edges, sizes.envs):
+        for i, b in qd.ndrange(qd.static(max(sizes.edges, sizes.tris)), sizes.envs):
             if _trunc_env_active(masked, active_envs, b):
-                _edge_bounds(topology, pairs, origin, delta, e, b)
+                if i < sizes.edges:
+                    _edge_bounds(topology, pairs, origin, delta, i, b)
+                if i < sizes.tris:
+                    _triangle_bounds(topology, pairs, origin, delta, i, b)
 
     # Thread j of an environment holds edge-edge slot j and vertex-triangle slot j: the loop spans the larger slot
     # count, never more than ee_edge or vt_tri holds, so its i32 bound fits wherever those arrays do (the sum of
@@ -500,42 +524,46 @@ def func_planar_truncation_from(
                 k = j % sizes.vt_lanes
                 while k < qd.min(pairs.vt_count[v, b], sizes.vt_capacity):
                     tri = func_partner(pairs.vt_tri, pairs.vt_offset, sizes.vt_stride, sizes.counting, v, k, b)
-                    ta = topology.tri_indices[tri, 0]
-                    tb = topology.tri_indices[tri, 1]
-                    tc = topology.tri_indices[tri, 2]
-                    x = origin[v, b]
-                    t1 = origin[ta, b]
-                    t2 = origin[tb, b]
-                    t3 = origin[tc, b]
-                    dx = delta[v, b]
-                    d1 = delta[ta, b]
-                    d2 = delta[tb, b]
-                    d3 = delta[tc, b]
-                    # create_vertex_triangle_division_plane_closest_pt (NW/pk:2195-2231): n points toward the vertex
-                    scale = _coordinate_scale(x, t1, t2, t3)
-                    eps = func_dat_separation_epsilon(scale)
-                    check = True
-                    if qd.static(sizes.standalone and sizes.counting):
-                        check = _swept_overlap(
-                            x,
-                            x,
-                            qd.min(t1, qd.min(t2, t3)),
-                            qd.max(t1, qd.max(t2, t3)),
-                            dx.norm_sqr(),
-                            qd.max(d1.norm_sqr(), qd.max(d2.norm_sqr(), d3.norm_sqr())),
-                            scale,
-                            eps,
-                        )
-                    if check:
-                        valid, n, triangle_support, gap = func_vertex_triangle_separator(x, t1, t2, t3, eps)
-                        if valid:
-                            approach_v = qd.max(-n.dot(dx), qd.f32(0.0))
-                            approach_t = qd.max(qd.max(qd.max(n.dot(d1), n.dot(d2)), n.dot(d3)), qd.f32(0.0))
-                            d = func_place_division_plane(n, triangle_support, gap, approach_v, approach_t, eps)
-                            _lower_t(ts_bits, v, b, func_planar_t(x, dx, n, d, gamma, eps))
-                            _lower_t(ts_bits, ta, b, func_planar_t(t1, d1, -n, d, gamma, eps))
-                            _lower_t(ts_bits, tb, b, func_planar_t(t2, d2, -n, d, gamma, eps))
-                            _lower_t(ts_bits, tc, b, func_planar_t(t3, d3, -n, d, gamma, eps))
+                    candidate = True
+                    if qd.static(sizes.scatter):
+                        candidate = _triangle_overlap(pairs, origin[v, b], delta[v, b], tri, b)
+                    if candidate:
+                        ta = topology.tri_indices[tri, 0]
+                        tb = topology.tri_indices[tri, 1]
+                        tc = topology.tri_indices[tri, 2]
+                        x = origin[v, b]
+                        t1 = origin[ta, b]
+                        t2 = origin[tb, b]
+                        t3 = origin[tc, b]
+                        dx = delta[v, b]
+                        d1 = delta[ta, b]
+                        d2 = delta[tb, b]
+                        d3 = delta[tc, b]
+                        # create_vertex_triangle_division_plane_closest_pt (NW/pk:2195-2231): n points toward the vertex
+                        scale = _coordinate_scale(x, t1, t2, t3)
+                        eps = func_dat_separation_epsilon(scale)
+                        check = True
+                        if qd.static(sizes.standalone and sizes.counting and not sizes.scatter):
+                            check = _swept_overlap(
+                                x,
+                                x,
+                                qd.min(t1, qd.min(t2, t3)),
+                                qd.max(t1, qd.max(t2, t3)),
+                                dx.norm_sqr(),
+                                qd.max(d1.norm_sqr(), qd.max(d2.norm_sqr(), d3.norm_sqr())),
+                                scale,
+                                eps,
+                            )
+                        if check:
+                            valid, n, triangle_support, gap = func_vertex_triangle_separator(x, t1, t2, t3, eps)
+                            if valid:
+                                approach_v = qd.max(-n.dot(dx), qd.f32(0.0))
+                                approach_t = qd.max(qd.max(qd.max(n.dot(d1), n.dot(d2)), n.dot(d3)), qd.f32(0.0))
+                                d = func_place_division_plane(n, triangle_support, gap, approach_v, approach_t, eps)
+                                _lower_t(ts_bits, v, b, func_planar_t(x, dx, n, d, gamma, eps))
+                                _lower_t(ts_bits, ta, b, func_planar_t(t1, d1, -n, d, gamma, eps))
+                                _lower_t(ts_bits, tb, b, func_planar_t(t2, d2, -n, d, gamma, eps))
+                                _lower_t(ts_bits, tc, b, func_planar_t(t3, d3, -n, d, gamma, eps))
                     k += sizes.vt_lanes
 
 

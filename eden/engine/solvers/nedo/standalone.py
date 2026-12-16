@@ -118,6 +118,15 @@ class Example:
         if backend == "counting":
             capacity = min(capacity, 256)
         vt, ee = _contact_capacities(c, self.mesh, min(128, capacity) if compact else capacity)
+        # Coupled scatter needs no triangle reverse index. Spend its former
+        # storage on direct VT rows so dense folds avoid a second search.
+        if (
+            backend == "counting"
+            and not compact
+            and self.plan.get("deformable_body") not in (None, False)
+            and not overrides.get("rest_shape_contact_exclusion_radius", c.get("rest_exclusion_radius", 0))
+        ):
+            vt = max(vt, 2 * capacity)
         modes = {"adaptive": "inertia-adaptive", "gravity": "inertia-full", "inertial": "inertia-velocity-only"}
         mode = c.get("initialization", "adaptive")
         if mode not in modes:

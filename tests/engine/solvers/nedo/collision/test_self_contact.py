@@ -1110,3 +1110,26 @@ def test_scatter_bounds_follow_each_proposal():
             proposals.append(result.to_numpy())
         trajectories.append(proposals)
     np.testing.assert_array_equal(*trajectories)
+
+
+def test_scatter_force_bounds_follow_current_pose():
+    """The same contact list can leave and re-enter the force band without a new query."""
+    model = _two_sheets()
+    topology = SelfContactTopology.from_model(model)
+    x = model.particle_q
+    origin = _positions(x)
+    forces = []
+    for scatter in (False, True):
+        sc = SelfContact(topology, 1, margin=0.005, gap=0.012, standalone=True, counting=True, scatter=scatter)
+        sc.detect(origin)
+        out = _array(vec3, (model.particle_count, 1))
+        samples = []
+        for dz in (0.004, 0.0, 0.004):
+            pose = x.copy()
+            pose[9:, 2] += dz
+            sc.force(_positions(pose), origin, out, dt=1 / 300, ke=1000, kd=0, mu=0.6, friction_epsilon=0.01)
+            samples.append(out.to_numpy())
+        forces.append(samples)
+    assert not forces[0][0].any()
+    assert np.linalg.norm(forces[0][1]) > 0
+    np.testing.assert_allclose(*forces, rtol=2e-6, atol=2e-6)

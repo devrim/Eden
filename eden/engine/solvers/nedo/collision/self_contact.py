@@ -551,6 +551,8 @@ class NedoSelfContactPairs(Data, kind=DataKind.SCRATCH):
     # components hold the maximum squared motion and coordinate scale.
     dat_lower: qd.Tensor = field((qd.f32, 4), shape=(CONTACT_EDGES, ENVS))
     dat_upper: qd.Tensor = field((qd.f32, 4), shape=(CONTACT_EDGES, ENVS))
+    tri_lower: qd.Tensor = field((qd.f32, 4), shape=(CONTACT_TRIS, ENVS))
+    tri_upper: qd.Tensor = field((qd.f32, 4), shape=(CONTACT_TRIS, ENVS))
     vt_tri: qd.Tensor = field(qd.i32, shape=(PARTICLES, VT_SLOTS, ENVS), oversize_hint=SLOT_OVERSIZE_HINT)
     vt_count: qd.Tensor = field(qd.i32, shape=(PARTICLES, ENVS))
     vt_min_dist: qd.Tensor = field(qd.f32, shape=(PARTICLES, ENVS))
@@ -1530,8 +1532,9 @@ def func_detect_prepare(
                 pairs.ee_repack[b] = 0
                 pairs.tri_extent_bits[b] = 0
                 pairs.edge_extent_bits[b] = 0
-            if i < sizes.tris:
-                pairs.tri_rev_count[i, b] = 0
+            if qd.static(not sizes.scatter):  # noqa: SIM102 -- omit the unused scatter array at compile time
+                if i < sizes.tris:
+                    pairs.tri_rev_count[i, b] = 0
             if qd.static(sizes.grid):
                 if i < sizes.tri_buckets:
                     pairs.tri_bucket_count[i, b] = 0
@@ -2748,10 +2751,15 @@ class SelfContact:
             sizes=pair_sizes,
             env_first=False,
             unused={
+                NedoSelfContactPairs.tri_rev: scatter,
+                NedoSelfContactPairs.tri_rev_count: scatter,
+                NedoSelfContactPairs.tri_rev_offsets: scatter,
                 NedoSelfContactPairs.vt_force: gather,
                 NedoSelfContactPairs.ee_force: gather,
                 NedoSelfContactPairs.dat_lower: not scatter,
                 NedoSelfContactPairs.dat_upper: not scatter,
+                NedoSelfContactPairs.tri_lower: not scatter,
+                NedoSelfContactPairs.tri_upper: not scatter,
             },
         )
         for name in (

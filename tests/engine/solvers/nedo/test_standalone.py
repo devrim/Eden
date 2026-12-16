@@ -273,6 +273,9 @@ def test_coupled_body(recorded, weights, regularization):
     try:
         db = motion.deformable
         assert db.joint.contacts.sizes.bilateral
+        assert motion.self_contact.sizes.scatter
+        assert motion.self_contact.sizes.vt_stride == motion.self_contact.sizes.ee_stride
+        assert db.joint.contacts.sizes.vt_stride == motion.self_contact.sizes.vt_stride
         assert db.joint.contacts.query_radius == pytest.approx(0.024)
         assert not scene.nedo_solver.options.reuse_contacts
         motion.set_target(box.vertices + [0, 0, 0.007])
