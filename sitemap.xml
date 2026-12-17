@@ -2,474 +2,474 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/configs/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/constants/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/datasets/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/engine/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/entities/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/envs/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/learning/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/managers/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/motion_reference/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/deployment/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/grasp-sampling/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/motion-optimization/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/motion-planning/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/policies/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/pose-estimation/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/retargeting/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/scripted-demos/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/sysid/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/teleop/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/extensions/visualization/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/actuators/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/entities/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/envs/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/learning/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/managers/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/materials/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/robots/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/scenes/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/sensors/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/splat/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/options/surfaces/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/actions/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/catalog/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/commands/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/curricula/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/events/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/metrics/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/modifiers/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/observations/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/recorders/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/rewards/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/terms/terminations/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/utils/cli/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/utils/core/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/utils/devices/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/utils/io/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/utils/math/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/utils/rendering/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/api/utils/robotics/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/contributing/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/contributing/docs/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/examples/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/getting-started/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/getting-started/assets/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/getting-started/concepts/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/getting-started/first-task/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/getting-started/installation/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/getting-started/quickstart/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/getting-started/troubleshooting/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/actions/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/commands/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/curricula/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/datasets-and-recording/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/ddp/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/deployment-hardware/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/deployment/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/dex-retargeting/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/engine-addons/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/entities/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/environments/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/error-messages/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/events/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/extending-policies/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/grasp-sampling/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/metrics-and-recorders/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/motion-datasets/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/motion-tracking/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/observations/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/physics/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/planning-and-sysid/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/policy-export/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/policy-porting/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/policy-zoo/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/pose-estimation/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/remote-policies/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/retargeting/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/rewards-and-terminations/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/rl-libraries/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/robots/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/scenes-and-terrains/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/scripted-demos/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/sensors-and-rendering/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/task-config/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/task-mods/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/tcrs-terrain-adaptation/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/teleoperation/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/terms/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/testing/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/training-runs/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/guides/velocity-tracking/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/reference/cli/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/reference/environment-variables/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/art/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/libero/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/locomotion/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/manipulation/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/mochi/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/motion-tracking/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/polaris/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/robosuite/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/simpler/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://embodied-ai-nexus.github.io/Eden/tasks/whiteboard/</loc>
-         <lastmod>2026-12-13</lastmod>
+         <lastmod>2026-12-17</lastmod>
     </url>
 </urlset>
