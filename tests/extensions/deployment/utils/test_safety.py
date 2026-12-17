@@ -269,6 +269,30 @@ def test_every_limit_crossed_on_the_stopping_tick_is_named(deploy, arm_env):
     assert "outside box 'bench'" in str(exc.value)
 
 
+@pytest.mark.parametrize("bad_target", [[float("nan"), 0.0], [0.0, float("inf")]])
+def test_a_non_finite_policy_target_stops_before_sending(deploy, bad_target):
+    """A NaN or inf target must never reach ``send_payload``."""
+    dep = deploy()
+    start_policy(dep)
+    sent_before = len(dep.sent)
+
+    with pytest.raises(DeployStop, match="the policy's target is not finite"):
+        drive(dep, bad_target)
+
+    assert len(dep.sent) == sent_before
+
+
+def test_a_non_finite_joint_reading_stops_the_run_while_moving(deploy):
+    dep = deploy(max_dofs_tracking_error=0.1)
+    start_policy(dep)
+    dep.readings.append(robot_state(2, dofs_pos=[float("nan"), 0.0]))
+
+    with pytest.raises(DeployStop, match=r"joint reading is not finite \('j1'=nan\)"):
+        drive(dep, [0.0, 0.0])
+
+    assert dep.state.extra["safety.stopped"][0] == 1.0
+
+
 # ---------------------------------------------------------------------------
 # a misnamed joint, link or entity raises when the deployment is built
 # ---------------------------------------------------------------------------
@@ -294,13 +318,23 @@ def test_a_name_or_margin_the_robot_cannot_take_raises_at_construction(arm_env, 
 @pytest.mark.parametrize(
     "build, match",
     [
-        (lambda: DeploySafetyOptions(dofs_pos_margin=float("nan")), "dofs_pos_margin must be >= 0, got nan"),
-        (lambda: DeploySafetyOptions(limit_excess_tolerance=float("nan")), "limit_excess_tolerance must be >= 0"),
-        (lambda: LinkBoxOptions(links=("link2",), upper=(None, None, float("nan"))), "z bound is NaN"),
+        (lambda: DeploySafetyOptions(dofs_pos_margin=float("nan")), "dofs_pos_margin must be finite and >= 0, got nan"),
+        (lambda: DeploySafetyOptions(dofs_pos_margin=float("inf")), "dofs_pos_margin must be finite and >= 0, got inf"),
+        (
+            lambda: DeploySafetyOptions(limit_excess_tolerance=float("nan")),
+            "limit_excess_tolerance must be finite and >= 0",
+        ),
+        (lambda: DeploySafetyOptions(max_read_interval_s=float("inf")), "max_read_interval_s must be finite and > 0"),
+        (
+            lambda: DeploySafetyOptions(max_dofs_step_from_sent=float("inf")),
+            "max_dofs_step_from_sent must be finite and > 0",
+        ),
+        (lambda: LinkBoxOptions(links=("link2",), upper=(None, None, float("nan"))), "z bound is not finite"),
+        (lambda: LinkBoxOptions(links=("link2",), lower=(float("inf"), None, None)), "x bound is not finite"),
     ],
 )
-def test_a_nan_limit_is_refused(build, match):
-    """NaN compares False both ways, so a check written as ``< 0`` would let it through to the clamp."""
+def test_a_non_finite_limit_is_refused(build, match):
+    """NaN compares False both ways and inf turns unlimited bounds into NaN or mis-formatted 'open' bounds."""
     with pytest.raises(ValueError, match=match):
         build()
 

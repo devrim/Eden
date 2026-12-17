@@ -1575,6 +1575,7 @@ def test_safety_options_read_the_same_from_yaml_and_json(tmp_path):
     [
         ("dofs_pos_margins: 0.1\n", "Did you mean 'dofs_pos_margin'"),
         ("- 0.1\n", "holds a list, not a mapping"),
+        ("1: 0.1\n", "keywords must be strings"),
         (None, "no such file"),
     ],
 )

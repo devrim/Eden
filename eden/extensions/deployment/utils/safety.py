@@ -53,6 +53,10 @@ def _per_dof(value: float | dict[str, float] | None, dofs_name: Sequence[str], f
     return resolved
 
 
+class NonFiniteTargetError(ValueError):
+    """Raised by :meth:`SafetyLayer.filter` when a policy target (or filtered output) is NaN or infinite."""
+
+
 def _fmt(vector: np.ndarray) -> str:
     return "(" + ", ".join("open" if not np.isfinite(v) else f"{v:.3f}" for v in vector) + ")"
 
@@ -186,10 +190,14 @@ class SafetyLayer:
         Each bound applies to the result of the one before, so the range clamp wins over both caps and the measured
         cap over the send cap. Call it on the ticks the policy drives, and only then: the hold, the INIT ramp, the
         START tick and the stand ramp send the state machine's own commands. Returns a new array; ``target`` is left
-        as it was.
+        as it was. Raises :class:`NonFiniteTargetError` if the target or filtered output contains ``NaN`` or ``inf``.
         """
         raw = np.array(target, dtype=np.float64)
         self._raw = raw
+        if not np.isfinite(raw).all():
+            bad = np.flatnonzero(~np.isfinite(raw))
+            details = ", ".join(f"'{self.dofs_name[i]}'={raw[i]}" for i in bad)
+            raise NonFiniteTargetError(f"the policy's target is not finite ({details})")
         self._excess = np.maximum(np.maximum(self.lower - raw, raw - self.upper), 0.0)
         past = bool((self._excess > self.options.limit_excess_tolerance).any())
         self._excess_ticks = self._excess_ticks + 1 if past else 0
@@ -199,7 +207,12 @@ class SafetyLayer:
         if self.step_from_measured is not None and measured is not None:
             measured = np.asarray(measured, dtype=np.float64)
             out = np.clip(out, measured - self.step_from_measured, measured + self.step_from_measured)
-        return np.clip(out, self.clamp_lower, self.clamp_upper)
+        out = np.clip(out, self.clamp_lower, self.clamp_upper)
+        if not np.isfinite(out).all():
+            bad = np.flatnonzero(~np.isfinite(out))
+            details = ", ".join(f"'{self.dofs_name[i]}'={out[i]}" for i in bad)
+            raise NonFiniteTargetError(f"the filtered target is not finite ({details})")
+        return out
 
     def sent(self, dofs_pos: np.ndarray) -> None:
         """Note the joint targets that went out this tick, whoever sent them (hold, INIT ramp or policy)."""
@@ -226,11 +239,19 @@ class SafetyLayer:
         self._last_read_time = now
         self._was_moving = moving
 
+        measured = np.asarray(state.dofs_pos, dtype=np.float64)
+        bad_pos = np.flatnonzero(~np.isfinite(measured))
+        if moving and bad_pos.size:
+            details = ", ".join(f"'{self.dofs_name[i]}'={measured[i]}" for i in bad_pos)
+            crossed.append(f"joint reading is not finite ({details})")
+
         tracking = nan_dofs
         if self._last_sent is not None:
-            tracking = np.abs(np.asarray(state.dofs_pos, dtype=np.float64) - self._last_sent)
+            tracking = np.abs(measured - self._last_sent)
             if moving and self.max_tracking_error is not None:
-                over = np.flatnonzero(tracking > self.max_tracking_error)
+                over = np.flatnonzero(
+                    np.isfinite(measured) & (~np.isfinite(tracking) | (tracking > self.max_tracking_error))
+                )
                 if over.size:
                     worst = over[np.argmax(tracking[over] - self.max_tracking_error[over])]
                     crossed.append(
@@ -255,8 +276,16 @@ class SafetyLayer:
             pos = self.entities[box.entity_name].get_links_pos(box.links_idx_local)
             pos = np.asarray(pos.detach().cpu().numpy(), dtype=np.float64).reshape(len(box.links_idx_local), 3)
             margin = np.minimum(pos - box.lower, box.upper - pos)  # metres inside the box per link and axis
-            state.extra[f"safety.box.{box.name}"] = np.array([margin.min()])
-            if moving and margin.min() < 0.0:
+            non_finite_pos = ~np.isfinite(pos).all(axis=1)
+            min_margin = np.nan if non_finite_pos.any() else float(margin.min())
+            state.extra[f"safety.box.{box.name}"] = np.array([min_margin])
+            if moving and non_finite_pos.any():
+                link = int(np.flatnonzero(non_finite_pos)[0])
+                crossed.append(
+                    f"link '{box.links_name[link]}' of '{box.entity_name}' has non-finite position "
+                    f"({pos[link, 0]}, {pos[link, 1]}, {pos[link, 2]}) m for box '{box.name}'"
+                )
+            elif moving and min_margin < 0.0:
                 link = int(np.argmin(margin.min(axis=1)))
                 crossed.append(
                     f"link '{box.links_name[link]}' of '{box.entity_name}' at {_fmt(pos[link])} m is outside box "

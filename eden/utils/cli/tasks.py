@@ -3151,7 +3151,7 @@ def _load_safety_options(path: str):
         )
     try:
         return DeploySafetyOptions(**data)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         sys.exit(f"--safety {path}: {exc}")
 
 

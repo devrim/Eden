@@ -18,7 +18,7 @@ from eden.utils.registry import Registry
 from eden.utils.string import first_few, resolve_matching_names_values
 from eden.extensions.deployment.utils.rate import RateLimiter
 from eden.extensions.deployment.utils.record import StreamingRecorder
-from eden.extensions.deployment.utils.safety import SafetyLayer
+from eden.extensions.deployment.utils.safety import NonFiniteTargetError, SafetyLayer
 from eden.extensions.deployment.utils.state import RobotCommand, RobotState, RobotStateEntity
 
 
@@ -1247,11 +1247,7 @@ class DeploymentBase(ConfigurableMixin[DeploymentOptions], ABC):
         """The scene entities this deployment syncs from its readings, the deployed robot first: what a box can watch."""
         return [self.entity_name]
 
-    def _check_safety(self, phase: str, *, filtered: bool) -> None:
-        """Run the safety layer's check on this tick's synced reading; raise :class:`DeployStop` if a limit was crossed."""
-        crossed = self._safety.check(self.state, moving=phase != "hold", filtered=filtered)
-        if not crossed:
-            return
+    def _raise_safety_stop(self, phase: str, crossed: list[str]) -> None:
         message = (
             f"Safety stop while {_TICK_PHASE_LABELS[phase]} moved the robot: {'; '.join(crossed)}. The run ends here and close() "
             "settles the robot. With --debug_record, the x_safety.* channels hold every tick's values. A limit that "
@@ -1259,6 +1255,12 @@ class DeploymentBase(ConfigurableMixin[DeploymentOptions], ABC):
             "robot past it."
         )
         raise DeployStop(message)  # _deploy_control_loop logs it before close()
+
+    def _check_safety(self, phase: str, *, filtered: bool) -> None:
+        """Run the safety layer's check on this tick's synced reading; raise :class:`DeployStop` if a limit was crossed."""
+        crossed = self._safety.check(self.state, moving=phase != "hold", filtered=filtered)
+        if crossed:
+            self._raise_safety_stop(phase, crossed)
 
     def _resolve_control_dt(self) -> float:
         if self.control_dt is not None:
@@ -2221,9 +2223,12 @@ class DeploymentBase(ConfigurableMixin[DeploymentOptions], ABC):
         filtered = payload is not None and self._tick_phase == "policy" and self._safety is not None
         if filtered:
             # A new array: ``action_to_payload`` hands out a view of the deployment's own target buffer.
-            payload.dofs_pos = self._safety.filter(
-                payload.dofs_pos, None if self.state is None else self.state.dofs_pos
-            )
+            try:
+                payload.dofs_pos = self._safety.filter(
+                    payload.dofs_pos, None if self.state is None else self.state.dofs_pos
+                )
+            except NonFiniteTargetError as exc:
+                self._raise_safety_stop(self._tick_phase, [str(exc)])
         if payload is not None:
             self._sending_hold = not driven
             try:

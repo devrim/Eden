@@ -80,8 +80,10 @@ class LinkBoxOptions(ConfigurableOptions):
         if not self.links:
             raise ValueError("LinkBoxOptions.links is empty, so the box would check nothing. Name at least one link.")
         for axis, low, high in zip("xyz", self.lower, self.upper):
-            if any(v is not None and math.isnan(v) for v in (low, high)):
-                raise ValueError(f"LinkBoxOptions: {axis} bound is NaN (lower {low}, upper {high}); use None for open.")
+            if any(v is not None and not math.isfinite(v) for v in (low, high)):
+                raise ValueError(
+                    f"LinkBoxOptions: {axis} bound is not finite (lower {low}, upper {high}); use None for open."
+                )
             if low is not None and high is not None and low > high:
                 raise ValueError(
                     f"LinkBoxOptions: lower {axis} = {low} is above upper {axis} = {high}, so no position is inside."
@@ -145,28 +147,33 @@ class DeploySafetyOptions(ConfigurableOptions):
 
     @model_validator(mode="after")
     def _check_limits(self) -> DeploySafetyOptions:
-        if not self.dofs_pos_margin >= 0.0:  # NaN fails this too
-            raise ValueError(f"DeploySafetyOptions.dofs_pos_margin must be >= 0, got {self.dofs_pos_margin}.")
-        if not self.limit_excess_tolerance >= 0.0:
+        if not (math.isfinite(self.dofs_pos_margin) and self.dofs_pos_margin >= 0.0):
             raise ValueError(
-                f"DeploySafetyOptions.limit_excess_tolerance must be >= 0, got {self.limit_excess_tolerance}."
+                f"DeploySafetyOptions.dofs_pos_margin must be finite and >= 0, got {self.dofs_pos_margin}."
+            )
+        if not (math.isfinite(self.limit_excess_tolerance) and self.limit_excess_tolerance >= 0.0):
+            raise ValueError(
+                f"DeploySafetyOptions.limit_excess_tolerance must be finite and >= 0, got "
+                f"{self.limit_excess_tolerance}."
             )
         if self.limit_excess_steps is not None and self.limit_excess_steps < 1:
             raise ValueError(
                 f"DeploySafetyOptions.limit_excess_steps must be >= 1, or None to turn it off; got "
                 f"{self.limit_excess_steps}."
             )
-        if self.max_read_interval_s is not None and not self.max_read_interval_s > 0.0:
+        if self.max_read_interval_s is not None and not (
+            math.isfinite(self.max_read_interval_s) and self.max_read_interval_s > 0.0
+        ):
             raise ValueError(
-                f"DeploySafetyOptions.max_read_interval_s must be > 0, or None to turn it off; got "
+                f"DeploySafetyOptions.max_read_interval_s must be finite and > 0, or None to turn it off; got "
                 f"{self.max_read_interval_s}."
             )
         for field in ("max_dofs_step_from_measured", "max_dofs_step_from_sent", "max_dofs_tracking_error"):
             value = getattr(self, field)
             values = value.values() if isinstance(value, dict) else () if value is None else (value,)
-            if bad := [v for v in values if not v > 0.0]:
+            if bad := [v for v in values if not (math.isfinite(v) and v > 0.0)]:
                 raise ValueError(
-                    f"DeploySafetyOptions.{field} must be > 0 on every joint it names (leave a joint out to not limit "
-                    f"it, or set the field to None to turn it off); got {bad} in {value!r}."
+                    f"DeploySafetyOptions.{field} must be finite and > 0 on every joint it names (leave a joint out "
+                    f"to not limit it, or set the field to None to turn it off); got {bad} in {value!r}."
                 )
         return self
