@@ -1,5 +1,6 @@
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
+from genesis.constants import STRUCTURE
 from genesis.typing import NonNegativeFloat, PositiveFloat, ValidFloat
 from pydantic import Field
 
@@ -46,6 +47,9 @@ class Elastic(Base["MochiSoftEntity"]):
         Default is "auto".
     """
 
+    # Drawn as a mesh the simulated vertices move, whose connectivity never changes (see `Material.structure`)
+    structure: ClassVar[STRUCTURE] = STRUCTURE.DEFORMABLE
+
     E: PositiveFloat = 1e5
     nu: Annotated[ValidFloat, Field(gt=-1.0, lt=0.5)] = 0.45
     rho: PositiveFloat = 1000.0
@@ -54,11 +58,13 @@ class Elastic(Base["MochiSoftEntity"]):
     stiffness_damping: NonNegativeFloat = 0.0
     collider_type: SoftColliderType = "auto"
 
-    # Lame parameters, derived from E and nu.
-    mu: float = Field(default=0.0, init=False, repr=False)
-    lam: float = Field(default=0.0, init=False, repr=False)
+    # Derived rather than stored: genesis-world materials are frozen, as Genesis' FEM material derives its own
+    @property
+    def mu(self) -> float:
+        """The second Lame parameter, derived from the Young's modulus and the Poisson ratio."""
+        return self.E / (2.0 * (1.0 + self.nu))
 
-    def model_post_init(self, context: Any) -> None:
-        super().model_post_init(context)
-        self.mu = self.E / (2.0 * (1.0 + self.nu))
-        self.lam = self.E * self.nu / ((1.0 + self.nu) * (1.0 - 2.0 * self.nu))
+    @property
+    def lam(self) -> float:
+        """The first Lame parameter, derived from the Young's modulus and the Poisson ratio."""
+        return self.E * self.nu / ((1.0 + self.nu) * (1.0 - 2.0 * self.nu))

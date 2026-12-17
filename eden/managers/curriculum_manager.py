@@ -10,6 +10,7 @@ from eden.managers.base import (
     ConfigurableTermBase,
     ConfigurableTermFuncWrapper,
     FlatManagerBase,
+    ManagerBase,
     ManagerTermFuncWrapperBase,
 )
 from eden.options.managers.curricula import (
@@ -32,7 +33,29 @@ class CurriculumTerm(ConfigurableTermBase[CurriculumTermOptions]):
     — the contract is "never ``None``", so there is no quiet no-value for a consumer to branch on.
     A term with genuinely nothing to share simply returns ``None`` always, and its state
     is then not readable at all, which ``get_state`` says in as many words.
+
+    A term that writes another term's configuration during a run (a reward weight, a command
+    range, a termination threshold) names those fields in :meth:`controlled_fields`, so a caller
+    that also sets them can refuse the clash before training starts instead of discovering that
+    one of the two writers silently wins.
     """
+
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]] | None:
+        """The fields of other terms this term writes during a run, as ``(manager, term, field)``, or ``None``.
+
+        ``manager`` is the env attribute without ``_manager`` (``"reward"`` for
+        ``env.reward_manager``), ``term`` the term's name in that manager, and ``field`` the term
+        attribute the write changes, by its public name (the option's name when it has one, never a
+        private attribute), e.g. ``("reward", "torque", "weight")``. A write through a setter names
+        the fields it changes: ``set_thresholds`` changes ``pos_threshold`` and ``rot_threshold``.
+        :class:`CurriculumManager` checks each triple against the managers constructed before it,
+        so a misspelt name raises at env construction.
+
+        An empty set means the term writes nothing outside itself. ``None``, the default, means the
+        term has not said, and a caller must treat it as "may write anything". A term whose targets
+        resolve in :meth:`build` answers ``None`` until then.
+        """
+        return None
 
 
 class CurriculumTermFuncWrapper(ConfigurableTermFuncWrapper[CurriculumTermOptions]):
@@ -76,6 +99,62 @@ class CurriculumManager(FlatManagerBase[CurriculumManagerOptions]):
         #: the date of the step it last succeeded on, instead of being credited with the step it
         #: died on -- the loop's bookkeeping must not lie to a caller that caught the exception.
         self._published_at: dict[str, int] = dict()
+        self._check_controlled_fields()
+
+    def controlled_fields(self) -> dict[str, frozenset[tuple[str, str, str]] | None]:
+        """Each term's :meth:`CurriculumTerm.controlled_fields`, by term name.
+
+        A function term cannot declare, so it maps to ``None``: it may write anything.
+        """
+        return {
+            name: (term.controlled_fields() if isinstance(term, CurriculumTerm) else None)
+            for name, term in self._terms.items()
+        }
+
+    def _check_controlled_fields(self) -> None:
+        """Raise unless every declared ``(manager, term, field)`` names an attribute of a constructed term.
+
+        Runs once every term has built. The managers a curriculum writes into are constructed before
+        it (``RLEnvBase._manager_order``), and one constructed after it could not be resolved by the
+        term's own ``build()`` either, so a triple naming it is refused too.
+        """
+        for name, fields in self.controlled_fields().items():
+            for manager_name, term_name, field in sorted(fields or ()):
+                owner = type(self._terms[name]).__name__
+                subject = (
+                    f"Curriculum term '{name}' ({owner}) declares it controls {(manager_name, term_name, field)!r}"
+                )
+                wrong_fix = (
+                    "Do NOT drop the triple to silence this: a caller would then let a second writer set the field."
+                )
+                manager = getattr(self._env, f"{manager_name}_manager", None)
+                if not isinstance(manager, ManagerBase):
+                    constructed = ", ".join(
+                        sorted(
+                            attr.removesuffix("_manager")
+                            for attr, value in vars(self._env).items()
+                            if attr.endswith("_manager") and isinstance(value, ManagerBase)
+                        )
+                    )
+                    raise ValueError(
+                        f"{subject}, but the env has no constructed '{manager_name}_manager'. Managers constructed so "
+                        f"far: {constructed or 'none'}. Fix: name the manager by its env attribute without "
+                        f"'_manager' in {owner}.controlled_fields(). {wrong_fix}"
+                    )
+                try:
+                    term = manager.get_term(term_name)
+                except KeyError as err:
+                    raise ValueError(
+                        f"{subject}: {err.args[0]}. Fix: correct the term name in {owner}.controlled_fields(), "
+                        f"or in the option it reads the name from. {wrong_fix}"
+                    ) from err
+                if not hasattr(term, field):
+                    public = ", ".join(sorted(attr for attr in vars(term) if not attr.startswith("_")))
+                    raise ValueError(
+                        f"{subject}, but {type(manager).__name__} term '{term_name}' ({type(term).__name__}) has no "
+                        f"attribute '{field}'. Its public attributes: {public or 'none'}. Fix: name the attribute "
+                        f"the write changes in {owner}.controlled_fields(). {wrong_fix}"
+                    )
 
     def summary(self) -> str:
         return self._format_summary_table(

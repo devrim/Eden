@@ -102,7 +102,7 @@ class EntitiesInContact(MetricTerm):
     @shared_per_metric_pass
     def compute(self) -> torch.Tensor:
         a = self.resolve_entity(self.entity_a_name)
-        contacts = a.get_contacts(with_entity=self.resolve_entity(self.entity_b_name))
+        contacts = a.get_contacts(with_entity=self.resolve_entity(self.entity_b_name), is_padded=True)
         hit = (
             contacts["valid_mask"] & self._side_mask(contacts, self._links_a) & self._side_mask(contacts, self._links_b)
         )

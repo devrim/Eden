@@ -19,8 +19,8 @@ Provenance
 Ported from ``neuroagents-lab/tactile-genesis`` @ ``3023bcd``
 (``Genesis/genesis/engine/audio/actuation_source.py``).
 
-Deviations from upstream: a sensor rather than a standalone source (above); ``entity_idx`` is validated against
-the scene rather than at options construction, since Eden injects it at build; every oscillator partial is kept
+Deviations from upstream: a sensor rather than a standalone source (above); the entity it voices is the one it is
+attached to, checked as it is added rather than at options construction; every oscillator partial is kept
 below Nyquist, where upstream bounds only the whine fundamental; a gain tuple longer than ``n_partials``
 raises instead of being truncated; the whine fades out below 20 Hz, where upstream's frozen oscillators turn
 the holding torque of a still joint into a DC offset; a block is synthesized in closed form rather than sample by
@@ -32,13 +32,14 @@ any real actuator, so treat absolute amplitudes as arbitrary units.
 """
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any, NamedTuple
 
 import genesis as gs
 import numpy as np
 import torch
+from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.entities.rigid_entity.rigid_joint import RigidJoint
-from genesis.engine.sensors.base_sensor import SimpleSensor, SimpleSensorMetadata
+from genesis.engine.sensors.base_sensor import LinkAttachedSensorMixin, SimpleSensor, SimpleSensorMetadata
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.options.sensors.options import RigidEntitySensorOptionsMixin, SimpleSensorOptions
 from genesis.typing import PositiveInt
@@ -49,19 +50,15 @@ from eden.engine._surface import require_members
 from eden.engine.sensors._dsp import bandpass_coeffs, resonator_coeffs, two_pole_block_kernels
 from eden.engine.sensors.audio import AudioContext, AudioSource
 
-if TYPE_CHECKING:
-    from genesis.engine.simulator import Simulator
-    from genesis.engine.sensors.sensor_manager import SensorManager
-
 # Below this pitch a tone is not heard as one. The whine fades out under it; see `ActuationVoice.emit`.
 _AUDIBLE_FLOOR_HZ = 20.0
 
 require_members(
     __name__,
     {
-        # `_validate` is the hook `scene.add_sensor` runs, overridden here: a rename would leave the override dead
-        RigidEntitySensorOptionsMixin: ("_validate",),
-        SimpleSensor: ("_update_raw_data", "_get_return_format", "_get_cache_dtype", "build"),
+        # `_anchor_entity_cls` is the attribute the base constructor checks the anchor against, overridden here
+        SimpleSensor: ("_update_raw_data", "_get_return_format", "_get_cache_dtype", "build", "_anchor_entity_cls"),
+        LinkAttachedSensorMixin: ("link_idx",),
         RigidSolver: ("get_dofs_control_force", "get_dofs_velocity"),
         RigidJoint: ("n_dofs", "dof_start", "dof_end", "link"),
     },
@@ -146,13 +143,15 @@ class ActuationAudio(
     any :class:`~eden.engine.sensors.spatial_audio.SpatialAudio` microphone hears them from the right
     place — each DOF radiates from its joint's child link.
 
+    Attach it to the actuated robot: ``attach_entity_name`` on the enclosing eden ``SensorOptions``, or
+    ``robot.add_sensor(ActuationAudio(...))`` in Genesis. Motor noise needs an actuator, so a static sensor raises, and
+    so does one attached to a link other than the base link: the sensor covers the whole entity.
+
     Parameters
     ----------
-    entity_idx : int
-        Global entity index of the actuated robot. Required; motor noise needs an actuator.
-    link_idx_local, pos_offset, euler_offset
-        Inherited from Genesis' link-attached sensor options and meaningless here: the sensor covers the whole
-        entity and each DOF radiates from its own joint's child link. Anything but the default raises at build.
+    pos_offset, euler_offset
+        Inherited from Genesis' link-attached sensor options and meaningless here: each DOF radiates from its own
+        joint's child link. Anything but the default raises.
     joints : tuple[str, ...] | None
         Names of the joints to voice. ``None`` covers every joint of the entity that has DOFs. An
         unknown name raises at build rather than being ignored.
@@ -187,11 +186,9 @@ class ActuationAudio(
     audio_substeps: PositiveInt = 20
 
     def model_post_init(self, context: Any) -> None:
-        """Reject an empty joint selection, which would silently voice nothing.
+        """Reject an empty joint selection, which would silently voice nothing, and offsets the sensor ignores.
 
-        ``entity_idx`` is deliberately *not* checked here. Eden injects it during env build (see
-        ``eden.entities.sensor.Sensor.pre_build``), so at construction time the declarative path
-        legitimately still has the ``-1`` default; :meth:`_validate` enforces it once the value is real.
+        The attachment is checked as the sensor is added (:class:`ActuationAudioSensor`).
 
         Parameters
         ----------
@@ -201,32 +198,12 @@ class ActuationAudio(
         super().model_post_init(context)
         if self.joints is not None and not self.joints:
             gs.raise_exception("ActuationAudio was given an empty `joints` tuple; pass None to cover every joint.")
-
-    def _validate(self, sim: "Simulator"):
-        """Require a real rigid entity, and refuse the link attachment this sensor would ignore.
-
-        Runs in ``scene.add_sensor`` before the sensor is constructed, which is after Eden has injected
-        ``entity_idx`` / ``link_idx_local`` from ``attach_entity_name`` / ``attach_link_name``.
-
-        Parameters
-        ----------
-        sim : Simulator
-            The simulator of the scene the sensor is being added to.
-        """
-        if self.entity_idx < 0:
-            gs.raise_exception(
-                "ActuationAudio needs the entity whose motors it voices, but entity_idx is still -1. Set "
-                "`attach_entity_name` on the enclosing eden SensorOptions (or entity_idx directly when adding the "
-                "sensor through Genesis)."
-            )
-        super()._validate(sim)
-        ignored = {name: getattr(self, name) for name in ("link_idx_local", "pos_offset", "euler_offset")}
+        ignored = {name: getattr(self, name) for name in ("pos_offset", "euler_offset")}
         set_anyway = {name: value for name, value in ignored.items() if any(v != 0 for v in np.atleast_1d(value))}
         if set_anyway:
             gs.raise_exception(
-                f"ActuationAudio covers a whole entity and ignores its link attachment, but got {set_anyway}. Each "
-                "DOF radiates from its own joint's child link; drop `attach_link_name` from the enclosing eden "
-                "SensorOptions and leave the offsets at their defaults. Use `joints` to voice a subset."
+                f"ActuationAudio ignores its offsets, but got {set_anyway}: each DOF radiates from its own joint's "
+                "child link. Leave the offsets at their defaults."
             )
 
 
@@ -475,7 +452,7 @@ class ActuationAudioMetadata(SimpleSensorMetadata):
         self.cache_offsets.clear()
 
 
-class ActuationAudioSensor(SimpleSensor[ActuationAudio, AudioContext, ActuationAudioMetadata]):
+class ActuationAudioSensor(LinkAttachedSensorMixin, SimpleSensor[ActuationAudio, AudioContext, ActuationAudioMetadata]):
     """Registers an :class:`ActuationVoice` with the audio registry and reads back its block.
 
     The voice does the synthesis, driven once per step by
@@ -483,26 +460,33 @@ class ActuationAudioSensor(SimpleSensor[ActuationAudio, AudioContext, ActuationA
     read cache, which is what makes the block available as an observation without synthesizing twice.
     """
 
-    def __init__(
-        self,
-        options: ActuationAudio,
-        idx: int,
-        shared_context: AudioContext,
-        shared_metadata: ActuationAudioMetadata,
-        manager: "SensorManager",
-    ):
+    _anchor_entity_cls = frozenset({None, RigidEntity})
+
+    def __init__(self, options: ActuationAudio):
         # Resolved here rather than in `build` because `_get_return_format` runs during construction and
         # the read-cache size depends on how many DOFs the options actually cover.
         self._dof_idx: list[int] = []
         self._emit_links: list[int] = []
         self._properties: list[ActuationAudioProperties] = []
         self._voice: ActuationVoice | None = None
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options)
+        if self.link_idx != self.entity.base_link.idx:
+            gs.raise_exception(
+                f"ActuationAudio covers a whole entity, but it was attached to link '{self.link.name}'. Each DOF "
+                "radiates from its own joint's child link; drop `attach_link_name` from the enclosing eden "
+                "SensorOptions. Use `joints` to voice a subset."
+            )
 
     def _resolve_dofs(self) -> None:
         """Map the requested joint names to solver-global DOF and link indices, or fail naming the gap."""
-        # `ActuationAudio._validate` has already established that entity_idx names a rigid entity.
-        entity = self._manager.sim.entities[self._options.entity_idx]
+        # Runs within the base constructor (`_get_return_format`), which has resolved the entity but not yet the link
+        entity = self.entity
+        if entity is None:
+            gs.raise_exception(
+                "ActuationAudio needs the entity whose motors it voices, and it was added as a static sensor. Set "
+                "`attach_entity_name` on the enclosing eden SensorOptions (or add it with `entity.add_sensor(...)` "
+                "through Genesis)."
+            )
         joints = list(entity.joints)
 
         wanted = self._options.joints
@@ -511,7 +495,7 @@ class ActuationAudioSensor(SimpleSensor[ActuationAudio, AudioContext, ActuationA
             unknown = [name for name in wanted if name not in by_name]
             if unknown:
                 gs.raise_exception(
-                    f"ActuationAudio references joints {unknown} that entity {self._options.entity_idx} does not "
+                    f"ActuationAudio references joints {unknown} that entity '{entity.name}' does not "
                     f"have. Available joints: {sorted(by_name)}."
                 )
             joints = [by_name[name] for name in wanted]
@@ -536,7 +520,7 @@ class ActuationAudioSensor(SimpleSensor[ActuationAudio, AudioContext, ActuationA
 
         if not self._dof_idx:
             gs.raise_exception(
-                f"ActuationAudio on entity {self._options.entity_idx} resolved no actuated DOFs "
+                f"ActuationAudio on entity '{entity.name}' resolved no actuated DOFs "
                 f"(joints={self._options.joints}); it would emit nothing."
             )
 

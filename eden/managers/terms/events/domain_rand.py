@@ -502,7 +502,7 @@ class _RandomizeDofsPosBase(EventTerm):
 @EVENT_TERM_REGISTRY.register()
 class SetRandomDofsPos(_RandomizeDofsPosBase):
     """
-    Set the joint positions of an entity's DOFs to a random position (default mode: reset).
+    Set an entity's joint positions to random values (default mode: reset).
 
     Defaults to ratio mode, sampling within the first 20% of each DOF's limit range. See
     :class:`_RandomizeDofsPosBase` for the full parameter description.
@@ -609,7 +609,7 @@ class RandomizeDofsPosOffset(EventTerm):
 @EVENT_TERM_REGISTRY.register()
 class RandomizeStartupDofsPos(_RandomizeDofsPosBase):
     """
-    Randomize the absolute joint positions of an entity's DOFs (default mode: reset).
+    Randomize an entity's absolute joint positions (default mode: reset).
 
     Writes joint positions directly via ``set_dofs_pos`` — useful for spawning each episode with a randomized
     initial pose. Despite the name, defaults to ``mode=_RESET`` so it fires on every episode reset; override to
@@ -1279,7 +1279,7 @@ class RandomizeFrictionRatio(EventTerm):
         # NOTE: the friction between the object A and B is defined by the maximum friction of the two objects
         # NOTE: friction_a = geoms_info.friction[i_ga] * geoms_state.friction_ratio[i_ga, i_b]
         # NOTE: friction_b = geoms_info.friction[i_gb] * geoms_state.friction_ratio[i_gb, i_a]
-        # NOTE: contact_data.friction[i_c, i_b] = ti.max(ti.max(friction_a, friction_b), 1e-2)
+        # NOTE: contact_data.friction[i_c, i_b] = qd.max(qd.max(friction_a, friction_b), 1e-2)
         # NOTE: geoms_info.friction defaults to 1.0 and has to be in range [1e-2, 5.0] for simulation stability.
 
         friction_ratio = sample_uniform(

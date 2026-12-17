@@ -16,3 +16,14 @@ def test_missing_genesis_member_names_the_sensor_and_every_miss():
     require_members("my.sensor", {_Moved: ("kept",)})
     with pytest.raises(ImportError, match=r"my\.sensor.*_Moved\.gone, _Moved\.also_gone"):
         require_members("my.sensor", {_Moved: ("kept", "gone", "also_gone")})
+
+
+def test_a_missing_module_attribute_is_named_with_its_module():
+    """A module global the caller rebinds is declared on the module, which an import of the module does not check."""
+    import types
+
+    module = types.ModuleType("genesis.fake")
+    module.kept = {}
+    require_members("my.helper", {module: ("kept",)})
+    with pytest.raises(ImportError, match=r"my\.helper.*genesis\.fake\._gone"):
+        require_members("my.helper", {module: ("kept", "_gone")})

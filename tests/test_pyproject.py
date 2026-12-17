@@ -24,53 +24,34 @@ def test_nyx_is_an_extra_not_a_dependency():
 
 
 def test_nyx_extra_is_platform_gated():
-    """No macOS wheels exist. Asserted by evaluating the marker, not by its formatting."""
+    """gs-nyx's macOS wheels need macOS 26, and the extra is untried on macOS. Asserted by evaluating the marker."""
     for name, req in _nyx_requirements().items():
         assert not req.marker.evaluate({"platform_system": "Darwin"}), name
         assert req.marker.evaluate({"platform_system": "Linux"}), name
 
 
-def test_nyx_extra_excludes_the_renderers_that_overlight_from_an_environment_map():
-    """0.1.4 and 0.1.5 reflect more environment light than a surface receives; 0.1.3 predates the bridge fixes.
-
-    Those releases cap no Genesis version, so an unfloored extra resolves to them happily.
-    """
-    nyx = _nyx_requirements()["gs-nyx"].specifier
-    for broken in ("0.1.3", "0.1.4", "0.1.5"):
-        assert not nyx.contains(broken), broken
-    assert nyx.contains("0.1.6")
-
-
-def test_nyx_extra_excludes_the_renderer_that_dropped_the_bridge_names_the_plugin_calls():
-    """gs-nyx 0.1.10 renamed `BridgeUpdateDesc` to `BridgeSceneDesc` and dropped `allocate_scene_buffers`.
-
-    gs-nyx-plugin 0.1.10 still calls both and declares `gs-nyx >= 0.1.8` uncapped, so an uncapped extra resolves to a
-    pair that fails with an `AttributeError` when the first Nyx camera is built.
-    """
-    nyx = _nyx_requirements()["gs-nyx"].specifier
-    assert not nyx.contains("0.1.10")
-    assert nyx.contains("0.1.9")
-
-
 def test_nyx_extra_floors_the_bridge_plugin_at_the_first_release_admitting_the_pinned_genesis():
-    """Every plugin up to 0.1.6 declares `genesis-world < 1.4.0`, while the pin is 1.4.
+    """Every plugin before 0.1.13 declares `genesis-world < 1.6.0`.
 
     uv resolves ONE universal lockfile, so one of those makes `uv sync` fail for every user rather than only for the
-    ones who asked for the extra. 0.1.7 admits `genesis-world >= 1.4.0, < 1.5.0`.
+    ones who asked for the extra. 0.1.13 declares `genesis-world ~= 1.6.0`, and `examples/recipes/mochi/_nyx.py`
+    patches its internals by name.
     """
     plugin = _nyx_requirements()["gs-nyx-plugin"].specifier
-    assert not plugin.contains("0.1.6")
+    assert not plugin.contains("0.1.12")
+    assert plugin.contains("0.1.13")
 
 
-def test_nyx_extra_floors_the_bridge_plugin_at_the_buffer_names_the_mochi_recipes_fill():
-    """0.1.10 renamed `_deformable_{uvs,indices}_cuda` to `_deformable_{uvs,indices}_backend`.
+def test_nyx_extra_floors_the_renderer_at_the_one_the_plugin_pins():
+    """gs-nyx-plugin 0.1.12 pins `gs-nyx==0.1.12`; every earlier renderer pairs only with a plugin capped below 1.5.
 
-    `examples/recipes/mochi/_nyx.py` fills the new names, so under an older plugin the Mochi recipes stop with an
-    `AttributeError` on their first render.
+    0.1.4 and 0.1.5 also reflect more environment light than a surface receives, so an unfloored extra would resolve
+    to a renderer that washes out every scene with an environment map should the plugin ever loosen its pin.
     """
-    plugin = _nyx_requirements()["gs-nyx-plugin"].specifier
-    assert not plugin.contains("0.1.9")
-    assert plugin.contains("0.1.10")
+    nyx = _nyx_requirements()["gs-nyx"].specifier
+    for old in ("0.1.4", "0.1.5", "0.1.9", "0.1.11"):
+        assert not nyx.contains(old), old
+    assert nyx.contains("0.1.12")
 
 
 def test_nyx_extra_is_capped_below_the_next_minor():
@@ -213,7 +194,7 @@ def test_the_release_refuses_what_the_checkout_installs_and_the_wheel_would_not(
         "foo ([tool.uv] dev-dependencies)",
         "genesis-world (group 'dev')",
     ]
-    # Today's pin: the release waits for a genesis-world release holding the commit
+    # Today's pin: genesis-world comes from PyPI and nothing overrides it
     assert module.swapped_requirements(_load_pyproject()) == (
         ["genesis-world ([tool.uv.sources])"] if _genesis_source() else []
     )

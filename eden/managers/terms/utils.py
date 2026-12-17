@@ -119,7 +119,7 @@ def parallel_jaw_is_grasping(
     * ``object_link_idx`` given (``ParallelJawWelding``, once per candidate link): only contacts with
       that link, so both pads must press the one link that would be welded.
 
-    ``contact_info`` is ``entity.get_contacts(exclude_self_contact=True)``. ``gripper_idx_local`` is
+    ``contact_info`` is ``entity.get_contacts(exclude_self_contact=True, is_padded=True)``. ``gripper_idx_local`` is
     ``[left_pad, right_pad]`` (local link indices) and defines the left→right closing direction; the pad
     link indices (``entity.get_link(...).idx``) are the global indices matched against the contact pairs.
     """

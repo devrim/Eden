@@ -2,7 +2,7 @@
 
 ---
 tier: recipe
-capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2beta2, deploy.real_robot]
+capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2_2, deploy.real_robot]
 hardware: real-robot
 optional_deps: [wuji]
 run: WUJI_TELEMETRY_DISABLE=1 uv run python examples/recipes/teleop/wuji/glove_real_hand.py
@@ -32,7 +32,9 @@ FK keeps running on the sim hand, whose qpos ``step`` then resyncs to the measur
 eases from its measured pose to the glove's pose at confirmation over ``--ease-seconds``, and the
 script presses START (``request_start``) so the deployment sends its targets rather than holding.
 
-**Gains** are the hand's firmware MIT gains (kp 3.0, kd 0.05), as in ``real_wuji_hand2.py``.
+**Gains.** The hand runs MIT_V2 (firmware 3.1.0+) with the robot's own ``default_dofs_kp`` /
+``default_dofs_kd`` and force limits, as in ``real_wuji_hand2.py``: 1.5 A through each joint's motor,
+where the recipe ran 1.0 A before MIT_V2. ``--effort-limit`` lowers it.
 
 **Stopping.** Ctrl-C, a hand fault or lost hand feedback disables the motors (the fingers go limp
 where they are). A glove whose pose stops updating is *not* a stop: the hand holds the last target
@@ -75,10 +77,7 @@ from eden.utils.devices.wuji import protocol as P
 from eden.utils.devices.wuji.glove import load_sdk
 
 CONTROL_DT = 0.02  # 50 Hz control tick; the backend streams sub-targets inside it
-PRESET_FOR_SIDE = {"right": "wuji_hand2beta2_right_dexpilot", "left": "wuji_hand2beta2_left_dexpilot"}
-
-# The hand's own firmware MIT gains (see real_wuji_hand2.py).
-MIT_KP, MIT_KD = 3.0, 0.05
+PRESET_FOR_SIDE = {"right": "wuji_hand2_2_right_dexpilot", "left": "wuji_hand2_2_left_dexpilot"}
 
 GLOVE_WAIT_S = 10.0  # how long to wait for the first tracked hand pose
 GLOVE_FROZEN_S = 0.5  # a pose unchanged for this long is reported as frozen
@@ -150,7 +149,12 @@ def main() -> None:
     )
     parser.add_argument("--seconds", type=float, default=0.0, help="run for this long (0 = until Ctrl-C)")
     parser.add_argument("--ease-seconds", type=float, default=2.0, help="ease to the first glove pose over this")
-    parser.add_argument("--effort-limit", type=float, default=1.0, help="joint current limit programmed at connect, A")
+    parser.add_argument(
+        "--effort-limit",
+        type=float,
+        default=None,
+        help="joint current, A, whose torque through each motor becomes its limit (default: the robot's force limits)",
+    )
     parser.add_argument("--servo-hz", type=float, default=200.0, help="rate of the sub-targets inside each tick")
     parser.add_argument("--dry-run", action="store_true", help="retarget and print targets; never connect the hand")
     parser.add_argument("--yes", action="store_true", help="start moving without asking for confirmation")
@@ -179,8 +183,6 @@ def main() -> None:
             WujiHandDeployment.configure(
                 entity_name="robot",
                 serial_number=args.hand_sn,
-                mit_kp=MIT_KP,
-                mit_kd=MIT_KD,
                 effort_limit_a=args.effort_limit,
                 servo_hz=args.servo_hz,
                 clip_targets_to_joint_limits=True,
@@ -193,9 +195,12 @@ def main() -> None:
     try:
         keypoints = wait_for_pose(glove, frame)
         if dep is not None:
+            kp, kd = dep.programmed_gains()
+            limit = dep.programmed_torque_limit()
             print(
-                f"About to enable the {args.side} Wuji Hand 2 (MIT kp {MIT_KP:g}, kd {MIT_KD:g}, "
-                f"{args.effort_limit:g} A), ease it to your hand's pose over {args.ease_seconds:g} s and follow "
+                f"About to enable the {args.side} Wuji Hand 2 in MIT_V2 (kp {kp.min():.3g}-{kp.max():.3g} N·m/rad, "
+                f"kd {kd.min():.3g}-{kd.max():.3g} N·m·s/rad, torque limit {limit.min():.3g}-{limit.max():.3g} N·m), "
+                f"ease it to your hand's pose over {args.ease_seconds:g} s and follow "
                 "the glove. Keep the fingers' path clear."
             )
             if not args.yes:

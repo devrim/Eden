@@ -6,6 +6,8 @@ import importlib
 import os
 import sys
 from collections.abc import Callable
+from contextlib import ExitStack, closing, contextmanager
+from functools import partial
 from typing import Any, Literal, NamedTuple
 import numpy as np
 
@@ -134,8 +136,9 @@ def _checkpoint_sibling_config(args) -> str | None:
         return None
     if getattr(args, "config", None) and is_full_config(read_config_arg(args.config)):
         return None  # an explicit saved config replaces the checkpoint's own; let the rebuild path apply it
-    sibling = os.path.join(os.path.dirname(os.path.abspath(args.checkpoint)), "config.json")
-    return sibling if os.path.exists(sibling) else None
+    from eden.utils.configs import saved_training_config
+
+    return saved_training_config(args.checkpoint)
 
 
 def _replay_log_root(args, *, task_less: str) -> str:
@@ -177,7 +180,7 @@ def _replay_log_root(args, *, task_less: str) -> str:
     import eden as en
 
     from eden.tasks import TASK_REGISTRY
-    from eden.utils.configs import read_config_file, saved_config_qualname
+    from eden.utils.configs import read_config_file, same_config_class, saved_config_qualname
 
     task = getattr(args, "task", None)
     if not task:
@@ -185,7 +188,7 @@ def _replay_log_root(args, *, task_less: str) -> str:
     sibling = _checkpoint_sibling_config(args)
     saved = saved_config_qualname(read_config_file(sibling)) if sibling else None
     built = TASK_REGISTRY.config_qualname_for_task(task)
-    if saved is None or built is None or saved == built:
+    if saved is None or built is None or same_config_class(saved, built):
         # Nothing to check against (no replay to do, or a legacy save with no class tag), or it
         # checks out. ``built`` is None only for an unregistered ``--task``, which the caller has
         # already rejected — and a helper that only picks a directory must never warn on a guess.
@@ -433,6 +436,45 @@ def train_task(extra_args: list[str]) -> None:
         _run_train_rsl_rl(config, checkpoint=checkpoint)
 
 
+class _LiveRewards(NamedTuple):
+    """Where ``eden inference --live_rewards`` serves its Viser viewer."""
+
+    port: int
+    host: str = "localhost"
+
+
+def _tcp_port(value: str) -> int:
+    """Parse a TCP port for argparse: an integer from 0 (the OS picks a free one) to 65535."""
+    port = int(value) if value.isdigit() else -1
+    if not 0 <= port <= 65535:
+        import argparse
+
+        raise argparse.ArgumentTypeError(f"{value!r} is not a TCP port; give an integer from 0 to 65535.")
+    return port
+
+
+def _no_active_reward_terms(config) -> str | None:
+    """Why ``config`` builds no reward term the viewer could plot, or None when it builds at least one.
+
+    Mirrors ``RewardManager._prepare_terms``, which builds every term (flat or inside a group) of nonzero weight.
+    """
+    from eden.options.managers.rewards import RewardGroupOptions
+
+    options = getattr(config, "reward_options", None)
+    if options is None:
+        return f"{type(config).__name__} has no reward_options"
+    weights = []
+    for key in options.term_keys():
+        entry = getattr(options, key)
+        group = entry.term_keys() if isinstance(entry, RewardGroupOptions) else None
+        weights += [getattr(entry, name).weight for name in group] if group is not None else [entry.weight]
+    if not weights:
+        return "reward_options declares no term"
+    if not any(weights):
+        return "every reward term has weight 0.0, and a weight-0 term is not built"
+    return None
+
+
 def inference_task(extra_args: list[str]) -> None:
     """``eden inference --task <name> --checkpoint <path> [task-mod flags]``.
 
@@ -463,6 +505,23 @@ def inference_task(extra_args: list[str]) -> None:
         argv=extra_args,
     )
     _add_shared_policy_cli_args(parser, command="inference")
+    parser.add_argument(
+        "--live_rewards",
+        "--live-rewards",
+        nargs="?",
+        const=8080,
+        type=_tcp_port,
+        metavar="PORT",
+        help="Open a Viser rollout with live reward plots, editable weights, and link impulses on PORT "
+        "(default 8080; 0 lets the OS pick a free one).",
+    )
+    parser.add_argument(
+        "--live_rewards_host",
+        default=None,
+        metavar="HOST",
+        help="Interface the --live_rewards viewer binds (default localhost). 0.0.0.0 serves every interface, "
+        "which lets anyone who can reach the port change weights and push links.",
+    )
     parser.add_argument(
         "--rec",
         action="store_true",
@@ -517,6 +576,10 @@ def inference_task(extra_args: list[str]) -> None:
         "Ignored by policies that don't take one; they use their default clip.",
     )
     args = parser.parse_args(extra_args)
+    if args.live_rewards is not None and not args.task:
+        parser.error("--live_rewards requires --task to supply the reward terms.")
+    if args.live_rewards_host is not None and args.live_rewards is None:
+        parser.error("--live_rewards_host only applies to the --live_rewards viewer; add --live_rewards [PORT].")
     if args.extension_policy:
         if args.checkpoint:
             parser.error("--policy and --checkpoint are mutually exclusive; 'eden deploy' supports both as slots.")
@@ -558,6 +621,21 @@ def inference_task(extra_args: list[str]) -> None:
         if args.rec:
             config.add_recording_camera()
 
+    live_rewards = None
+    if args.live_rewards is not None:
+        # Refused here, before the env and the policy are built, rather than when the viewer opens.
+        reason = _no_active_reward_terms(config)
+        if reason is not None:
+            parser.error(
+                f"--live_rewards plots reward terms, but task '{args.task}' has no active one: {reason}. "
+                "Pick a task with a nonzero-weight reward term, or drop --live_rewards."
+            )
+        live_rewards = _LiveRewards(port=args.live_rewards, host=args.live_rewards_host or "localhost")
+
+    loop_fn = _run_sim2sim_loop if args.run_async else _run_eval_loop
+    if live_rewards is not None:
+        loop_fn = partial(loop_fn, reward_plots=live_rewards)
+
     if args.extension_policy:
         _run_inference_policy(
             config,
@@ -570,7 +648,8 @@ def inference_task(extra_args: list[str]) -> None:
             motion_file=args.motion_file,
             clip_name=args.clip_name,
             base_command=tuple(args.base_command),
-            loop_fn=_run_sim2sim_loop if args.run_async else None,
+            loop_fn=loop_fn if args.run_async else None,
+            reward_plots=live_rewards,
         )
         return
 
@@ -591,7 +670,7 @@ def inference_task(extra_args: list[str]) -> None:
         record=args.rec,
         max_steps=args.steps,
         max_episodes=args.episodes,
-        loop_fn=_run_sim2sim_loop if args.run_async else None,
+        loop_fn=loop_fn,
     )
 
 
@@ -676,6 +755,7 @@ def export_task(extra_args: list[str]) -> None:
             "eden export reads rsl_rl checkpoints only: an rl_games checkpoint has no export hooks to build the "
             "graph from. Export it with rl_games' own tooling, or train the task with rsl_rl (its default runner)."
         )
+    _check_exportable_runner(config)
     config.env_options.num_envs = 1
     if hasattr(config.runner_options, "logger"):
         config.runner_options.logger = "tensorboard"  # never wandb-log an export
@@ -2379,6 +2459,62 @@ def _warn_on_task_robot_gains(dep, pinned_robots: list[tuple[str, Any]]) -> None
             )
 
 
+def _checkpoint_trained_robots(checkpoints: list[str], entity_name: str, robot_options) -> list[tuple[str, Any]]:
+    """Each checkpoint's robot as its training ``config.json`` saved it, or why it cannot be read.
+
+    Every checkpoint slot runs at the deploy env robot's gains (:func:`_load_checkpoint_slots`), which are the
+    first checkpoint's own only when the env was built from its ``config.json`` without overrides. The
+    comparison is a diagnostic, so a config that does not load (a retired field, an unimportable task class, a
+    renamed entity) yields its error as a string for :func:`_warn_on_checkpoint_gains` to report; it never
+    stops a deploy that would otherwise run. A composite rig is skipped: :meth:`DeploymentBase.wire_gains`
+    reads no gains from one.
+    """
+    from eden.extensions.deployment.base import scene_entity_options
+    from eden.options.entities import CompositeEntityOptions
+    from eden.utils.configs import EdenConfig, saved_training_config
+
+    if isinstance(robot_options, CompositeEntityOptions):
+        return []
+    trained = []
+    for ckpt in checkpoints:
+        saved = saved_training_config(ckpt)
+        if saved is None:
+            trained.append((ckpt, None))
+            continue
+        try:
+            trained.append((ckpt, scene_entity_options(EdenConfig.load_from_file(saved).scene_options, entity_name)))
+        except Exception as exc:  # noqa: BLE001 -- reported by _warn_on_checkpoint_gains, see the docstring
+            trained.append((ckpt, f"{saved} did not load ({type(exc).__name__}: {exc})"))
+    return trained
+
+
+def _warn_on_checkpoint_gains(dep, trained_robots: list[tuple[str, Any]]) -> None:
+    """Warn for each checkpoint the deploy runs at other gains than its ``config.json`` says it trained at.
+
+    Silent for a checkpoint replayed from its own config. The others are an ``--extra_checkpoint`` trained at
+    other gains, a ``--config`` / ``--override`` that changed the robot's, and a checkpoint with no
+    ``config.json``, whose training gains are unknown.
+    """
+    import eden as en
+    from eden.utils.string import first_few
+
+    deployed = dep.wire_gains()
+    for ckpt, robot in trained_robots:
+        if robot is None or isinstance(robot, str):
+            why = "has no config.json beside it" if robot is None else f"has a config.json, but {robot}"
+            en.logger.warning(
+                f"[deploy] '{ckpt}' {why}, so the gains it was trained at are unknown; it runs at the --task robot's. "
+                "Check them against its training run before going live."
+            )
+            continue
+        for gain, joints in _differing_joints(dep.dofs_name, dep.wire_gains(robot), deployed, "deployed"):
+            en.logger.warning(
+                f"[deploy] '{ckpt}' runs at the --task robot's {gain}, not the one its config.json says it was "
+                f"trained at — {first_few(joints)}. To run it at its own, deploy it from its own config.json (no "
+                "--config / --override changing the robot), or give the task's robot those gains."
+            )
+
+
 def _warn_on_unswitchable_slot_gains(dep, slots: list[_DeploySlot]) -> None:
     """Warn for each slot whose gains the robot will not run, on a backend that cannot switch gains.
 
@@ -2388,7 +2524,7 @@ def _warn_on_unswitchable_slot_gains(dep, slots: list[_DeploySlot]) -> None:
     theirs once at connect or run their own loop, so one gain set runs whichever slot is active.
 
     Where the backend can say what that set is in a policy's units
-    (``DeploymentBase.programmed_gains``: Wuji Hand 2's MIT gains), every slot is compared with
+    (``DeploymentBase.programmed_gains``: Wuji Hand 2's MIT gains in joint space), every slot is compared with
     it, a lone one and the boot slot included. Where it cannot (XHand firmware units, Franka
     ``arm_stiffness``, Hand 1's position loop), the slots are compared with the boot slot, since
     of two slots trained at different gains at most one can run at its own.
@@ -2610,6 +2746,23 @@ def _check_deployable_runner(config) -> None:
             "its checkpoint layout and inference policy, so eden deploy cannot run its checkpoints. Nothing was built "
             "or connected. Replay them in sim with `eden inference --task <task> --checkpoint <path>`."
         )
+
+
+def _check_exportable_runner(config) -> None:
+    """Exit, before anything is built, when the task's runner says its policy cannot be exported.
+
+    A runner named by import path may set ``export_unsupported`` to the reason: its inference policy reads something
+    an exported graph does not have (the SuperMimic policy reads the motion library). Without the attribute the
+    export goes ahead, as it does for the ConTrack runner.
+    """
+    from eden.envs.wrappers.rsl_rl_env import rsl_rl_runner_class
+
+    class_name = getattr(config.runner_options, "class_name", None) or "OnPolicyRunner"
+    if ":" not in class_name:
+        return
+    reason = getattr(rsl_rl_runner_class(class_name), "export_unsupported", None)
+    if reason:
+        sys.exit(f"{reason} Nothing was built.")
 
 
 def _load_checkpoint_slots(env, dep, checkpoints: list[str]) -> list[_DeploySlot]:
@@ -3048,7 +3201,7 @@ class _OperatorCommandReader:
         self._owns_term = owns_term
 
     @classmethod
-    def for_deploy(cls, env, entity_name: str, mode: str, term_name: str | None, ranges: dict, gamepad_layout: str):
+    def for_deploy(cls, env, mode: str, term_name: str | None, ranges: dict, gamepad_layout: str):
         """Build a reader, or ``None`` when no operator device is in play."""
         if mode not in _DEVICE_VELOCITY_COMMANDS:
             return None
@@ -3306,6 +3459,7 @@ def _run_deploy(
     # too, for the same reason.
     pinned_robots = [(label, cls.robot_options()) for label, cls in ext_specs]
     _check_pinned_gains(pinned_robots, robot_options)
+    trained_robots = _checkpoint_trained_robots(checkpoints, entity_name, robot_options)
 
     def _resolve_command_terms(label: str) -> list:
         terms = []
@@ -3469,7 +3623,7 @@ def _run_deploy(
     # substituted, so the stick drives whichever slot is active rather than only the one
     # whose command lives on the env.
     operator = _OperatorCommandReader.for_deploy(
-        env.unwrapped, entity_name, velocity_command, plan.term_name, plan.ranges, gamepad_layout
+        env.unwrapped, velocity_command, plan.term_name, plan.ranges, gamepad_layout
     )
     ext_slots = [
         _extension_policy_slot(
@@ -3494,6 +3648,7 @@ def _run_deploy(
     slots = _order_policy_slots(ext_slots, ckpt_slots, has_base)
     if config is not None:
         _warn_on_task_robot_gains(dep, pinned_robots)
+    _warn_on_checkpoint_gains(dep, trained_robots)
     _warn_on_unswitchable_slot_gains(dep, slots)
 
     (control_loop or _deploy_control_loop)(env, dep, slots, entity_name, genesis_show_viewer, operator=operator)
@@ -3577,6 +3732,24 @@ def _draw_motion_ghost(env, motion_manager, entity_name: str, prev_node):
     return env.draw_debug_spheres(poss, radius=_GHOST_SPHERE_RADIUS, color=_GHOST_COLOR)
 
 
+@contextmanager
+def _inference_step(env, reward_plots, *, pace=True):
+    if reward_plots is None:
+        yield env.step, lambda: 0.0
+        return
+
+    try:
+        from eden.extensions.visualization.reward_viewer import RewardViewer
+    except ModuleNotFoundError as exc:
+        if exc.name != "viser":
+            raise
+        raise ImportError(f"--live_rewards requires Viser. Install it with {install_hint('vis')}.") from exc
+
+    with closing(RewardViewer(env, host=reward_plots.host, port=reward_plots.port)) as viewer:
+        viewer.update()
+        yield partial(viewer.step, pace=pace), lambda: viewer.viewer_time
+
+
 def _run_inference_policy(
     config,
     policy_name: str,
@@ -3589,6 +3762,7 @@ def _run_inference_policy(
     motion_file: str | None,
     clip_name: str | None = None,
     base_command: tuple[float, float, float],
+    reward_plots: _LiveRewards | None = None,
     loop_fn=None,
 ) -> None:
     """Roll out a frozen extension policy in sim — no checkpoint, no hardware.
@@ -3610,7 +3784,8 @@ def _run_inference_policy(
     from tqdm import tqdm
 
     import eden as en
-    from eden.options.camera import CameraOptions, CamerasOptions
+    from eden.options.camera import CamerasOptions
+    from eden.utils.configs import default_recording_camera
 
     cls = _resolve_extension_policy(policy_name)
     cmd_options = _extension_command_options(cls, entity_name, motion_file, clip_name)
@@ -3634,13 +3809,7 @@ def _run_inference_policy(
         env = env_class_for_config(config).from_config(config, show_viewer=show_viewer, eval_mode=True)
         env.build()
     else:
-        cameras_options = (
-            CamerasOptions(
-                rec=CameraOptions(cam_pos=(1.5, 1.0, 2.0), cam_lookat=(0.0, 0.0, 1.0), follow_entity_name=entity_name)
-            )
-            if record
-            else None
-        )
+        cameras_options = CamerasOptions(rec=default_recording_camera(entity_name)) if record else None
         env = _build_extension_env(cls, robot_name, entity_name, show_viewer, cmd_options, cameras_options)
 
     # Forward --clip_name to the policy instance using the same signal as the command term
@@ -3671,9 +3840,9 @@ def _run_inference_policy(
 
     obs, _ = env.reset()
     policy.reset()
-    with torch.no_grad():
+    with torch.no_grad(), _inference_step(env, reward_plots) as (step, _):
         for _ in tqdm(range(max_steps), desc="inference"):
-            obs, _, terminated, timeouts, _ = env.step(policy.step(obs))
+            obs, _, terminated, timeouts, _ = step(policy.step(obs))
             # Task envs terminate/auto-reset mid-run; rewind the policy's
             # per-env state (last-action buffers, gait phase, ...) to match.
             dones = terminated | timeouts
@@ -3964,7 +4133,8 @@ def _accepted_keywords(cls) -> tuple[set[str] | None, set[str]]:
 def _rsl_rl_env_and_runner(config, checkpoint: str | None, *, inference: bool = False, **env_kwargs):
     """The rsl_rl env wrapper and runner ``config.runner_options`` names: rsl_rl_flashsac's ``OffPolicyRunner`` for
     :class:`RslRlFlashSacRunnerOptions` (on a wrapper that also hands it the action bounds and the pre-reset
-    observation of timed-out envs), else rsl_rl's on-policy / distillation runner.
+    observation of timed-out envs), else the runner ``runner_options.class_name`` names
+    (:func:`~eden.envs.wrappers.rsl_rl_env.make_rsl_rl_runner`).
 
     ``inference`` builds a runner only to run the policy (no FlashSAC replay buffer); ``env_kwargs`` go to
     ``from_config``.
@@ -4211,6 +4381,7 @@ def _run_eval_loop(
     env,
     policy_fn,
     *,
+    reward_plots: _LiveRewards | None = None,
     record: bool = False,
     max_steps: int | None = None,
     max_episodes: int | None = None,
@@ -4229,9 +4400,9 @@ def _run_eval_loop(
     # rsl_rl env.reset() returns (obs, extras); rl_games returns just obs.
     reset_out = env.reset()
     obs = reset_out[0] if isinstance(reset_out, tuple) else reset_out
-    with torch.no_grad():
+    with torch.no_grad(), _inference_step(env, reward_plots) as (step, _):
         for _ in tqdm(range(step_budget), desc="inference"):
-            obs = env.step(policy_fn(obs))[0]
+            obs = step(policy_fn(obs))[0]
             metrics.update(env.unwrapped.reset_buf, env.unwrapped.metric_manager)
             if metrics.done:
                 break
@@ -4262,6 +4433,7 @@ def _run_sim2sim_loop(
     env,
     policy_fn,
     *,
+    reward_plots: _LiveRewards | None = None,
     record: bool = False,
     max_steps: int | None = None,
     max_episodes: int | None = None,
@@ -4345,7 +4517,9 @@ def _run_sim2sim_loop(
     n_stale = 0
     last_version = 0
     busy_time = 0.0
+    view = ExitStack()
     try:
+        step, viewer_time = view.enter_context(_inference_step(env, reward_plots, pace=False))
         # Wait for the first action before engaging the control loop — a
         # deployment doesn't start stepping before the policy produced a
         # target either.
@@ -4357,6 +4531,7 @@ def _run_sim2sim_loop(
         wall_start = time.perf_counter()
         for _ in tqdm(range(step_budget), desc="sim2sim"):
             t0 = time.perf_counter()
+            viewer_start = viewer_time()
             if shared["exc"] is not None:
                 raise shared["exc"]
             with lock:
@@ -4366,7 +4541,7 @@ def _run_sim2sim_loop(
                 n_stale += 1
             last_version = version
 
-            obs = env.step(action)[0]
+            obs = step(action)[0]
             with lock:
                 shared["obs"] = _clone_obs(obs)
                 obs_ready.set()
@@ -4378,16 +4553,17 @@ def _run_sim2sim_loop(
             if rec is not None:
                 rec.render_rgb()
 
-            elapsed = time.perf_counter() - t0
+            elapsed = time.perf_counter() - t0 - (viewer_time() - viewer_start)
             busy_time += elapsed
             if elapsed > control_dt:
                 n_overruns += 1
             else:
                 time.sleep(control_dt - elapsed)
-        wall_time = time.perf_counter() - wall_start
+        wall_time = time.perf_counter() - wall_start - viewer_time()
     finally:
         stop.set()
         worker.join(timeout=1.0)
+        view.close()
         if rec is not None:
             rec.stop_recording()
 

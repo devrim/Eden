@@ -2,7 +2,7 @@
 
 ---
 tier: project
-capabilities: [task.piano, robot.wuji_hand2beta2, sensor.piano_audio]
+capabilities: [task.piano, robot.wuji_hand2_2, sensor.piano_audio]
 hardware: gpu
 optional_deps: []
 run: uv run python examples/projects/manipulation/piano/main.py train --song twinkle_twinkle
@@ -20,15 +20,20 @@ sounded like. Nothing about the policy or the task changes; the sensor reads onl
     # or on real repertoire: any MIDI file, by filename alone once it is in `eden.tasks.piano.songs.SCORES_DIR`
     uv run python examples/projects/manipulation/piano/main.py train --song chpn-p7.mid
 
+    # or on the bare hand, without its cover
+    uv run python examples/projects/manipulation/piano/main.py train --hand skeleton
+
     # watch and listen, live
-    uv run python examples/projects/manipulation/piano/main.py play --song twinkle_twinkle --vis --play
+    uv run python examples/projects/manipulation/piano/main.py play --vis --play
 
     # or write the performance to a WAV file, or film it with its own sound as the soundtrack
-    uv run python examples/projects/manipulation/piano/main.py play --song twinkle_twinkle --wav /tmp/twinkle.wav
-    uv run python examples/projects/manipulation/piano/main.py play --song twinkle_twinkle --record -o /tmp/twinkle.mp4
+    uv run python examples/projects/manipulation/piano/main.py play --wav /tmp/twinkle.wav
+    uv run python examples/projects/manipulation/piano/main.py play --record -o /tmp/twinkle.mp4
 
 ``play`` takes the newest checkpoint under ``logs/piano`` unless ``--model`` names one, and reports the
-performance the way RoboPianist does: precision, recall and F1 over the keys, averaged over the song.
+performance the way RoboPianist does: precision, recall and F1 over the keys, averaged over the song. It plays the
+song on the hand the checkpoint was trained with, read from the ``config.json`` its run saved, as ``eden inference``
+does; ``--song`` or ``--hand`` changes that one thing.
 """
 
 import argparse
@@ -55,7 +60,8 @@ from eden.options.objects.piano import NUM_KEYS, is_black_key
 from eden.options.sensors import SensorOptions
 from eden.tasks import TASK_REGISTRY
 from eden.tasks.piano import custom_terms as ct
-from eden.tasks.piano.config import KEYBOARD_Z
+from eden.tasks.piano.config import KEYBOARD_Z, HandMod, SongMod
+from eden.utils.configs import EdenConfig, saved_training_config
 
 LOG_ROOT = "logs/piano"
 # 16 kHz at the task's 5 ms simulation step: PianoAudio's default, enough for every fundamental on the keyboard.
@@ -68,7 +74,7 @@ def train(args: argparse.Namespace) -> None:
     os.environ.setdefault("WANDB_MODE", "offline")
     en.init(backend=gs.cpu if args.cpu else gs.gpu, log_root_path=LOG_ROOT, performance_mode=True)
 
-    config = TASK_REGISTRY.build("piano", song=args.song)
+    config = TASK_REGISTRY.build("piano", song=args.song, hand=args.hand)
     config.env_options.num_envs = args.num_envs
     if args.iterations is not None:
         config.runner_options.max_iterations = args.iterations
@@ -93,6 +99,44 @@ def latest_checkpoint() -> str:
     if not checkpoints:
         raise SystemExit(f"No checkpoint under {LOG_ROOT}/. Train first, or pass --model.")
     return max(checkpoints, key=os.path.getmtime)
+
+
+def replay_config(model: str, song: str | None, hand: str | None) -> EdenConfig:
+    """The piano config ``model`` was trained with, with ``song`` and ``hand`` changed where given.
+
+    A checkpoint's own ``config.json`` holds its song and its hand. Rebuilding the task from defaults instead
+    would put a policy trained on the bare hand onto the covered one without a word: both have the same
+    observations and actions, so nothing downstream would notice.
+
+    Parameters
+    ----------
+    model : str
+        Checkpoint path.
+    song : str | None
+        Song to play instead of the trained one, or ``None`` to keep it.
+    hand : str | None
+        Hand model to play on instead of the trained one, or ``None`` to keep it.
+
+    Returns
+    -------
+    EdenConfig
+        The piano config to build.
+    """
+    saved = saved_training_config(model)
+    if saved is None:
+        en.logger.warning(
+            f"No config.json beside {model}, so the piano task is rebuilt from its defaults: pass --song and --hand "
+            "if the checkpoint was trained on others."
+        )
+        return TASK_REGISTRY.build("piano", **{k: v for k, v in (("song", song), ("hand", hand)) if v is not None})
+    config = EdenConfig.load_from_file(saved)
+    config.env_options.reset_training_only_fields()
+    # In the registry's order, so a new song places whichever hand plays it.
+    if hand is not None:
+        config = HandMod(hand).apply(config)
+    if song is not None:
+        config = SongMod(song).apply(config)
+    return config
 
 
 def write_wav(path: str, samples: np.ndarray, rate: int) -> None:
@@ -202,7 +246,8 @@ def add_soundtrack(video: str, samples: np.ndarray, rate: int, output: str, code
 def play(args: argparse.Namespace) -> None:
     en.init(backend=gs.cpu if args.cpu else gs.gpu, log_root_path=LOG_ROOT, performance_mode=True)
 
-    config = TASK_REGISTRY.build("piano", song=args.song)
+    model = args.model or latest_checkpoint()
+    config = replay_config(model, args.song, args.hand)
     config.env_options.num_envs = 1
     config.runner_options.logger = "tensorboard"
     if args.cpu:
@@ -226,11 +271,11 @@ def play(args: argparse.Namespace) -> None:
             pos=(0.9, -0.55, KEYBOARD_Z + 0.65), lookat=(0.05, -0.08, KEYBOARD_Z)
         )
 
-    model = args.model or latest_checkpoint()
     runner = OnPolicyRunner(env, env.runner_dict, log_dir=en.log_dir, device=env.runner_dict["device"])
     load_runner_checkpoint(runner, model)
     policy = runner.get_inference_policy(device=env.device)
-    en.logger.info(f"🎹 playing '{args.song}' with {model}")
+    hand = type(config.scene_options.right_hand).__name__.removesuffix("_R")
+    en.logger.info(f"🎹 playing '{config.command_options.song.song}' on {hand} with {model}")
 
     base = env.unwrapped
     strings = base.sensors["strings"].sensor
@@ -278,9 +323,17 @@ def play(args: argparse.Namespace) -> None:
         en.logger.info(f"🎬 wrote {args.output}")
 
 
-def _add_common(parser: argparse.ArgumentParser) -> None:
+def _add_common(parser: argparse.ArgumentParser, song: str | None, hand: str | None, default_note: str) -> None:
     parser.add_argument(
-        "--song", default="twinkle_twinkle", help="a built-in song, or a .mid file (see eden/tasks/piano/songs.py)"
+        "--song",
+        default=song,
+        help=f"a built-in song, or a .mid file (see eden/tasks/piano/songs.py); default: {default_note}",
+    )
+    parser.add_argument(
+        "--hand",
+        choices=("cover", "skeleton"),
+        default=hand,
+        help=f"the Wuji Hand 2 with its cover, or the bare hand; default: {default_note}",
     )
     parser.add_argument("-c", "--cpu", action="store_true", help="use the CPU backend")
 
@@ -290,12 +343,12 @@ if __name__ == "__main__":
     subparsers = parser.add_subparsers(dest="command")
 
     train_parser = subparsers.add_parser("train", help="Train the piano task with PPO.")
-    _add_common(train_parser)
+    _add_common(train_parser, "twinkle_twinkle", "cover", "twinkle_twinkle on the covered hand")
     train_parser.add_argument("-b", "--num-envs", type=int, default=1024, help="number of environments")
     train_parser.add_argument("--iterations", type=int, default=None, help="PPO iterations (default: the task's)")
 
     play_parser = subparsers.add_parser("play", help="Roll out a checkpoint with the keyboard's voice attached.")
-    _add_common(play_parser)
+    _add_common(play_parser, None, None, "what the checkpoint was trained with")
     play_parser.add_argument("--model", type=str, default=None, help="checkpoint .pt (default: the newest)")
     play_parser.add_argument("-v", "--vis", action="store_true", help="open the interactive viewer")
     play_parser.add_argument("--play", action="store_true", help="play the performance live, in real time")

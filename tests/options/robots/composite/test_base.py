@@ -31,8 +31,8 @@ from eden.options.robots import (
     PandaFrankaHand,
     Robotiq2f85,
     UR5e,
-    WujiHand2Beta2WithMount_L,
-    WujiHand2Beta2WithMount_R,
+    WujiHand2_2_L,
+    WujiHand2_2_R,
     XArm7XHand1_L,
 )
 from eden.options.robots.composite.base import _ArmCompositeOptions, has_frame_alignment, weld_quat
@@ -46,12 +46,12 @@ def _g1_wuji(**overrides) -> HumanoidOptions:
     """G1 (hands stripped) + mounted Wuji hands; ``overrides`` replace the defaults rather than add to them."""
     fields = dict(
         robot=G1Dofs29NoHands(),
-        left_hand=WujiHand2Beta2WithMount_L(is_fixed_base=False),
-        right_hand=WujiHand2Beta2WithMount_R(is_fixed_base=False),
+        left_hand=WujiHand2_2_L(),
+        right_hand=WujiHand2_2_R(),
         left_ee_link="left_wrist_yaw_link",
         right_ee_link="right_wrist_yaw_link",
-        left_grasp_links=list(WujiHand2Beta2WithMount_L.metadata.target_hand_links),
-        right_grasp_links=list(WujiHand2Beta2WithMount_R.metadata.target_hand_links),
+        left_grasp_links=list(WujiHand2_2_L.metadata.target_hand_links),
+        right_grasp_links=list(WujiHand2_2_R.metadata.target_hand_links),
     )
     return HumanoidOptions(**{**fields, **overrides})
 
@@ -160,10 +160,11 @@ def test_half_a_mount_is_fine_where_the_other_half_has_no_rig_default():
 
 
 def test_an_aligned_hand_on_an_arm_rig_gets_the_cancellation_with_nothing_set():
-    """The next arm + Wuji/MANO rig cannot repeat OliWuji's bug: an aligned hand never takes the 2-tuple."""
-    rig = DexManipulatorOptions(
-        arm=FrankaResearch3(), ee_link="attachment", hand=WujiHand2Beta2WithMount_R(is_fixed_base=False)
-    )
+    """The next arm + Wuji/MANO rig cannot repeat OliWuji's bug: an aligned hand never takes the 2-tuple.
+
+    The hand welds at its preset default, a free base.
+    """
+    rig = DexManipulatorOptions(arm=FrankaResearch3(), ee_link="attachment", hand=WujiHand2_2_R())
     _, _, pos, quat = rig.attachments()["hand"]
     assert tuple(pos) == tuple(rig.hand.default_root_pos)
     np.testing.assert_allclose(
@@ -366,8 +367,8 @@ def test_colliding_entity_names_set_after_construction_are_still_caught():
     "make",
     [
         lambda: Droid(gripper=Robotiq2f85(is_fixed_base=True)),
-        lambda: _g1_wuji(left_hand=WujiHand2Beta2WithMount_L(is_fixed_base=True)),
-        lambda: _g1_wuji(right_hand=WujiHand2Beta2WithMount_R(is_fixed_base=True)),
+        lambda: _g1_wuji(left_hand=WujiHand2_2_L(is_fixed_base=True)),
+        lambda: _g1_wuji(right_hand=WujiHand2_2_R(is_fixed_base=True)),
     ],
     ids=["manipulator", "humanoid-left", "humanoid-right"],
 )
@@ -411,7 +412,7 @@ def test_weld_quat_is_the_identity_map_for_an_eden_default_asset():
 
 
 def test_weld_quat_inverts_an_asset_alignment():
-    hand = WujiHand2Beta2WithMount_R()
+    hand = WujiHand2_2_R()
     assert has_frame_alignment(hand)
     R = gu.quat_to_R(np.asarray(weld_quat(hand, (1.0, 0.0, 0.0, 0.0))))
     np.testing.assert_allclose(R @ align_up_and_front(hand.up, hand.front), np.eye(3), atol=1e-12)
@@ -419,7 +420,7 @@ def test_weld_quat_inverts_an_asset_alignment():
 
 def test_weld_quat_tolerates_a_scaled_quat_and_names_a_zero_one():
     """Public, so it cannot assume ``UnitVec4FType``; zero would reach Genesis as a bare ZeroDivisionError."""
-    hand = WujiHand2Beta2WithMount_R()
+    hand = WujiHand2_2_R()
     np.testing.assert_allclose(weld_quat(hand, (3.0, 0.0, 0.0, 0.0)), weld_quat(hand, (1.0, 0.0, 0.0, 0.0)), atol=1e-12)
     np.testing.assert_allclose(weld_quat(hand, (0.0, 0.6, 0.0, 0.0)), weld_quat(hand, (0.0, 1.0, 0.0, 0.0)), atol=1e-12)
     with pytest.raises(ValueError, match="non-zero quaternion"):

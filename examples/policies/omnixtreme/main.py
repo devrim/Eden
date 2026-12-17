@@ -63,9 +63,10 @@ def main():
         ),
         action_options=ActionManagerOptions(**OmniXtremePolicy.action_options()),
         observation_options=ObservationManagerOptions(**OmniXtremePolicy.observation_options()),
+        # Above and to the side of the G1, looking down at its pelvis, close enough that it fills most of the frame.
         cameras_options=CamerasOptions(
             rec=CameraOptions(
-                cam_fov=50.0, follow_entity_name="robot", cam_pos=(1.0, 1.0, 2.5), cam_lookat=(0.0, 0.0, 1.5)
+                cam_fov=50.0, follow_entity_name="robot", cam_pos=(1.0, 1.0, 1.7), cam_lookat=(0.0, 0.0, 0.7)
             ),
         )
         if args.record

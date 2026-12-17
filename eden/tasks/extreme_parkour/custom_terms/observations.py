@@ -21,8 +21,8 @@ manager ticks every class term before any ``compute()``, so the order the groups
 is irrelevant (the owner must still be *declared* first — the siblings find it at build).
 
 What a freshly reset env observes is what the respawn determines, rebuilt in ``post_reset``
-(phase 14, and after a manual ``env.reset()``): a cleared contact latch (the contact-force
-buffer still holds the ended episode until the next physics step, so it is not read), a zero
+(phase 14, and after a manual ``env.reset()``): a cleared contact latch (a respawned env reads
+zero contact force until its next physics step, so there is nothing to read), a zero
 history on the reset step with the spawn frame seeded behind it (repeated from the next step
 on), and — on a due step, counter 0 of a run included — a delta-yaw, scan and depth frame taken
 against the spawn pose. On a non-due step the delta-yaw and scan read zero and the depth frame
@@ -177,13 +177,10 @@ class ParkourProprio(ObservationTerm):
         itself still exposes the zero history ``reset()`` left in ``_history_out``: the next tick
         is what publishes the buffer.
 
-        The contact latch is deliberately NOT rebuilt here. Genesis writes
-        ``links.contact_force`` only inside the constraint-solver step — a scene reset clears
-        the collider's contact data but not that buffer — so until the next physics step
-        ``get_links_net_contact_force()`` still returns the *ended* episode's forces for a
-        respawned env. Reading it here would carry the old episode's contact into the new one
-        (through ``_last_contacts``, for two observations). ``reset()`` cleared the latch; a
-        respawned env reads no contact until its first tick measures one.
+        The contact latch is not rebuilt here: until its next physics step a respawned env reads
+        zero contact force (``get_links_net_contact_force()``, see
+        :mod:`eden.entities.step_outputs`), which is what ``reset()`` already left in the latch.
+        A respawned env reads no contact until its first tick measures one.
         """
         entity: RigidEntity = self.resolve_entity(self.entity_name)
         if self._env.common_step_counter % self.update_interval == 0:

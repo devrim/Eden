@@ -141,11 +141,18 @@ class ResetDofsByPatternOffset(EventTerm):
             high.extend([float(hi)] * len(matched))
         # The patterns' selections end to end: columns read the property tensors, local indices go to the setter,
         # and both stay in the order ``low`` / ``high`` were built in.
+        has_jac = all(matched.jacobian_columns is not None for matched in selections)
         self._dofs = DofSelection(
             entity_name=entity.name,
             names=tuple(name for matched in selections for name in matched.names),
             columns=torch.cat([matched.columns for matched in selections]),
             dofs_idx_local=torch.cat([matched.dofs_idx_local for matched in selections]),
+            jacobian_columns=torch.cat([matched.jacobian_columns for matched in selections]) if has_jac else None,
+            column_indices=tuple(i for matched in selections for i in matched.column_indices),
+            local_indices=tuple(i for matched in selections for i in matched.local_indices),
+            jacobian_column_indices=(
+                tuple(i for matched in selections for i in matched.jacobian_column_indices) if has_jac else None
+            ),
         )
         self._low = torch.tensor(low, device=self.device)
         self._high = torch.tensor(high, device=self.device)

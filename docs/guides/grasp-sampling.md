@@ -92,7 +92,7 @@ plausible until the fingers close. So each pose places a named link, `sampler.po
 | `FrankaEmikaPanda`, `FrankaHand` | GraspGen `graspgen_franka_panda.yml` | `hand`: the grasp frame **turned 90° about z** |
 | `Robotiq2f85` | GraspGenX `robotiq_2f_85` | the root, `world` (not the gripper's `base` link) |
 | `SharpaWave_R` | GraspGenX `sharpa_wave` | the root, `right_hand_C_MC` |
-| `WujiHand1_R` | GraspGenX `wuji_hand` | the root, `right_palm_link` (`WujiHand2Beta2_R` is a different hand) |
+| `WujiHand1_R` | GraspGenX `wuji_hand` | the root, `right_palm_link` (`WujiHand2_2_R` is a different hand) |
 | `InspireRH56_R` | GraspGenX `inspire_hand` | the root, `base`: the description's base **after a half turn** about (0, 1, −1)/√2 |
 
 `tests/extensions/grasp_sampling/test_end_effectors.py` checks every row on the built Eden robot: a parallel jaw's

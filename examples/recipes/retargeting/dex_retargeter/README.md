@@ -22,7 +22,10 @@ uv pip install -e '.[dex-retargeter-example]'
 
 This installs `nlopt`, `mediapipe`, `opencv-python`, and `tyro` alongside the
 core Eden dependencies. The base library (`.[dex-retargeter]`) only needs
-`nlopt`.
+`nlopt`. The first detection downloads MediaPipe's hand landmarker model
+(`hand_landmarker.task`, 7.8 MB) into Eden's cache (`~/.cache/eden/mediapipe/`).
+MediaPipe logs `E0000 ... Failed to register engine: ALREADY_EXISTS` to stderr
+when the model loads; the line is MediaPipe's own and harmless.
 
 ## Realtime teleoperation
 

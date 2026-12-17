@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 import quadrants as qd
 import trimesh
+from genesis.engine.render_context import DynamicMesh
 from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 from eden.engine.solvers.mochi import MochiOptions, create_mochi_scene
@@ -215,8 +216,9 @@ def test_embedded_visual_mesh_follows_deformation(tmp_path, show_viewer):
     assert vgeom.elems_idx is not None and vgeom.n_vverts == len(visual.vertices)
 
     def render_verts():
-        vverts, _, _ = solver.get_soft_state_render()
-        return qd_to_numpy(vverts)[vgeom.vvert_start : vgeom.vvert_end, 0].astype(np.float64)
+        # The surface the render context hands the renderers, which views the render vertices of the whole solver
+        (mesh,) = [shape for shape in solver.render_context.get_shapes() if isinstance(shape, DynamicMesh)]
+        return tensor_to_array(mesh.verts[0][mesh.verts_idx]).astype(np.float64)
 
     # The visual mesh is placed in the frame of the simulation mesh (a primitive morph: its local frame plus the
     # morph position).
@@ -230,3 +232,27 @@ def test_embedded_visual_mesh_follows_deformation(tmp_path, show_viewer):
     assert_allclose(render_verts(), expected, atol=1e-6)
     # The cube has fallen and squashed: the skinned visual mesh moved with it.
     assert render_verts()[:, 2].max() < expected_rest[:, 2].max() - 0.02
+
+
+@pytest.mark.precision("64")
+def test_capsule_and_ellipsoid_deformable_mochi_primitives(show_viewer):
+    """Genesis 1.5.1's Capsule and Ellipsoid primitives tetrahedralize and step as deformable Mochi bodies."""
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=1.0 / 60.0, gravity=(0.0, 0.0, -9.8)),
+        mochi_options=MochiOptions(n_newton_iterations=4),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    cap = scene.add_entity(
+        gs.morphs.Capsule(radius=0.05, height=0.1, pos=(-0.2, 0.0, 0.3)),
+        material=mochi_materials.Elastic(E=5e4, nu=0.35, rho=1000.0),
+    )
+    ell = scene.add_entity(
+        gs.morphs.Ellipsoid(radii=(0.05, 0.07, 0.09), pos=(0.2, 0.0, 0.3)),
+        material=mochi_materials.Elastic(E=5e4, nu=0.35, rho=1000.0),
+    )
+    assert cap._get_morph_identifier() == "soft_capsule"
+    assert ell._get_morph_identifier() == "soft_ellipsoid"
+    scene.build()
+    scene.step()
+    assert cap.n_vertices > 0 and ell.n_vertices > 0

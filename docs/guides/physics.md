@@ -227,7 +227,7 @@ The noslip pass is a cheap fix for objects creeping in a grasp; the LIBERO, Simp
 
 | Field | Default | Meaning |
 |---|---|---|
-| `use_gjk_collision` | `True` | Use GJK for convex collision; `False` uses MPR+GJK. |
+| `use_gjk_collision` | `None` | Use GJK for convex collision instead of MPR. `None` delegates to Genesis: MPR when `requires_grad=False`, GJK when `requires_grad=True`. |
 | `max_collision_pairs` | `50` | Contact capacity per environment. |
 | `multiplier_collision_broad_phase` | `8` | Broad-phase capacity multiplier. |
 | `enable_multi_contact` | `True` | Generate several contact points per pair. |
@@ -247,16 +247,16 @@ next control step raises with a message naming the option to raise (see [Solver 
 
 | Field | Default | Meaning |
 |---|---|---|
-| `friction_cone` | `"pyramidal"` | `"pyramidal"` (robust, easy to solve) or `"elliptic"` (the exact isotropic cone). |
+| `friction_cone` | `None` | `"pyramidal"` (robust, easy to solve) or `"elliptic"` (the exact isotropic cone). `None` resolves to `"elliptic"` under `contact_resolution="signorini"`, `"pyramidal"` otherwise. |
 | `contact_resolution` | `None` | `"signorini"` or `"convex"`. `None` resolves to `"signorini"` with the elliptic cone and the Newton solver, `"convex"` otherwise. |
 | `impratio` | `None` | Ratio of frictional to normal constraint impedance (MuJoCo's `impratio`). `None` lets Genesis pick: 100 with the elliptic cone, 1 otherwise. |
 | `enable_torsional_friction` | `False` | Add one constraint axis per contact that resists spin about the normal. |
 | `enable_rolling_friction` | `False` | Add two axes that resist rolling. Requires `enable_torsional_friction`. |
 
 `"signorini"` bounds friction by the normal force the contact has developed, so fast sliding never inflates the
-normal force: a body launched horizontally decelerates at mu times g instead of lifting off. It needs
-`friction_cone="elliptic"` and `solver="newton"`, and costs extra solver iterations. The elliptic cone is not
-supported with the noslip pass (`noslip_iterations > 0`) or with `requires_grad`.
+normal force: a body launched horizontally decelerates at mu times g instead of lifting off. It needs the elliptic
+cone, which `friction_cone=None` then picks, and `solver="newton"`, and costs extra solver iterations. The elliptic
+cone is not supported with the noslip pass (`noslip_iterations > 0`) or with `requires_grad`.
 
 Friction coefficients themselves are per geom, on the entity and its material; the entities guide covers them. In
 short:
@@ -425,9 +425,9 @@ These `EnvOptions` fields change speed, not physics:
 - `update_sensors_every_substep` (default `False`) skips sensor updates on the intermediate scene steps of a control
   step. See [Sensors and rendering](sensors-and-rendering.md#when-sensors-update).
 - `cuda_graph_options` (default `None`) replays the graded phase of `RLEnvBase.step` (metrics, terminations,
-  rewards) from a CUDA graph; `CudaGraphOptions()` turns it on. CUDA only. It is a training-only field: `eden
-  inference`, `eden export` and `eden deploy` reset it when they replay a run's config. See
-  [Environments](environments.md).
+  rewards) from a CUDA graph; `CudaGraphOptions()` turns it on. CUDA only (`require_cuda=False` runs the phase
+  eagerly elsewhere). It is a training-only field: `eden inference`, `eden export` and `eden deploy` reset it
+  when they replay a run's config. See [Environments](environments.md).
 - The `batch_*_info` switches above cost memory and some speed; leave them off unless a term needs them.
 
 ## See also

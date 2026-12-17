@@ -154,33 +154,32 @@ def _start_retargeting(queue: mp.Queue, preset: str, hand_type: str) -> None:
     robot = env.entities["robot"]
     retargeter = DexRetargeter(env=env, options=spec.retargeter_options())
 
-    detector = SingleHandDetector(hand_type=hand_type.capitalize(), selfie=False)
-
     target_link_human_indices = retargeter.optimizer.target_link_human_indices
     retargeting_type = retargeter.retargeting_type
 
-    while True:
-        try:
-            bgr = queue.get(timeout=15)
-        except Empty:
-            en.logger.error("No webcam frame received in 15s — producer may have died.")
-            return
+    with SingleHandDetector(hand_type=hand_type.capitalize(), selfie=False) as detector:
+        while True:
+            try:
+                bgr = queue.get(timeout=15)
+            except Empty:
+                en.logger.error("No webcam frame received in 15s — producer may have died.")
+                return
 
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        num_box, joint_pos, keypoint_2d, _ = detector.detect(rgb)
-        bgr = detector.draw_skeleton_on_image(bgr, keypoint_2d, style="default")
-        cv2.imshow("realtime_retargeting", bgr)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            num_box, joint_pos, keypoint_2d, _ = detector.detect(rgb)
+            bgr = detector.draw_skeleton_on_image(bgr, keypoint_2d, style="default")
+            cv2.imshow("realtime_retargeting", bgr)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
 
-        if joint_pos is None:
-            en.logger.warning(f"{hand_type} hand not detected.")
-        else:
-            ref_value = DexRetargeter.extract_ref_value(joint_pos, target_link_human_indices, retargeting_type)
-            qpos = retargeter.retarget(ref_value)
-            qpos_t = torch.as_tensor(qpos, dtype=torch.float32, device=robot.device).unsqueeze(0)
-            robot.set_qpos(qpos_t)
-            env.scene.visualizer.update()
+            if joint_pos is None:
+                en.logger.warning(f"{hand_type} hand not detected.")
+            else:
+                ref_value = DexRetargeter.extract_ref_value(joint_pos, target_link_human_indices, retargeting_type)
+                qpos = retargeter.retarget(ref_value)
+                qpos_t = torch.as_tensor(qpos, dtype=torch.float32, device=robot.device).unsqueeze(0)
+                robot.set_qpos(qpos_t)
+                env.scene.visualizer.update()
 
 
 def main(

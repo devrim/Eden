@@ -10,6 +10,7 @@ import gc
 import math
 import os
 import re
+from typing import ClassVar
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -22,10 +23,11 @@ from eden.envs.base import EnvBase
 from eden.options import BoxOptions, EntityOptions, EnvOptions, PlaneOptions, SceneOptions
 from eden.options.entities import GroupedEntityOptions, RobotOptions, SphereOptions
 from eden.options.materials import KinematicMaterialOptions, RigidMaterialOptions
-from eden.options.actuators import Unitree5020_16_DOUBLE, Unitree7520_14, Unitree7520_22
+from eden.options.actuators import ActuatorSpecOptions, Unitree5020_16_DOUBLE, Unitree7520_14, Unitree7520_22
 from eden.options.robots import FrankaEmikaPanda, FrankaHand, FrankaResearch3, Robotiq2f85
 from eden.options.robots.unitree_g1 import G1Dofs29
 from eden.utils.configs import EdenConfig, overrides_from_str
+from eden.utils.contacts import aggregate_grouped_contacts
 from eden.utils.geom import align_up_and_front
 from eden.utils.misc import DofPermutation, DofRuns, get_gs_assets_dir
 from tests.entities.conftest import HAND_STL, assert_quat_close, captured_eden_logs, euler_quat, to_np
@@ -213,6 +215,12 @@ def test_base_pose_in_state_reads_the_reset_pose_as_a_copy(pose_env):
     one_pos, one_quat = fixed_box.get_base_pose_in_state(pose_env.reset_state, envs_idx=[1])
     torch.testing.assert_close(one_pos, fixed_box.get_pos(envs_idx=[1]))
     assert one_quat.shape == (1, 4)
+
+
+def test_base_pose_in_state_refuses_a_moving_base(pose_env):
+    """A snapshot holds a free body's pose as its joint's coordinates, which this does not read."""
+    with pytest.raises(ValueError, match=r"entity 'box' has a moving base.*'box'\.get_pos\(\) / get_quat\(\)"):
+        pose_env.entities["box"].get_base_pose_in_state(pose_env.reset_state)
 
 
 def test_base_pose_in_state_refuses_a_state_of_another_scene(pose_env, attach_env):
@@ -696,9 +704,9 @@ def test_place_on_to_leaves_the_geom_boxes_of_the_scene_as_it_found_them(batched
     solver = batched_env.rigid_solver
     geoms, collider_info = solver.dyn_state.geoms, solver.collider.collider_info
     rest_boxes = (
-        solver.rigid_info.geoms_init_AABB,
-        collider_info.links_init_aabb_min,
-        collider_info.links_init_aabb_max,
+        solver.rigid_info.geoms_AABB0,
+        collider_info.links_aabb0_min,
+        collider_info.links_aabb0_max,
     )
     rest_before = [qd_to_torch(array, copy=True) for array in rest_boxes]
     before = qd_to_torch(geoms.aabb_min, copy=True), qd_to_torch(geoms.aabb_max, copy=True)
@@ -874,6 +882,18 @@ def test_a_bool_mask_mass_shift_lands_on_exactly_the_masked_envs(batched_robot):
     batched_robot.set_mass_shift(shift, ls_idx_local=_all_links(batched_robot), envs_idx=mask)
     got = batched_robot.get_mass_shift()
     assert torch.allclose(got[[0, 2]], shift) and (got[[1, 3]] == 0.0).all()
+
+
+def test_a_gapped_link_selection_resolves_its_first_geoms_once(batched_robot):
+    last = batched_robot.num_links - 1
+    links = torch.tensor([0, 2], device=batched_robot.device)
+    geoms = batched_robot._first_geom_per_link(links)
+    assert batched_robot._first_geom_per_link(links) is geoms
+    assert geoms.tolist() == [batched_robot.links[i].geom_start for i in (0, 2)]
+    links[1] = last  # written in place: another selection under the same identity
+    assert batched_robot._first_geom_per_link(links).tolist() == [batched_robot.links[i].geom_start for i in (0, last)]
+    ratio = batched_robot.get_friction_ratio(ls_idx_local=links)
+    assert torch.equal(ratio, torch.ones(NUM_ENVS, 2, device=batched_robot.device))
 
 
 def test_unrandomized_links_read_back_as_nominal(batched_robot):
@@ -1091,6 +1111,44 @@ def test_each_joint_carries_the_spec_of_its_motor(g1, dofs_name, spec_cls):
     for dof_name, idx in zip(dofs_name, g1.find_named_dofs(dofs_name).columns.tolist()):
         for prop in _SPEC_PROPS:
             assert getattr(g1, f"_{prop.lower()}")[0, idx].item() == pytest.approx(getattr(spec_cls, prop), rel=1e-5)
+
+
+# A spec that sets a joint's passive dynamics replaces the asset's in the solver; one that leaves them unset
+# (``None``) keeps the asset's. Either way ``default_dofs_*`` reports what the solver runs.
+_SPEC_DYNAMICS_MJCF = """<mujoco model="spec_dynamics"><worldbody><body name="base">
+  <body name="a" pos="0.1 0 0"><joint name="set_by_spec" type="hinge" axis="0 0 1" damping="0.3" frictionloss="0.4"/>
+    <geom type="box" size="0.02 0.02 0.02" mass="0.1"/></body>
+  <body name="b" pos="-0.1 0 0"><joint name="kept_from_asset" type="hinge" axis="0 0 1" damping="0.3" frictionloss="0.4"/>
+    <geom type="box" size="0.02 0.02 0.02" mass="0.1"/></body>
+</body></worldbody></mujoco>"""
+
+
+class _SetsDynamics(ActuatorSpecOptions):
+    DAMPING: ClassVar[float] = 0.02
+    FRICTIONLOSS: ClassVar[float] = 0.05
+
+
+class _KeepsDynamics(ActuatorSpecOptions):
+    pass
+
+
+class _SpecDynamicsRig(RobotOptions):
+    dofs_spec: ClassVar[dict[str, type[ActuatorSpecOptions]]] = {
+        "set_by_spec": _SetsDynamics,
+        "kept_from_asset": _KeepsDynamics,
+    }
+
+
+def test_a_spec_writes_the_passive_dynamics_it_sets_and_keeps_the_assets_otherwise(tmp_path):
+    asset = tmp_path / "spec_dynamics.xml"
+    asset.write_text(_SPEC_DYNAMICS_MJCF)
+    rig = _SpecDynamicsRig(file=str(asset), is_fixed_base=True, dofs_name=["set_by_spec", "kept_from_asset"])
+    env = build_env(EdenConfig(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions(rig=rig)))
+    entity = env.entities["rig"]
+    for field, spec_value in (("damping", 0.02), ("frictionloss", 0.05)):
+        simulated = getattr(entity, f"get_dofs_{field}")()[0].tolist()
+        assert simulated == pytest.approx([spec_value, {"damping": 0.3, "frictionloss": 0.4}[field]]), field
+        assert getattr(entity, f"default_dofs_{field}")[0].tolist() == pytest.approx(simulated), field
 
 
 # ═════════════════════════════════════════════════════════════════════════════════════════════════
@@ -1617,8 +1675,7 @@ def test_a_collision_mask_reaches_the_solver_and_the_collider(mjcf_build):
     assert _solver_by_link(mjcf_env, masked, "conaffinity") == {"base": 0, "pad": 1}
     assert _solver_by_link(mjcf_env, masked, "friction") == {"base": 1.0, "pad": pytest.approx(_PAD_FRICTION)}
 
-    # Genesis exposes the candidate pairs it built from those bits only through this private table.
-    pair_idx = mjcf_env.rigid_solver.collider._collision_pair_idx
+    pair_idx = mjcf_env.rigid_solver.collider.geom_pair_idx
 
     def candidates(other_geom):
         return {g.link.name: bool(pair_idx[tuple(sorted((g.idx, other_geom.idx)))] >= 0) for g in masked.geoms}
@@ -1708,13 +1765,11 @@ def test_geom_options_on_a_kinematic_entity_are_skipped_with_a_warning(mjcf_buil
 
 
 def test_collision_vis_on_a_kinematic_entity_falls_back_to_visual_and_says_so(mjcf_build):
-    """Genesis' rasterizer reads ``geoms`` for any non-visual mode; a kinematic entity has only ``vgeoms``.
-
-    It used to abort ``scene.build()`` with an ``AttributeError``. The downgrade is render-time only, so
-    ``env.config`` still round-trips what was asked for.
+    """A kinematic entity has no collision geometry to draw. The downgrade is render-time only, so ``env.config``
+    still round-trips what was asked for.
     """
     env, warnings, _ = mjcf_build
-    assert env.entities["vis_marker"].entity.surface.vis_mode == "visual"
+    assert env.entities["vis_marker"].entity.surface.vis_mode is None  # drawn as it looks, the material deciding how
     assert env.entities["vis_block"].entity.surface.vis_mode == "collision"  # it has collision geoms
     assert env.config.scene_options.vis_marker.vis_mode == "collision"
     assert any("vis_marker" in w and "collision" in w for w in warnings), warnings
@@ -1812,7 +1867,7 @@ def test_genesis_setters_write_only_the_masked_envs_given_a_dof_range(control_en
     qpos[:, :3] += torch.tensor([0.5, -0.25, 0.75])
     vel = torch.full((3, 6), 0.3)
 
-    box.set_dofs_vel(vel, dofs_idx_local=range(6), envs_idx=mask, skip_forward=True)
+    box.set_dofs_vel(vel, dofs_idx_local=range(6), envs_idx=mask)
     box.set_qpos(qpos, qs_idx_local=range(7), envs_idx=mask, zero_velocity=False)
 
     torch.testing.assert_close(box.get_qpos()[mask], qpos[mask])
@@ -1859,7 +1914,7 @@ def test_setters_take_every_row_reads_the_solvers_own_hibernation_flag():
     qpos = qpos_before.clone()
     qpos[:, :3] += torch.tensor([0.5, -0.25, 0.75])
     vel = torch.full((3, 6), 0.3)
-    box.set_dofs_vel(vel[mask], dofs_idx_local=torch.arange(6), envs_idx=mask, skip_forward=True)
+    box.set_dofs_vel(vel[mask], dofs_idx_local=torch.arange(6), envs_idx=mask)
     box.set_qpos(qpos[mask], qs_idx_local=torch.arange(7), envs_idx=mask, zero_velocity=False)
     torch.testing.assert_close(box.get_qpos()[mask], qpos[mask])
     assert torch.equal(box.get_qpos()[~mask], qpos_before[~mask])
@@ -2089,6 +2144,29 @@ def test_grouped_contacts_put_a_resting_contact_between_the_two_bodies(control_e
     assert ((rep[:, 2] > 0.05) & (rep[:, 2] < 0.6)).all()
 
 
+def test_grouped_contacts_read_the_padded_query_and_match_an_aggregation_of_the_trimmed_one(control_env):
+    """``get_grouped_contacts`` reads the padded form, which does not sync; its padded slots add nothing."""
+    top, bottom = control_env.entities["top"], control_env.entities["bottom"]
+    control_env.scene.step()
+    trimmed = top.get_contacts(with_entity=bottom)
+    padded = top.get_contacts(with_entity=bottom, is_padded=True)
+    assert trimmed["valid_mask"].shape[-1] < padded["valid_mask"].shape[-1]  # padding the aggregation must ignore
+    expected = aggregate_grouped_contacts(
+        link_a=trimmed["link_a"],
+        link_b=trimmed["link_b"],
+        position=trimmed["position"],
+        force=trimmed["force_a"],
+        valid_mask=trimmed["valid_mask"],
+        a_global=torch.arange(top.num_links, device=trimmed["position"].device) + top.link_start,
+        b_global=torch.arange(bottom.num_links, device=trimmed["position"].device) + bottom.link_start,
+    )
+    out = top.get_grouped_contacts(bottom)
+    assert out["valid"].any()
+    assert torch.equal(out["valid"], expected["valid"])
+    torch.testing.assert_close(out["force_norm_sum"], expected["force_norm_sum"])
+    torch.testing.assert_close(out["position"], expected["position"])
+
+
 def test_grouped_contacts_reject_self_contact(control_env):
     """The OR-of-flips aggregation double-stamps overlapping groups; ``get_contacts(with_entity=self)`` is the tool."""
     with pytest.raises(ValueError, match="does not support self-contact"):
@@ -2184,7 +2262,7 @@ def test_a_staged_write_leaves_what_each_entitys_own_setters_leave(staged_env):
     write.apply(staged)
 
     robot.set_dofs_pos(fingers, envs_idx=direct, zero_velocity=False)
-    cube.set_dofs_vel(cube_vel, envs_idx=direct, skip_forward=True)
+    cube.set_dofs_vel(cube_vel, envs_idx=direct)
     cube.set_qpos(_box_qpos(env, -1.0), envs_idx=direct, zero_velocity=False)
     placed.set_qpos(_box_qpos(env, -2.0), envs_idx=direct, zero_velocity=False)
 
@@ -2625,3 +2703,48 @@ def test_a_spring_reference_moves_a_set_stiffness_onto_the_servo_with_no_kp_set(
     assert gizmo.get_dofs_kp(dofs_idx_local=idx).reshape(-1).tolist() == [2.0, 2.0]
     assert gizmo.get_dofs_stiffness(dofs_idx_local=idx).reshape(-1).tolist() == [0.0, 0.0]
     assert gizmo.default_dofs_kp[:, 0].tolist() == [2.0] * gizmo.default_dofs_kp.shape[0]  # dofs_name order
+
+
+def test_capsule_ellipsoid_primitives_and_unified_friction_setters():
+    """``CapsuleOptions`` and ``EllipsoidOptions`` build as native Genesis geoms, and ``RigidEntity`` exposes
+    sliding, torsional and rolling friction setters accepting scalars or tensors (Genesis 1.5.1).
+    """
+    from eden.options import CapsuleOptions, EllipsoidOptions
+
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(
+                num_envs=1,
+                enable_torsional_friction=True,
+                enable_rolling_friction=True,
+            ),
+            scene_options=SceneOptions(
+                floor=PlaneOptions(),
+                capsule=CapsuleOptions(radius=0.05, height=0.2, default_root_pos=(0.0, 0.0, 0.5)),
+                ellipsoid=EllipsoidOptions(radii=(0.05, 0.1, 0.15), default_root_pos=(0.5, 0.0, 0.5)),
+            ),
+        )
+    )
+    try:
+        capsule = env.entities["capsule"]
+        ellipsoid = env.entities["ellipsoid"]
+        assert capsule._entity.geoms[0].type == gs.GEOM_TYPE.CAPSULE
+        assert ellipsoid._entity.geoms[0].type == gs.GEOM_TYPE.ELLIPSOID
+
+        capsule.set_friction(1.5)
+        capsule.set_friction_torsional(0.02)
+        capsule.set_friction_rolling(0.003)
+        geom = capsule._entity.geoms[0]
+        assert float(geom.get_friction()) == pytest.approx(1.5)
+        assert float(geom.get_friction_torsional()) == pytest.approx(0.02)
+        assert float(geom.get_friction_rolling()) == pytest.approx(0.003)
+
+        # Tensor values are accepted by Genesis 1.5.1's unified friction setters.
+        capsule.set_friction(torch.tensor(0.8))
+        capsule.set_friction_torsional(torch.tensor(0.04))
+        capsule.set_friction_rolling(torch.tensor(0.005))
+        assert float(geom.get_friction()) == pytest.approx(0.8)
+        assert float(geom.get_friction_torsional()) == pytest.approx(0.04)
+        assert float(geom.get_friction_rolling()) == pytest.approx(0.005)
+    finally:
+        env.destroy()

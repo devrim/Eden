@@ -223,6 +223,8 @@ COMMAND_TERM_REGISTRY = TermRegistry("COMMAND_TERM", CommandTerm, populated_by=(
 
 
 class CommandManager(FlatManagerBase[CommandManagerOptions]):
+    """Manages active command terms, their resampling schedules, and per-step command updates."""
+
     _registry = COMMAND_TERM_REGISTRY
 
     def __init__(self, env: EnvBase, options: CommandManagerOptions):

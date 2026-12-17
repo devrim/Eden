@@ -1,92 +1,121 @@
 """Teach the Nyx plugin about the Mochi solver (not a runnable example).
 
-``gs_nyx_plugin`` bridges Genesis to the Nyx path tracer one solver at a time: it reads rigid poses
-off ``scene.rigid_solver`` and deformable render vertices off the FEM / PBD / MPM / SPH solvers. A
-Mochi scene is all-Mochi — every body, rigid or soft, belongs to the MochiSolver Eden hosts
-(``find_mochi_solver(scene)``), and the rigid solver holds nothing — so without this module the
-plugin exports the scene at its *morph* poses and never updates it. The render comes out as a still
-frame of the initial configuration, with no error anywhere.
+``gs_nyx_plugin`` draws Genesis' own solvers: it reads the visual geoms of ``scene.rigid_solver`` and the deformable
+meshes of the FEM / PBD / MPM / SPH solvers, each through the solver's render context
+(``solver.render_context.get_shapes()``). A Mochi scene is all-Mochi: every body, rigid or soft, belongs to the
+MochiSolver Eden hosts (``find_mochi_solver(scene)``), and the rigid solver holds nothing. Without this module the
+plugin exports the scene at its *morph* poses and never updates it, so the render comes out as a still frame of the
+initial configuration, with no error anywhere.
 
-The two things the bridge needs are already shaped like what the plugin reads:
+The MochiSolver's render context (``MochiScopedRenderContext``) already returns shapes of the kinds the plugin reads:
 
-* ``MochiSolver`` derives from ``KinematicSolver``, so it carries the same ``n_vgeoms`` / ``vgeoms``
-  / ``dyn_state.vgeoms.pos|quat`` the plugin reads off the rigid solver, current at the end of every step.
-  It only has to be handed that solver instead.
-* ``MochiSolver.get_soft_state_render()`` returns render-vertex positions in the same
-  ``(n_vverts, B)`` layout as ``FEMSolver.get_state_render()``, so the deformable bodies fit the
-  plugin's FEM slot behind a small adapter. It returns no UVs or faces — those live on the visual
-  geoms — so the one-off upload of those is rebuilt here.
+* First, a ``StaticMeshBatch`` of its visual geoms, posed by their link as the rigid solver's are. The MochiSolver
+  derives from ``KinematicSolver``, so it also carries the ``n_vgeoms`` / ``vgeoms`` the plugin reads off the rigid
+  solver, and it only has to be handed that solver instead.
+* Then a ``DynamicMesh`` per visual geom of each deformable body. Each one views the render vertices of the whole
+  solver through ``verts_idx``, as an FEM mesh views the simulated vertices of the FEM solver, so the deformable
+  bodies fit the plugin's FEM section behind a view that lists the soft entities and returns their surfaces.
 
-Mochi rigid bodies are ``RigidEntity`` subclasses, so they already sort into the exporter's rigid
-group and export the way any rigid entity does -- except that the bridge sends a URDF down the
-per-vgeom path instead of the sub-scene one. The sub-scene hands Nyx the source URDF to load for
-itself, which means the entity's material override never reaches the meshes inside it and every link
-Genesis merged is one Nyx cannot place. Per vgeom, both problems are gone: each visual geom is its
-own instance carrying its own material, placed from the pose the solver reports, and that is already
-the path the plugin uses for an MJCF.
+Mochi rigid bodies are ``RigidEntity`` subclasses, so they already sort into the exporter's rigid group and export the
+way any rigid entity does, except that the bridge sends a Mochi URDF down the per-vgeom path instead of the sub-scene
+one. The sub-scene hands Nyx the source URDF to load for itself, which means the entity's material override never
+reaches the meshes inside it and every link Genesis merged is one Nyx cannot place. Per vgeom, each visual geom is its
+own instance carrying its own material, placed from the pose the solver reports, which is the path the plugin already
+uses for an MJCF.
 
-This is a shim over plugin internals, written against ``gs-nyx-plugin`` 0.1.10; it belongs upstream
-in ``nyx-for-genesis`` once the plugin learns about the Mochi solver. Call :func:`install` once,
-after ``eden.init()`` and before the scene is built.
+This is a shim over plugin internals, written against ``gs-nyx-plugin`` 0.1.12. It belongs upstream in
+``nyx-for-genesis`` once the plugin learns about the Mochi solver. Call :func:`install` once, after ``eden.init()``
+and before the scene is built.
 """
 
 import os
 
 import genesis as gs
 import numpy as np
-import torch
+from genesis.engine.render_context import DynamicMesh
 
 from eden.engine.solvers.mochi.hosting import find_mochi_solver
 from eden.engine.solvers.mochi.mochi_soft_entity import MochiSoftEntity
+from eden.engine.solvers.mochi.mochi_solver import MochiSolver
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.utils.misc import get_cache_dir
 
 
-class _MochiSoftSolver:
-    """``FEMSolver``-shaped view of the Mochi solver's deformable bodies.
+class _MochiSoftRenderContext:
+    """The surfaces of some of the Mochi solver's deformable bodies, read from its render context.
 
-    Exposes only what ``NyxPyRenderer`` reads off ``scene.fem_solver``: the render-vertex and
-    render-face counts that size the shared deformable buffer, the entity list that orders the
-    reference table, and the per-step render state.
+    The solver's render context returns the ``StaticMeshBatch`` of its visual geoms alongside the deformable surfaces,
+    and a surface for every soft body. The FEM view needs the surfaces of the entities it lists alone, in their order,
+    so the shapes are picked by the entity their segmentation keys name.
+    """
+
+    def __init__(self, render_context, entities):
+        self._context = render_context
+        self._entities_idx = {entity.idx for entity in entities}
+
+    def get_shapes(self, envs_idx=None, **kwargs):
+        return tuple(
+            shape
+            for shape in self._context.get_shapes(envs_idx, **kwargs)
+            if isinstance(shape, DynamicMesh)
+            and shape.seg_keys is not None
+            and shape.seg_keys.entity in self._entities_idx
+        )
+
+
+class _MochiSoftSolver:
+    """``FEMSolver``-shaped view of the Mochi solver's drawn deformable bodies.
+
+    Exposes only what ``NyxPyRenderer`` reads off ``scene.fem_solver``: whether it is active, the entity list (their
+    render-vertex and render-face counts size the FEM section of the shared deformable buffer, and their order lays
+    out the reference table), and a render context returning their surfaces in that order.
+
+    The list leaves out a soft body with ``morph.visualization=False``. The exporter writes no instance for one, so
+    if the renderer counted it, its vertices would sit in the shared buffer with no instance to draw them and its
+    reference would carry no UUID.
     """
 
     def __init__(self, mochi_solver):
-        self._mochi = mochi_solver
-        # The counts below are the solver's totals over *every* soft entity, while the instances the
-        # exporter writes cover only the ones drawn as surfaces. A body in any other vis_mode would
-        # silently shift every entity after it in the shared vertex buffer, so reject it here rather
-        # than render the scene scrambled.
-        for entity in mochi_solver.soft_entities:
-            if entity.surface.vis_mode != "visual":
-                raise ValueError(
-                    f"Mochi deformable entity {entity.idx} has surface.vis_mode="
-                    f"'{entity.surface.vis_mode}'. The Nyx bridge draws deformables as surface "
-                    f"meshes, so every Mochi soft body must use vis_mode='visual'."
-                )
+        self._entities = [entity for entity in mochi_solver.soft_entities if entity.morph.visualization]
+        self.render_context = _MochiSoftRenderContext(mochi_solver.render_context, self._entities)
+        self._check_surfaces()
 
     @property
     def is_active(self):
-        return self._mochi.has_soft
+        return bool(self._entities)
 
     @property
     def entities(self):
-        return self._mochi.soft_entities
+        return self._entities
 
-    @property
-    def n_vverts(self):
-        return self._mochi.n_soft_vverts
+    def _check_surfaces(self):
+        """Raise unless the surfaces add up to the counts the plugin sizes the FEM section from.
 
-    @property
-    def n_vfaces(self):
-        return self._mochi.n_soft_vfaces
-
-    @property
-    def _sim(self):
-        return self._mochi._sim
-
-    def get_state_render(self, f=None):
-        # The plugin still passes the substep, which Genesis' FEM solver ignores since genesis-world#3760
-        return self._mochi.get_soft_state_render()
+        The plugin lays out the section by the entities' ``n_vverts`` / ``n_vfaces`` and fills it from the surfaces,
+        one per visual geom in entity order. A surface missing from the selection, or one too many, would not raise
+        anywhere in the plugin: every body after it would just render scrambled.
+        """
+        meshes = self.render_context.get_shapes(reconstruct_surfaces=False)
+        got = (
+            [mesh.seg_keys.entity for mesh in meshes],
+            sum(len(mesh.verts_idx) for mesh in meshes),
+            sum(len(mesh.faces) for mesh in meshes),
+        )
+        expected = (
+            [entity.idx for entity in self._entities for _ in entity.vgeoms],
+            sum(entity.n_vverts for entity in self._entities),
+            sum(entity.n_vfaces for entity in self._entities),
+        )
+        if got != expected:
+            names = [entity.name for entity in self._entities]
+            raise RuntimeError(
+                f"The Mochi Nyx bridge (examples/recipes/mochi/_nyx.py) expected one surface per visual geom of the "
+                f"drawn soft entities {names}: entity indices {expected[0]}, {expected[1]} vertices and {expected[2]} "
+                f"triangles. The MochiSolver's render context gave entity indices {got[0]}, {got[1]} vertices and "
+                f"{got[2]} triangles, which Nyx would draw scrambled. Bring `_MochiSoftRenderContext.get_shapes` in "
+                "line with the shapes `MochiScopedRenderContext.build` makes (eden/engine/solvers/mochi/"
+                "mochi_solver.py) rather than removing this check."
+            )
 
 
 class _MochiScene:
@@ -211,63 +240,78 @@ def _write_hdr(path: str, rgb: np.ndarray) -> None:
 
 def install():
     """Patch ``gs_nyx_plugin`` in place so a Mochi scene renders, and animates, under Nyx."""
-    from gs_nyx_plugin import nyx_renderer, nyx_scene_exporter, nyx_scene_utils
+    from gs_nyx_plugin import nyx_entity_utils, nyx_renderer, nyx_scene_exporter, nyx_scene_utils
 
     if getattr(nyx_renderer, "_eden_mochi_bridge", False):
         return
 
-    # A Mochi deformable body is a dynamic mesh, exported and indexed exactly where a FEM body is.
-    # `is_dynamic_mesh_entity` calls the module global patched here, so only the exporter's own
-    # by-name imports have to be refreshed on top.
-    is_fem_entity = nyx_scene_utils.is_fem_entity
-    nyx_scene_utils.is_fem_entity = lambda entity: is_fem_entity(entity) or isinstance(entity, MochiSoftEntity)
-    nyx_scene_exporter.is_fem_entity = nyx_scene_utils.is_fem_entity
-    nyx_scene_exporter.is_dynamic_mesh_entity = nyx_scene_utils.is_dynamic_mesh_entity
+    # The exporter and the renderer call these helpers through their module (`entity_utils.is_fem(...)`), and so do
+    # the helpers that build on them (`is_dynamic_mesh`), so patching the module attribute reaches every caller.
 
-    # Export a Mochi deformable on its own account, not on its morph's. The stock test admits a
-    # deformable only when its morph is a file mesh or a primitive, which covers a solid or a shell but
-    # not a rod: `Rod` is a polyline and inherits `Morph` alone. An unexported entity is
-    # dropped silently and then surfaces as a `TypeError` on a None UUID, deep in the renderer's
-    # reference table, naming nothing.
-    is_exportable_entity = nyx_scene_utils.is_exportable_entity
-    nyx_scene_utils.is_exportable_entity = lambda entity: (
-        (entity.morph.visualization and isinstance(entity, MochiSoftEntity)) or is_exportable_entity(entity)
-    )
-    nyx_scene_exporter.is_exportable_entity = nyx_scene_utils.is_exportable_entity
+    # A Mochi deformable body is a dynamic mesh, exported, counted and indexed exactly where an FEM body is.
+    is_fem = nyx_entity_utils.is_fem
+    nyx_entity_utils.is_fem = lambda entity: is_fem(entity) or isinstance(entity, MochiSoftEntity)
 
-    # Send a URDF down the per-vgeom path, and name its instances the way the plugin names an MJCF's
-    # so the renderer's reference table can address them one by one.
-    should_export_at_geom_level = nyx_scene_utils.should_export_at_geom_level
-    nyx_scene_utils.should_export_at_geom_level = lambda entity: (
-        isinstance(entity.morph, gs.morphs.URDF) or should_export_at_geom_level(entity)
+    # Export a Mochi deformable on its own account, not on its morph's. The stock test admits a deformable only when
+    # its morph is a file mesh or a primitive, which covers a solid or a shell but not a rod: `Rod` is a polyline and
+    # inherits `Morph` alone. An unexported entity is dropped silently and then surfaces as a `TypeError` on a None
+    # UUID, deep in the renderer's reference table, naming nothing.
+    is_exportable = nyx_entity_utils.is_exportable
+    nyx_entity_utils.is_exportable = lambda entity: (
+        (entity.morph.visualization and isinstance(entity, MochiSoftEntity)) or is_exportable(entity)
     )
-    nyx_scene_exporter.should_export_at_geom_level = nyx_scene_utils.should_export_at_geom_level
+
+    # Send a Mochi URDF down the per-vgeom path, and address its visual geoms by the names its instances get there.
+    should_export_at_geom_level = nyx_entity_utils.should_export_at_geom_level
+    nyx_entity_utils.should_export_at_geom_level = lambda entity: (
+        _is_mochi_urdf(entity) or should_export_at_geom_level(entity)
+    )
+    node_name = nyx_scene_utils.node_name
+    nyx_scene_utils.node_name = lambda vgeom: (
+        _vgeom_node_name(vgeom) if _is_mochi_urdf(vgeom.entity) else node_name(vgeom)
+    )
     nyx_scene_exporter.NyxSceneExporter._build_vgeom_instances = _name_urdf_vgeom_instances(
         nyx_scene_exporter.NyxSceneExporter._build_vgeom_instances
-    )
-    nyx_renderer.NyxPyRenderer._build_reference_table = _for_mochi_scene(
-        nyx_renderer.NyxPyRenderer._build_reference_table,
-        _address_urdf_vgeoms(nyx_renderer.NyxPyRenderer._build_reference_table),
     )
 
     nyx_scene_exporter.NyxSceneExporter._build_entity_instance = _smooth_rods(
         nyx_scene_exporter.NyxSceneExporter._build_entity_instance
     )
-    nyx_scene_exporter.NyxSceneExporter.__init__ = _exporter_init(nyx_scene_exporter.NyxSceneExporter.__init__)
-    nyx_renderer.NyxPyRenderer.__init__ = _renderer_init(nyx_renderer.NyxPyRenderer.__init__)
-    # `install()` patches the plugin process-wide, so both of these leave any scene the bridge did
-    # not take over on the stock path.
-    nyx_renderer.NyxPyRenderer._upload_static_deformable_data = _for_mochi_scene(
-        nyx_renderer.NyxPyRenderer._upload_static_deformable_data, _upload_static_deformable_data
+    nyx_scene_exporter.NyxSceneExporter.__init__ = _hand_over_mochi_scene(nyx_scene_exporter.NyxSceneExporter.__init__)
+    nyx_renderer.NyxPyRenderer.__init__ = _hand_over_mochi_scene(nyx_renderer.NyxPyRenderer.__init__)
+    nyx_renderer.NyxPyRenderer._upload_static_deformable_data = _zero_soft_uvs(
+        nyx_renderer.NyxPyRenderer._upload_static_deformable_data
     )
     nyx_renderer._eden_mochi_bridge = True
 
 
-def _exporter_init(init):
+def _is_mochi_urdf(entity) -> bool:
+    return isinstance(entity.morph, gs.morphs.URDF) and isinstance(entity.solver, MochiSolver)
+
+
+def _hand_over_mochi_scene(init):
+    """Construct the exporter or the renderer of a Mochi scene on the scene proxy, and of any other on the scene."""
+
     def wrapper(self, scene, *args, **kwargs):
         if find_mochi_solver(scene) is not None:
             scene = _MochiScene(scene)
         return init(self, scene, *args, **kwargs)
+
+    return wrapper
+
+
+def _zero_soft_uvs(upload_static_deformable_data):
+    """Zero the UVs of the soft bodies' section before the plugin uploads the UVs of the surfaces that carry some.
+
+    The plugin writes UVs only for a surface that has them, and leaves the rest of the section as Nyx allocated it,
+    which the plugin does not document as zeroed. A textured material on a soft surface without UVs then samples
+    the texture at zero rather than at whatever the buffer held.
+    """
+
+    def wrapper(self):
+        if isinstance(self._scene, _MochiScene) and self._num_fem_verts > 0:
+            self._deformable_uvs_backend[: self._num_fem_verts].zero_()
+        return upload_static_deformable_data(self)
 
     return wrapper
 
@@ -297,10 +341,10 @@ def _vgeom_node_name(vgeom) -> str:
 
 
 def _name_urdf_vgeom_instances(build_vgeom_instances):
-    """Name a URDF's vgeom instances, and re-export their meshes bare. Both are MJCF-only upstream.
+    """Name a Mochi URDF's vgeom instances, and re-export their meshes bare. Both are MJCF-only upstream.
 
     Nyx loads a mesh asset's own embedded materials in preference to the instance's override, so a
-    visual geom pointing at its source ``.gltf`` renders with whatever that file says — which for a
+    visual geom pointing at its source ``.gltf`` renders with whatever that file says, which for a
     texture Nyx cannot decode is black, whatever the entity's surface asked for. Re-exported the way
     the plugin already re-exports an MJCF's geoms, the mesh carries no material of its own and the
     override is what shades it.
@@ -308,7 +352,7 @@ def _name_urdf_vgeom_instances(build_vgeom_instances):
 
     def wrapper(self, entity, instance_idx):
         end = build_vgeom_instances(self, entity, instance_idx)
-        if isinstance(entity.morph, gs.morphs.URDF):
+        if _is_mochi_urdf(entity):
             for idx, vgeom in zip(range(instance_idx, end), entity.vgeoms, strict=True):
                 instance = self._scene_asset.get_instance(idx)
                 instance.name = _vgeom_node_name(vgeom)
@@ -317,66 +361,3 @@ def _name_urdf_vgeom_instances(build_vgeom_instances):
         return end
 
     return wrapper
-
-
-def _address_urdf_vgeoms(build_reference_table):
-    """Point a URDF's references at those per-vgeom instances instead of at sub-scene link nodes."""
-
-    def wrapper(self, update_desc, pair_list):
-        build_reference_table(self, update_desc, pair_list)
-        for ref_idx in range(update_desc.numRigidGeom):
-            vgeom = self._rigid_solver.vgeoms[ref_idx]
-            if not isinstance(vgeom.entity.morph, gs.morphs.URDF):
-                continue
-            reference = update_desc.get_reference(ref_idx)
-            reference.nodeName = _vgeom_node_name(vgeom)
-            update_desc.set_reference(ref_idx, reference)
-
-    return wrapper
-
-
-def _renderer_init(init):
-    def wrapper(self, scene, *args, **kwargs):
-        if find_mochi_solver(scene) is not None:
-            scene = _MochiScene(scene)
-        return init(self, scene, *args, **kwargs)
-
-    return wrapper
-
-
-def _for_mochi_scene(stock, mochi):
-    """Dispatch a renderer method on whether the bridge took this scene over."""
-
-    def wrapper(self, *args, **kwargs):
-        method = mochi if isinstance(self._scene, _MochiScene) else stock
-        return method(self, *args, **kwargs)
-
-    return wrapper
-
-
-def _upload_static_deformable_data(self):
-    """Upload the Mochi deformables' UVs and triangles into the plugin's FEM section.
-
-    Replaces the stock method wholesale rather than extending it: in a Mochi scene the FEM, PBD and
-    MPM solvers it otherwise reads are all inactive, so the deformable section holds Mochi bodies
-    alone. ``get_soft_state_render`` carries only positions, so both static arrays are assembled
-    here from the visual geoms, in the solver's own vertex order.
-    """
-    if self._num_deform_verts == 0:
-        return
-
-    device = self._deformable_uvs_backend.device
-    uvs, faces = [], []
-    for entity in self._fem_solver.entities:
-        for vgeom in entity.vgeoms:
-            uvs.append(
-                torch.zeros((vgeom.n_vverts, 2), dtype=torch.float32, device=device)
-                if vgeom.uvs is None
-                else torch.as_tensor(vgeom.uvs, dtype=torch.float32, device=device)
-            )
-            # The vmesh faces index into the vgeom; the shared buffer is indexed solver-globally.
-            faces.append(torch.as_tensor(vgeom.vmesh.faces, dtype=torch.int32, device=device) + vgeom.vvert_start)
-
-    self._deformable_uvs_backend[: self._num_fem_verts].copy_(torch.cat(uvs))
-    # One row of triangle indices per environment, all holding the same topology.
-    self._deformable_indices_backend[:, : self._num_fem_tris * 3].copy_(torch.cat(faces).reshape(-1))

@@ -13,18 +13,20 @@ import tempfile
 
 import numpy as np
 import pytest
+import torch
 
 pytest.importorskip("gs_nyx_plugin")
 
-from gs_nyx import nyx_py_sdk as nps  # noqa: E402
-from gs_nyx_plugin.nyx_camera_options import NyxCameraOptions  # noqa: E402
+from gs_nyx import nyx_py_sdk as nps
+from gs_nyx_plugin.nyx_camera_options import NyxCameraOptions
 
-from eden.envs.base import env_class_for_config  # noqa: E402
-from eden.envs.nyx_splat import NyxSplatEnvBase, write_nyx_camera_profile  # noqa: E402
-from eden.options import BoxOptions, EnvOptions, SceneOptions  # noqa: E402
-from eden.options.camera import CameraOptions, CamerasOptions  # noqa: E402
-from eden.options.splat import NyxSplatOptions, PCDOptions  # noqa: E402
-from eden.utils.configs import EdenNyxSplatConfig  # noqa: E402
+from eden.envs.base import env_class_for_config
+from eden.envs.nyx_splat import NyxSplatEnvBase, write_nyx_camera_profile
+from eden.options import BoxOptions, EntityOptions, EnvOptions, SceneOptions
+from eden.options.camera import CameraOptions, CamerasOptions
+from eden.options.materials import RigidMaterialOptions
+from eden.options.splat import NyxSplatOptions, PCDOptions
+from eden.utils.configs import EdenConfig, EdenNyxSplatConfig
 
 
 @pytest.fixture(autouse=True)
@@ -102,6 +104,73 @@ def _construct(splat_options: NyxSplatOptions, **cameras: CameraOptions):
     return env_class_for_config(config).from_config(config, show_viewer=False)  # construction only; no build
 
 
+def _offset_root_config(tmp_path, num_envs: int, **cameras: CameraOptions) -> EdenNyxSplatConfig:
+    """A floating body whose root sits 0.8 m up in its file, as the G1 pelvis does, held still by gravity
+    compensation, so the pose scene.build() leaves differs from its default root pose.
+    """
+    body = tmp_path / "offset_root.xml"
+    body.write_text(
+        '<mujoco model="offset_root"><worldbody><body name="root" pos="0 0 0.8"><freejoint/>'
+        '<geom type="box" size="0.1 0.1 0.1"/></body></worldbody></mujoco>'
+    )
+    return EdenNyxSplatConfig(
+        env_options=EnvOptions(num_envs=num_envs),
+        scene_options=SceneOptions(
+            body=EntityOptions(
+                file=str(body),
+                default_root_pos=(0.0, 0.0, 0.5),
+                material=RigidMaterialOptions(gravity_compensation=1.0),
+            )
+        ),
+        splat_options=NyxSplatOptions(),
+        cameras_options=CamerasOptions(**cameras),
+    )
+
+
+FOLLOW = CameraOptions(
+    cam_pos=(1.5, 0.0, 1.0), cam_lookat=(0.0, 0.0, 0.4), cam_resolution=(64, 48), follow_entity_name="body"
+)
+
+
+def test_a_following_camera_keeps_cam_pos_from_the_default_root_pose_and_moves_with_its_entity(tmp_path):
+    """Eden moves the Nyx sensor through update_camera_pose(); the pose it writes is the one the renderer reads."""
+    config = _offset_root_config(tmp_path, 1, rec=FOLLOW)
+    env = env_class_for_config(config).from_config(config, show_viewer=False)
+    try:
+        env.build()
+        camera, body = env.cameras["rec"], env.entities["body"]
+        camera.render_rgb()
+        np.testing.assert_allclose(camera.sensor._options.pos, FOLLOW.cam_pos, atol=1e-4)
+        np.testing.assert_allclose(camera.sensor._options.lookat, FOLLOW.cam_lookat, atol=1e-4)
+
+        moved = body.get_pos(relative=False) + torch.tensor([[1.0, -0.5, 0.25]], device=env.device)
+        body.set_pos(moved)
+        env.step()
+        camera.render_rgb()
+        torch.testing.assert_close(body.get_pos(relative=False), moved, atol=1e-4, rtol=0)  # it stays where it is put
+        np.testing.assert_allclose(camera.sensor._options.pos, (2.5, -0.5, 1.25), atol=1e-4)
+        np.testing.assert_allclose(camera.sensor._options.lookat, (1.0, -0.5, 0.65), atol=1e-4)
+    finally:
+        env.destroy()
+
+
+def test_a_following_camera_over_several_envs_is_refused_at_build(tmp_path):
+    """update_camera_pose() gives every env one pose, so env 1 would be framed from env 0's position."""
+    config = _offset_root_config(tmp_path, 2, rec=FOLLOW)
+    env = env_class_for_config(config).from_config(config, show_viewer=False)
+    try:
+        with pytest.raises(
+            ValueError, match=r"(?s)Camera 'rec' follows 'body'.*num_envs=2.*Fix: follow with num_envs=1"
+        ):
+            env.build()
+    finally:
+        env.destroy()
+
+
+def test_the_recording_camera_follows_like_every_configs():
+    assert EdenNyxSplatConfig().recording_camera() == EdenConfig().recording_camera()
+
+
 def test_env_cameras_get_a_profile_with_the_fov_their_intrinsics_resolve_to():
     """The profile owns the optics, so it must carry the camera's own field of view.
 
@@ -165,3 +234,22 @@ def test_a_splat_light_field_carries_its_multiplier_in_the_tint(tmp_path):
 
     tint = light_field.tint
     assert (tint.x, tint.y, tint.z) == pytest.approx((2.5, 2.0, 1.0))
+
+
+def test_user_nyx_camera_options_are_not_mutated_by_env_construction():
+    sensor_opts = NyxCameraOptions(spp=4)
+    camera = CameraOptions(cam_pos=(1.0, 0.0, 0.5), cam_lookat=(0.0, 0.0, 0.0), sensor_options=sensor_opts)
+    env = _construct(NyxSplatOptions(tone_mapper="Neutral"), main=camera)
+    try:
+        assert sensor_opts.env_maps == ()
+        assert sensor_opts.light_fields == ()
+        assert len(env.cameras["main"].options.sensor_options.env_maps) > 0
+    finally:
+        env.destroy()
+
+
+def test_default_constant_env_map_is_cached_per_user():
+    path = NyxSplatEnvBase._default_constant_env_map_uri(0.5)
+    assert os.path.isfile(path)
+    if hasattr(os, "getuid"):
+        assert os.path.basename(os.path.dirname(path)).endswith(f"_{os.getuid()}")

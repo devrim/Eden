@@ -43,6 +43,12 @@ from eden.options import (
 )
 from eden.options.camera import CameraOptions, CamerasOptions
 
+# A full-body view of a standing G1: 3 m in front and 1.6 m up, looking at the torso. follow_entity_name keeps this
+# offset from the robot's default root pose for the whole clip.
+RECORDING_CAMERA = CameraOptions(
+    cam_pos=(3.0, 0.0, 1.6), cam_lookat=(0.0, 0.0, 0.9), cam_fov=50.0, follow_entity_name="robot"
+)
+
 
 def replay_motion(motion_file: str, scene_options, args) -> None:
     """Step through the motion's frames via set_qpos / set_dofs_vel — no policy, no physics step.
@@ -61,9 +67,7 @@ def replay_motion(motion_file: str, scene_options, args) -> None:
     env = EnvBase(
         env_options=EnvOptions(num_envs=1, sim_dt=1.0 / float(data["fps"][0])),
         scene_options=scene_options,
-        cameras_options=(
-            CamerasOptions(rec=CameraOptions(cam_fov=50.0, follow_entity_name="robot")) if args.record else None
-        ),
+        cameras_options=CamerasOptions(rec=RECORDING_CAMERA) if args.record else None,
         show_viewer=args.vis,
     )
     env.build()
@@ -169,9 +173,7 @@ def main() -> None:
         ),
         action_options=ActionManagerOptions(**BeyondMimicMovesPolicy.action_options()),
         observation_options=ObservationManagerOptions(**BeyondMimicMovesPolicy.observation_options()),
-        cameras_options=(
-            CamerasOptions(rec=CameraOptions(cam_fov=50.0, follow_entity_name="robot")) if args.record else None
-        ),
+        cameras_options=CamerasOptions(rec=RECORDING_CAMERA) if args.record else None,
         show_viewer=args.vis,
         eval_mode=True,
     )

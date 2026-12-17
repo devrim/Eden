@@ -40,7 +40,7 @@ def success_guided_probabilities(
 
 @CURRICULUM_TERM_REGISTRY.register()
 class SuccessGuidedSampling(CurriculumTerm, ResetConfigSampler):
-    """Draw each resetting env's reset configuration with probability peaked at a target success rate.
+    """Draw each reset configuration with probability peaked at a target success rate.
 
     A reset event that owns a configuration set names this term (its ``sampler`` parameter), binds it to
     the set size in its ``build()`` and calls :meth:`sample` from every reset. A term no reset event binds
@@ -209,6 +209,10 @@ class SuccessGuidedSampling(CurriculumTerm, ResetConfigSampler):
         """``(num_configs,)``: the distribution the next training reset draws from."""
         self._require_bound("probabilities")
         return self._probs
+
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
+        """Nothing: the sampler picks reset configurations and changes no other term."""
+        return frozenset()
 
     def compute(self) -> dict[str, torch.Tensor]:
         """Publish the sampler's state; device tensors, so logging it costs no sync.

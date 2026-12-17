@@ -185,7 +185,9 @@ class WhiteboardDrawing(MetricTerm):
 
     def _press(self) -> torch.Tensor:
         """The board's push on the nib along the board's outward normal (N), from the last physics step."""
-        contacts = self.resolve_entity(self.marker_name).get_contacts(with_entity=self.resolve_entity(self.board_name))
+        contacts = self.resolve_entity(self.marker_name).get_contacts(
+            with_entity=self.resolve_entity(self.board_name), is_padded=True
+        )
         geom_a, geom_b = contacts["geom_a"], contacts["geom_b"]
         force_a, force_b = contacts["force_a"], contacts["force_b"]
         on_nib = torch.where(

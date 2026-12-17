@@ -86,13 +86,13 @@ def illegal_contact(env: RLEnvBase, *, entity_name: str, illegal_contact_entity_
     contacts = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
     for illegal_contact_entity_name in illegal_contact_entity_names:
         illegal_contact_entity: Entity = env.get_entity(illegal_contact_entity_name)
-        contacts |= entity.get_contacts(with_entity=illegal_contact_entity)["valid_mask"].any(dim=-1)
+        contacts |= entity.get_contacts(with_entity=illegal_contact_entity, is_padded=True)["valid_mask"].any(dim=-1)
     return contacts
 
 
 @TERMINATION_TERM_REGISTRY.register()
 class IllegalLinkContact(TerminationTerm):
-    """Terminate when any of the named links carries a net contact force above ``force_threshold``.
+    """Terminate when a named link carries a net contact force above ``force_threshold``.
 
     The link-level sibling of :func:`illegal_contact`, and the reason both exist: that term asks
     *which entities touched*, this one asks *which links of one entity took load, and how hard*. The

@@ -86,9 +86,9 @@ SHOTS = {
 def shade_pendulums(ball_surface, string_surface) -> None:
     """Shade the pendulums' sphere and string geoms with real surfaces, not the MJCF's flat ``rgba``.
 
-    The plugin gives every MJCF visual geom that carries a vertex colour a bare albedo material, and an MJCF
-    primitive always carries one, so the entity's own surface never reaches it. This sets the override
-    per geom instead, by the geom's shape. Install it before the scene is built.
+    Each pendulum is one MJCF entity holding both its ball and its string. An entity takes one surface, and Genesis
+    gives each visual geom a copy of it, so the steel ball and the wire cannot get different materials through the
+    entity. This sets the override per geom instead, by the geom's shape. Install it before the scene is built.
 
     Parameters
     ----------
@@ -97,7 +97,7 @@ def shade_pendulums(ball_surface, string_surface) -> None:
     string_surface : gs.surfaces.Surface
         Surface of the capsule (string) geoms.
     """
-    from gs_nyx_plugin import nyx_scene_exporter
+    from gs_nyx_plugin import nyx_material_utils, nyx_scene_exporter
 
     exporter = nyx_scene_exporter.NyxSceneExporter
     stock = exporter._build_vgeom_instances
@@ -114,7 +114,9 @@ def shade_pendulums(ball_surface, string_surface) -> None:
         ):
             for idx, vgeom in zip(range(instance_idx, end), entity.vgeoms, strict=True):
                 instance = self._scene_asset.get_instance(idx)
-                instance.matOverride = self._build_material_override(surface_for(vgeom), entity, vgeom.vmesh, True)
+                instance.matOverride = nyx_material_utils.build_override(
+                    surface_for(vgeom), self._genesis_assets_dir, entity, vgeom.vmesh, surface_overridden=True
+                )
                 instance.smooth = True
                 self._scene_asset.set_instance(idx, instance)
         return end

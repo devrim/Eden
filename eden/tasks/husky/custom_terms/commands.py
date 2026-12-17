@@ -38,6 +38,7 @@ import numpy as np
 import torch
 from genesis.utils.geom import inv_transform_by_quat, transform_by_quat
 
+from genesis.utils.geom import slerp
 from eden.managers.command_manager import COMMAND_TERM_REGISTRY, CommandTerm
 from eden.managers.terms.utils import resolve_link_idx
 from eden.utils.assets import get_asset_path
@@ -377,7 +378,7 @@ class SkateCommand(CommandTerm):
         robot: RigidEntity = env.entities[self.entity_name]
         board: RigidEntity = env.entities[self.skateboard_name]
 
-        contacts = robot.get_contacts()
+        contacts = robot.get_contacts(is_padded=True)
         valid = contacts.get("valid_mask")
         if valid is None:  # non-parallel scene (n_envs == 0) never happens in RL envs
             valid = torch.ones_like(contacts["link_a"], dtype=torch.bool)
@@ -420,7 +421,7 @@ class SkateCommand(CommandTerm):
         self.illegal_contact.copy_((valid & (illegal_a | illegal_b)).any(dim=1))
 
         # Wheels <-> ground.
-        board_contacts = board.get_contacts(with_entity=env.entities[self.ground_name])
+        board_contacts = board.get_contacts(with_entity=env.entities[self.ground_name], is_padded=True)
         bvalid = board_contacts.get("valid_mask")
         if bvalid is None:
             bvalid = torch.ones_like(board_contacts["link_a"], dtype=torch.bool)
@@ -705,14 +706,5 @@ def _bezier(start: torch.Tensor, end: torch.Tensor, t: torch.Tensor, offset: flo
 
 
 def _slerp(q0: torch.Tensor, q1: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-    """Shortest-path slerp between (N, L, 4) quaternion sets, blend t per row."""
-    t = t.view(-1, 1, 1)
-    d = (q0 * q1).sum(dim=-1, keepdim=True)
-    q1 = torch.where(d < 0, -q1, q1)
-    # The cap bounds angle away from 0 (>= ~1.4e-3 rad), so sin(angle) is safely
-    # nonzero; for (nearly) aligned quaternions this degrades into a lerp, which
-    # the final normalization makes exact enough.
-    angle = torch.acos(d.abs().clamp(max=1.0 - 1e-6))
-    sin_angle = torch.sin(angle)
-    out = (torch.sin((1.0 - t) * angle) * q0 + torch.sin(t * angle) * q1) / sin_angle
-    return out / out.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+    """Shortest-path slerp between ``(N, L, 4)`` quaternion sets with per-row blend ``t``."""
+    return slerp(q0, q1, t.view(-1, 1).expand(q0.shape[:-1]))

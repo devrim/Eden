@@ -109,8 +109,8 @@ raw glove data in a scene.
 
 **`glove_teleop.py`** — input and output in one viewer. The glove's live hand skeleton is
 drawn as debug spheres **25 cm to the left**, turned to face the same way as the robot
-(fingers up, palm forward) so the mimicry is readable at a glance, and the **Wuji Hand 2
-(beta2)** beside it is driven by the retargeted pose. Both fingertip sets carry the same
+(fingers up, palm forward) so the mimicry is readable at a glance, and the **Wuji Hand 2**
+(hand2_2, with its cover) beside it is driven by the retargeted pose. Both fingertip sets carry the same
 contact markers, so a grasp shows up on the operator's hand *and* on the robot finger it
 maps to. `--no-skeleton` hides the operator's hand if you only want the robot.
 
@@ -124,9 +124,10 @@ glove.keypoints()  ->  retarget (--retargeter)  ->  control_dofs_pos
 hand, ~0.2 ms a frame, and it follows every joint. `--retargeter dexpilot` is Eden's
 `DexRetargeter`, which matches **fingertip vectors only**. On a human-sized hand that leaves
 the PIP / DIP joints under-constrained: a half-curled fingertip can also be reached by
-bending the MCP alone, and on synthetic curls dexpilot does exactly that (index MCP/PIP/DIP
-34/40/29 deg -> 28/45/23, middle -> 54/7/1), where the vendor solver returns 34/48/31 and
-43/30/32. Prefer `wuji` for the Wuji Hand 2; dexpilot is the route to *other* hands.
+bending the MCP alone, and on synthetic curls dexpilot does exactly that (measured on the
+beta2 model this recipe drove before hand2_2, whose fingertips sit within 1.5 mm of hand2_2's:
+index MCP/PIP/DIP 34/40/29 deg -> 28/45/23, middle -> 54/7/1), where the vendor solver returns
+34/48/31 and 43/30/32. Prefer `wuji` for the Wuji Hand 2; dexpilot is the route to *other* hands.
 
 The dexpilot preset's `scaling_factor` is **1.05**, not the 1.5 typical of larger robot
 hands: the Wuji Hand 2's straight wrist-to-tip reach is 1.0-1.1x the glove's default hand,
@@ -146,7 +147,8 @@ different dexterous hand (with `--retargeter dexpilot`); `--side left` drives th
 Each 50 Hz tick retargets the newest glove pose, writes the 20 targets, and `step(None)`
 streams 200 Hz sub-targets and reads the hand back. Nothing moves until the glove is
 tracking; the hand then eases to your pose over `--ease-seconds` (2 s) and follows. It runs
-on the hand's firmware MIT gains (kp 3, kd 0.05) at a 1 A current limit, and prints the
+in MIT_V2 (firmware 3.1.0+) with the robot's own gains and force limits (1.5 A through each
+joint's motor, up from 1.0 A before MIT_V2; `--effort-limit` lowers it), and prints the
 tracking error once a second. Ctrl-C, a hand fault or lost hand feedback disables the motors
 (the fingers go limp); a glove pose that stops updating only holds the last target.
 `--dry-run` retargets and prints without connecting the hand.

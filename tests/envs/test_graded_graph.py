@@ -61,6 +61,17 @@ def test_a_cpu_env_refuses_the_graph_at_build():
         build_env(config)
 
 
+def test_a_cpu_env_grades_eagerly_when_the_graph_does_not_require_cuda():
+    config = EdenRLConfig(
+        env_options=EnvOptions(num_envs=2, cuda_graph_options=CudaGraphOptions(require_cuda=False)),
+        scene_options=SceneOptions(box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.0, 0.0, 0.5))),
+    )
+    env = build_env(config, reset=True)
+    assert env._graded_graph is None
+    _, reward, terminated, truncated, _ = env.step()
+    assert reward.shape == terminated.shape == truncated.shape == (2,)
+
+
 def test_an_env_with_no_graded_phase_refuses_the_graph_at_construction():
     config = EdenConfig(
         env_options=EnvOptions(num_envs=2, cuda_graph_options=CudaGraphOptions()),
@@ -90,6 +101,13 @@ def test_a_baked_in_value_or_a_rebound_buffer_changed_after_validation_re_captur
     the new capture is validated again.
     """
     assert _run(scenario) == {"captures": 2, "error": None}
+
+
+@requires_cuda
+@pytest.mark.slow
+def test_a_reward_term_added_after_validation_re_captures_and_the_replays_score_it():
+    """``RewardManager.check_term`` / ``install_term`` adds a term and widens every per-term buffer: one re-capture."""
+    assert _run("term_added") == {"captures": 2, "error": None, "scored": True}
 
 
 @requires_cuda
@@ -162,6 +180,20 @@ def test_a_float_sum_over_contacts_validates_since_every_graded_run_reads_the_pa
     assert result["error"] is None
     assert result["captures"] == 1
     assert len(result["widths"]) == 1
+
+
+@requires_cuda
+@pytest.mark.slow
+def test_a_replayed_contact_read_drops_only_the_envs_written_since_this_step():
+    """The marks of the envs written since the step are cleared on the host before each replay, outside the graph.
+
+    A capture records no host branch: had it baked the marks of the capture step (or none), a replay would drop
+    the contacts of an env written steps ago, or keep those of an env written this step.
+    """
+    result = _run("stale_contacts")
+    assert result["error"] is None
+    assert result["captures"] == 1
+    assert result["wrong_steps"] == []
 
 
 @requires_cuda

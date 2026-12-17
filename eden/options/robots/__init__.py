@@ -44,12 +44,7 @@ from eden.options.robots.wuji_hand1 import (
     WujiHand1Simplified_L,
     WujiHand1Simplified_R,
 )
-from eden.options.robots.wuji_hand2beta2 import (
-    WujiHand2Beta2_L,
-    WujiHand2Beta2_R,
-    WujiHand2Beta2WithMount_L,
-    WujiHand2Beta2WithMount_R,
-)
+from eden.options.robots.wuji_hand2_2 import WujiHand2_2_L, WujiHand2_2_R, WujiHand2_2Skeleton_L, WujiHand2_2Skeleton_R
 
 from eden.options.catalog import ROBOT_REGISTRY
 from eden.options.robots.composite import (
@@ -137,10 +132,10 @@ __all__ = [
     "WujiHand1_R",
     "WujiHand1Simplified_L",
     "WujiHand1Simplified_R",
-    "WujiHand2Beta2_L",
-    "WujiHand2Beta2_R",
-    "WujiHand2Beta2WithMount_L",
-    "WujiHand2Beta2WithMount_R",
+    "WujiHand2_2_L",
+    "WujiHand2_2_R",
+    "WujiHand2_2Skeleton_L",
+    "WujiHand2_2Skeleton_R",
     "Yam",
     "YAM_ACTION_SCALE",
     "has_frame_alignment",

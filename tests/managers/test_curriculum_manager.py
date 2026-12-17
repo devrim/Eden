@@ -7,9 +7,13 @@ Built envs carry a real curriculum (an episode-length tracker, a ``PenaltyCurric
 
 from __future__ import annotations
 
+import importlib
+from pathlib import Path
+
 import pytest
 import torch
 
+import eden
 from eden.managers.curriculum_manager import CURRICULUM_TERM_REGISTRY, CurriculumManager, CurriculumTerm
 from eden.managers.reward_manager import REWARD_TERM_REGISTRY
 from eden.managers.terms.curricula.locomotion import AverageEpisodeLengthTracker
@@ -48,6 +52,16 @@ class LevelCurriculum(CurriculumTerm):
 class SilentCurriculum(CurriculumTerm):
     def compute(self) -> None:
         return None
+
+
+@CURRICULUM_TERM_REGISTRY.register()
+class MisdeclaredCurriculum(CurriculumTerm):
+    """Declares whatever ``declared`` says it controls, to drive the manager's check."""
+
+    declared: tuple[str, str, str] = ("reward", "torque", "weight")
+
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
+        return frozenset({tuple(self.declared)})
 
 
 def _rewards() -> RewardManagerOptions:
@@ -272,3 +286,70 @@ def test_an_unknown_term_name_raises_a_key_error_listing_the_declared_terms(env)
 
     with pytest.raises(KeyError, match=r"No curriculum term named 'levl'.*Declared.*level"):
         manager.get_state("levl")
+
+
+# ---------------------------------------------------------------------------
+# Declared writes
+# ---------------------------------------------------------------------------
+
+
+def test_each_built_in_term_declares_the_fields_it_writes(env):
+    # The tracker writes nothing; the penalty scale targets the tagged term; the stage sets one weight.
+    assert env.curriculum_manager.controlled_fields() == {
+        "ep_tracker": frozenset(),
+        "penalty": frozenset({("reward", "torque", "weight")}),
+        "reaching_weight": frozenset({("reward", "reaching", "weight")}),
+    }
+
+
+def test_a_penalty_curriculum_by_name_declares_the_named_terms(env):
+    manager = _levels(env, penalty=PenaltyCurriculum.configure(reward_term_names=["torque", "reaching"]))
+    assert manager.controlled_fields()["penalty"] == {("reward", "torque", "weight"), ("reward", "reaching", "weight")}
+
+
+def test_a_penalty_curriculum_read_before_build_has_not_declared_yet(env):
+    # A manager builds its terms as it constructs them, so only a term constructed on its own reaches this.
+    # Before build() the targets are unresolved: "undeclared", never an empty set's "writes nothing".
+    term = PenaltyCurriculum(env=env, options=PenaltyCurriculum.configure(reward_term_tags=["penalty"]))
+    assert term.controlled_fields() is None
+
+
+@pytest.mark.parametrize(
+    ("declared", "match"),
+    [
+        (
+            ("rewards", "torque", "weight"),
+            r"no constructed 'rewards_manager'\. Managers constructed so far: .*\breward\b",
+        ),
+        (
+            ("reward", "torqe", "weight"),
+            r"No active term named 'torqe' in RewardManager\. Available options: torque, reaching",
+        ),
+        (("reward", "torque", "weigth"), r"has no attribute 'weigth'\. Its public attributes: .*\bweight\b"),
+    ],
+    ids=["manager", "term", "field"],
+)
+def test_a_misdeclared_field_raises_at_construction_naming_what_exists(env, declared, match):
+    with pytest.raises(ValueError, match=rf"Curriculum term 'bad' \(MisdeclaredCurriculum\) .*{match}.*Do NOT drop"):
+        _levels(env, bad=MisdeclaredCurriculum.configure(declared=declared))
+
+
+def test_every_built_in_curriculum_term_declares_what_it_writes():
+    # Task-local terms register only when their module is imported, so import every module that registers one.
+    root = Path(eden.__file__).parent
+    for path in sorted(root.rglob("*.py")):
+        if "@CURRICULUM_TERM_REGISTRY.register(" in path.read_text():
+            importlib.import_module(".".join(("eden", *path.relative_to(root).with_suffix("").parts)))
+    undeclared = sorted(
+        f"{cls.__module__}.{cls.__name__}"
+        for _, cls in CURRICULUM_TERM_REGISTRY
+        if isinstance(cls, type)
+        and cls.__module__.startswith("eden.")
+        and cls.controlled_fields is CurriculumTerm.controlled_fields
+    )
+    assert not undeclared, f"built-in curriculum terms that leave controlled_fields() undeclared: {undeclared}"
+
+
+def test_a_term_that_does_not_declare_may_write_anything(env):
+    # LevelCurriculum leaves controlled_fields() at the base's None: undeclared, not "writes nothing".
+    assert _levels(env).controlled_fields() == {"level": None}

@@ -2,7 +2,7 @@
 
 ---
 tier: recipe
-capabilities: [robot.wuji_hand2beta2, deploy.real_robot]
+capabilities: [robot.wuji_hand2_2, deploy.real_robot]
 hardware: real-robot
 optional_deps: [wuji]
 run: WUJI_TELEMETRY_DISABLE=1 uv run python examples/recipes/deployment/real_wuji_hand2.py
@@ -14,9 +14,12 @@ checks the hand (stale feedback, latched faults), streams the target to it acros
 period, and reads it back. The hand eases from its measured pose to open, then closes and opens
 ``--cycles`` times on a cosine profile, and the script prints how closely it tracked each pose.
 
-**Gains.** The hand is programmed with the MIT gains its firmware ships with (kp 3.0, kd 0.05 on
-every joint), not with ``WujiHand2Beta2``'s ``default_dofs_kp`` / ``default_dofs_kd`` (50 / 5,
-simulation gains), which the backend programs when ``mit_kp`` / ``mit_kd`` are left unset.
+**Gains.** The hand runs MIT_V2 (firmware 3.1.0+), a joint-space PD loop, programmed with
+``WujiHand2_2``'s own ``default_dofs_kp`` / ``default_dofs_kd`` (N·m/rad, N·m·s/rad) and its
+``default_dofs_force_limits`` as the torque limit: 1.5 A through each joint's motor, the "Base"
+configuration of Wuji's MIT_V2 best practices and more than the 1.0 A this demo ran at before MIT_V2.
+``--effort-limit`` replaces that limit with each motor's torque at the given current (at most 1.5 A;
+``--effort-limit 0.8`` is Wuji's setting for a first power-on); ``--kp-kd-scale`` scales both gains.
 
 **Stopping.** Ctrl-C, a fault or lost feedback ends the run and disables the motors, so the
 fingers go limp wherever they are. ``--closure`` scales the fist (0 = open, 1 = full); start low.
@@ -27,6 +30,7 @@ Usage:
     WUJI_TELEMETRY_DISABLE=1 uv run python examples/recipes/deployment/real_wuji_hand2.py
     WUJI_TELEMETRY_DISABLE=1 uv run python examples/recipes/deployment/real_wuji_hand2.py \
         --side left --serial-number WH2KA01260918006 --closure 0.8 --cycles 5
+    WUJI_TELEMETRY_DISABLE=1 uv run python examples/recipes/deployment/real_wuji_hand2.py --effort-limit 1.0 --closure 0.3
 """
 
 import argparse
@@ -42,7 +46,7 @@ from eden.envs.base import RLEnvBase
 from eden.extensions.deployment.base import resolve_dofs_values
 from eden.extensions.deployment.wuji_hand import WujiHandDeployment
 from eden.options import ObservationGroupOptions
-from eden.options.robots.wuji_hand2beta2 import WujiHand2Beta2_L, WujiHand2Beta2_R
+from eden.options.robots.wuji_hand2_2 import WujiHand2_2_L, WujiHand2_2_R
 from eden.utils.configs import (
     ActionManagerOptions,
     EdenRLConfig,
@@ -52,9 +56,6 @@ from eden.utils.configs import (
 )
 
 CONTROL_DT = 0.02  # 50 Hz policy rate; the backend streams 200 Hz sub-targets inside each tick
-
-# The hand's own firmware MIT gains, read back from a Hand 2 with ``hand.mit_params().get()``.
-MIT_KP, MIT_KD = 3.0, 0.05
 
 # Open is the straight hand. Closed is a fist whose fingers curl well inside their joint limits,
 # with the thumb only lightly flexed so it stays clear of the index finger. Keys are regexes over
@@ -129,7 +130,13 @@ def main():
     parser.add_argument("--closure", type=float, default=0.6, help="Fraction of the full fist to close to, in [0, 1]")
     parser.add_argument("--move-seconds", type=float, default=1.5, help="Duration of each open or close motion")
     parser.add_argument("--hold-seconds", type=float, default=0.5, help="Pause at each pose")
-    parser.add_argument("--effort-limit", type=float, default=1.0, help="Joint current limit programmed at connect, A")
+    parser.add_argument(
+        "--effort-limit",
+        type=float,
+        default=None,
+        help="Joint current, A, whose torque through each motor becomes its limit; unset: the robot's force limits",
+    )
+    parser.add_argument("--kp-kd-scale", type=float, default=1.0, help="Scale on the robot's kp and kd, in (0, 1]")
     parser.add_argument(
         "--servo-hz", type=float, default=200.0, help="Rate of the sub-targets streamed inside each control tick"
     )
@@ -138,10 +145,12 @@ def main():
     args = parser.parse_args()
     if not 0.0 <= args.closure <= 1.0:
         parser.error(f"--closure must be in [0, 1]; got {args.closure}")
+    if not 0.0 < args.kp_kd_scale <= 1.0:
+        parser.error(f"--kp-kd-scale must be in (0, 1]; got {args.kp_kd_scale}")
 
     en.init(backend=gs.cpu if args.cpu else gs.gpu)
 
-    robot = WujiHand2Beta2_R() if args.side == "right" else WujiHand2Beta2_L()
+    robot = WujiHand2_2_R() if args.side == "right" else WujiHand2_2_L()
     env = RLEnvBase.from_config(make_config(robot))
     env.build()
     env.reset()
@@ -151,8 +160,7 @@ def main():
         WujiHandDeployment.configure(
             entity_name="robot",
             serial_number=args.serial_number,
-            mit_kp=MIT_KP,
-            mit_kd=MIT_KD,
+            deploy_kp_kd_scale=args.kp_kd_scale,
             effort_limit_a=args.effort_limit,
             servo_hz=args.servo_hz,
             clip_targets_to_joint_limits=True,
@@ -161,8 +169,11 @@ def main():
     open_pose = resolve_dofs_values(OPEN, dep.dofs_name)
     closed_pose = open_pose + args.closure * (resolve_dofs_values(CLOSED, dep.dofs_name) - open_pose)
 
+    kp, kd = dep.programmed_gains()
+    limit = dep.programmed_torque_limit()
     print(
-        f"About to enable the {args.side} Wuji Hand 2 (MIT kp {MIT_KP:g}, kd {MIT_KD:g}, {args.effort_limit:g} A) "
+        f"About to enable the {args.side} Wuji Hand 2 in MIT_V2 (kp {kp.min():.3g}-{kp.max():.3g} N·m/rad, "
+        f"kd {kd.min():.3g}-{kd.max():.3g} N·m·s/rad, torque limit {limit.min():.3g}-{limit.max():.3g} N·m) "
         f"and close it to {args.closure:.0%} of a fist {args.cycles} times, {args.move_seconds:g} s per motion, "
         f"streaming at {args.servo_hz:g} Hz. Keep the fingers' path clear."
     )

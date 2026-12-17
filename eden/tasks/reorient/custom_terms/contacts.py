@@ -153,7 +153,7 @@ class SelfCollisionCount(MetricTerm):
 
     def compute(self) -> torch.Tensor:
         hand = self.resolve_entity(self.hand_entity_name)
-        contacts = hand.get_contacts(with_entity=hand, exclude_self_contact=False)
+        contacts = hand.get_contacts(with_entity=hand, exclude_self_contact=False, is_padded=True)
         return contacts["valid_mask"].sum(dim=1).float()
 
 

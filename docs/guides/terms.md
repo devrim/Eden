@@ -337,7 +337,8 @@ phase 19's *post*-reset observations: the freshly reset envs observe the dead ep
 and nothing raises. Keeping the caches coherent is your job, and the split is principled:
 
 - **Zero in `reset()`** what is honestly unknown until the next physics step: contact forces, latched contact
-  states, air time.
+  states, air time. A direct read agrees: until its next step, a reset env reads no contacts and zero forces and
+  accelerations (see [Entities](entities.md#a-pose-setter-clears-the-step-outputs-of-the-envs-it-writes)).
 - **Recompute in `post_reset()`** what is derivable from the post-reset scene: poses, targets,
   phase-derived quantities.
 

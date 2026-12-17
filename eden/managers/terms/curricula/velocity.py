@@ -36,22 +36,28 @@ class VelocityCommandCurriculum(CurriculumTerm):
     command_name: str = "velocity_command"
     velocity_stages: list[dict] = []
 
+    #: The stage keys, each setting the command's ``<axis>_range``: :meth:`compute` writes and
+    #: :meth:`controlled_fields` declares from this one list.
+    _AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_z")
+
     def __init__(self, env: RLEnvBase, options: CurriculumTermOptions):
         super().__init__(env=env, options=options)
         self.velocity_stages = sorted(self.velocity_stages, key=lambda x: x["step"], reverse=True)
         self.command_term = self._env.command_manager.get_term(self.command_name)
         self._current_stage_step = -1
 
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
+        """The command ranges any stage sets: ``<axis>_range`` on ``command_name``."""
+        axes = {axis for stage in self.velocity_stages for axis in self._AXES if axis in stage}
+        return frozenset(("command", self.command_name, f"{axis}_range") for axis in axes)
+
     def compute(self, *args, **kwargs):
         for stage in self.velocity_stages:
             if self._env.common_step_counter >= stage["step"]:
                 if stage["step"] != self._current_stage_step:
                     self._current_stage_step = stage["step"]
-                    if "lin_vel_x" in stage:
-                        self.command_term.lin_vel_x_range = tuple(stage["lin_vel_x"])
-                    if "lin_vel_y" in stage:
-                        self.command_term.lin_vel_y_range = tuple(stage["lin_vel_y"])
-                    if "ang_vel_z" in stage:
-                        self.command_term.ang_vel_z_range = tuple(stage["ang_vel_z"])
+                    for axis in self._AXES:
+                        if axis in stage:
+                            setattr(self.command_term, f"{axis}_range", tuple(stage[axis]))
                 break
         return {"stage_step": self._current_stage_step}

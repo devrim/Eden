@@ -1,4 +1,4 @@
-"""Shared helpers for the entity tests: pose comparisons, a bundled offset mesh, and build-time log capture."""
+"""Shared helpers for the entity tests: pose comparisons, an offset mesh, log capture, and boxes on a plane."""
 
 from __future__ import annotations
 
@@ -7,8 +7,12 @@ from contextlib import contextmanager
 
 import genesis.utils.geom as gu
 import numpy as np
+import pytest
 
+from eden.options import BoxOptions, EnvOptions, PlaneOptions, SceneOptions
+from eden.utils.configs import EdenConfig
 from eden.utils.misc import get_assets_dir
+from tests.support.envs import build_env
 
 #: A small rigid mesh, fetched into the asset directory on first use. Its centre of mass is off its origin,
 #: so Genesis' solver frame and the authored frame differ for it, and it exercises the file loader's
@@ -57,3 +61,21 @@ def captured_eden_logs():
     finally:
         logger.removeHandler(handler)
         logger.setLevel(previous_level)
+
+
+@pytest.fixture
+def resting_boxes():
+    """Three envs, a box resting on the plane in each, stepped until its contacts are found."""
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=3),
+            scene_options=SceneOptions(
+                plane=PlaneOptions(), box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.0, 0.0, 0.05))
+            ),
+        ),
+        reset=True,
+    )
+    for _ in range(3):
+        env.scene.step()
+    yield env
+    env.destroy()

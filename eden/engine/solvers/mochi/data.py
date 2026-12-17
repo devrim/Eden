@@ -25,6 +25,7 @@ from genesis.engine.solvers.rigid.data import (
     VertsInfo,
     VertsState,
 )
+from genesis.engine.state_change import StateChange
 from genesis.utils.data import ENVS, Config, Data, DataKind, field
 
 
@@ -458,6 +459,8 @@ class MochiState:
     status: qd.Tensor = field(kind=DataKind.DERIVED)
     n_iter: qd.Tensor = field(kind=DataKind.DERIVED)
     n_pcg_iter: qd.Tensor = field(kind=DataKind.DERIVED)
+    # Net contact force on each link accumulated during the step's contact recording pass.
+    links_contact_force: qd.Tensor = field(kind=DataKind.DERIVED)
     # every environment index in order, and the batch size: the identity environment list of the step functions
     all_envs: qd.Tensor = field(kind=DataKind.CONSTANT)
     n_envs_all: qd.Tensor = field(kind=DataKind.CONSTANT)
@@ -544,6 +547,7 @@ def get_mochi_state(solver, max_pairs, has_dense):
         status=V(dtype=gs.qd_int, shape=(_B,)),
         n_iter=V(dtype=gs.qd_int, shape=(_B,)),
         n_pcg_iter=V(dtype=gs.qd_int, shape=(_B,)),
+        links_contact_force=V(dtype=gs.qd_vec3, shape=(n_links_, _B)),
         all_envs=V(dtype=gs.qd_int, shape=(_B,)),
         n_envs_all=_scalar(gs.qd_int, _B),
         graph_is_first=_scalar(gs.qd_int, 0),
@@ -983,8 +987,10 @@ class MochiSoftState:
     kind: ClassVar[DataKind] = DataKind.SCRATCH
     # Vertex positions (the unknowns) and finite-difference velocities, with their multistep history and the
     # step-start / stage-start references and line search reference of the current solve.
-    verts_pos: qd.Tensor = field(kind=DataKind.STATE)
-    verts_vel: qd.Tensor = field(kind=DataKind.STATE)
+    # Tracked by the change log as the world surface and its velocities (see `genesis.engine.state_change`), so a
+    # write of them redraws the deformable surfaces (see `MochiScopedRenderContext`).
+    verts_pos: qd.Tensor = field(kind=DataKind.STATE, change=StateChange.GEOMETRY)
+    verts_vel: qd.Tensor = field(kind=DataKind.STATE, change=StateChange.DYNAMICS)
     verts_pos_prev: qd.Tensor = field(kind=DataKind.STATE)
     verts_vel_prev: qd.Tensor = field(kind=DataKind.STATE)
     verts_pos_stage_start: qd.Tensor
@@ -1008,7 +1014,7 @@ class MochiSoftState:
     # (recentered to zero at every step start) with its finite-difference rate and history, stage-start axial strain
     # and stencil measures, and the Hessian blocks (3x3 axial per segment, 11x11 per stencil over
     # [x0, theta0, x1, theta1, x2]).
-    rod_elems_axis: qd.Tensor = field(kind=DataKind.STATE)
+    rod_elems_axis: qd.Tensor = field(kind=DataKind.STATE, change=StateChange.GEOMETRY)
     rod_elems_axis_stage_start: qd.Tensor
     rod_elems_axis_ls_ref: qd.Tensor
     rod_elems_twist: qd.Tensor = field(kind=DataKind.STATE)

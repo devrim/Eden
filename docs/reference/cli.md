@@ -18,7 +18,7 @@ Eden is installed.
 
 | Command | What it does |
 |---|---|
-| [`eden list`](#eden-list) | List every registered task, its source and its task mods |
+| [`eden list`](#eden-list) | List every registered task, or those carrying a tag, with its source, tags and task mods |
 | [`eden terms`](#eden-terms) | List registered terms and the parameters they accept |
 | [`eden train`](#eden-train) | Train a registered task |
 | [`eden inference`](#eden-inference) | Roll out a trained checkpoint, or a published policy, in simulation |
@@ -37,6 +37,7 @@ Eden is installed.
 | [`eden teleop sonic ...`](#eden-teleop-sonic-robot) | SONIC whole-body teleoperation (robot process and operator station) |
 | [`eden wuji ...`](#eden-wuji-scan) | Find and monitor Wuji Gloves |
 | [`eden view`](#eden-view) / [`arrange`](#eden-arrange) / [`snap`](#eden-snap) | Look at an entity, arrange a scene, take a snapshot |
+| [`eden audit`](#eden-audit) | Check an entity or an asset file for physics problems before using it in a task |
 | [`eden gif`](#eden-gif) | Convert an `.mp4` to a `.gif` |
 | [`eden clean`](#eden-clean) | Remove empty log directories |
 
@@ -82,11 +83,16 @@ config already decides it.
 
 ```bash
 eden list
+eden list --tag manipulation --tag dexterous
 ```
 
 Prints every registered task with its source (`eden` for a built-in task, otherwise the distribution or module it
-comes from) and the task mods that give it variant flags. Takes no flags, and imports no task module, so it is fast
-and needs no network.
+comes from), its tags and the task mods that give it variant flags. It imports no task module, so it is fast and
+needs no network.
+
+| Flag | Meaning |
+|---|---|
+| `--tag TAG` | Show only the tasks that carry `TAG`. Repeat it to require several. The tags and their rules are in `eden list --help` and under [Tags](../guides/task-config.md#tags). |
 
 ### `eden terms`
 
@@ -126,7 +132,9 @@ Besides the [shared flags](#flags-shared-by-the-task-commands):
 | `--resume REF` | Continue a previous run of this task, found under `logs/<task>/`: `latest` (the most recently modified), a run id, or a substring of a run name. Loads that run's latest checkpoint into a new run directory, which records its parent. Cannot be combined with `--checkpoint`. |
 | `--wandb_group GROUP` | The W&B group for this run. Default: the task name. Ignored unless `--logger wandb`. |
 
-`--checkpoint` starts training from that checkpoint's weights.
+`--checkpoint` starts training from that checkpoint's weights and iteration count. A checkpoint of the same task
+also restores `env.common_step_counter`, so step-scheduled curricula continue their schedule; one of another task
+starts the counter at 0.
 
 ### `eden inference`
 
@@ -142,6 +150,8 @@ cannot be combined. See [Training runs](../guides/training-runs.md) and the [pol
 | Flag | Meaning |
 |---|---|
 | `--vis`, `--show_viewer` | Open the Genesis viewer. |
+| `--live_rewards [PORT]`, `--live-rewards` | Open the Viser browser viewer on `PORT` (default 8080; 0 lets the OS pick a free port) with per-term reward graphs, editable weights and interactive link impulses. Requires the `vis` extra and a task with a reward term of nonzero weight. |
+| `--live_rewards_host HOST` | The interface the `--live_rewards` viewer binds. Default `localhost`. `0.0.0.0` serves every interface, which lets anyone who can reach the port change weights and push links. |
 | `--rec` | Record an `.mp4` through a `rec` camera, saved in the run's log directory. |
 | `--num_envs N` | Parallel evaluation environments. Default 1. |
 | `--steps N` | Stop after `N` steps. Default: one episode for a checkpoint, 1000 steps for `--policy`. |
@@ -153,6 +163,23 @@ cannot be combined. See [Training runs](../guides/training-runs.md) and the [pol
 | `--base_command VX VY WZ` | A constant velocity command for policies driven by one. Default: stand still. |
 | `--motion_file FILE` | The reference motion `.npz` for motion-tracking policies (e.g. `sonic`); required by those. |
 | `--clip_name CLIP` | The clip to track, for policies with per-clip checkpoints (e.g. `beyondmimic_moves`). |
+
+With `--live_rewards`, open the URL printed by Viser and select **Play**. Until then the rollout waits, with no
+timeout, and logs that URL, so leave the flag off unattended runs. On a remote machine, either forward the port
+(`ssh -L 8080:localhost:8080 <host>`) or bind another interface with `--live_rewards_host`.
+
+Each curve shows the selected environment's weighted reward rate against episode time, which restarts at every
+episode. Multiplying the sum of the curves by the control timestep gives the scalar step reward. The plots keep the
+last 200 steps and start a new trace when the episode or selected environment changes. Each term shows its current
+value. Type a new **Weight** and click **Set weight** to rescore subsequent steps for all environments in this run;
+the button stays enabled while the field holds an edit that has not been applied. Under **Disturbance**, choose a
+movable link, enter a world-frame impulse in N·s, and click **Apply impulse** to push its center of mass on the
+next step in the selected environment.
+
+The `--async` timing report leaves out the time spent paused and drawing the viewer, so its step compute, overruns
+and real-time factor describe the policy and the sim. Drawing still takes wall time inside each step, and a policy
+that is already over its budget can use that time to finish, so its stale-action count can come out lower than
+without the viewer.
 
 ### `eden export`
 
@@ -658,6 +685,63 @@ Renders one image of an entity.
 |---|---|
 | `-o`, `--output PATH` | The output image. Default `snapshot.png`. |
 | `-c`, `--collision` | Show collision geometry. |
+
+### `eden audit`
+
+```bash
+eden audit --task reacher                         # the task's robot, at the task's physics
+eden audit --task robosuite_lift --robot ur5e_2f85 --entity robot_gripper   # a variant's rig part, by scene name
+eden audit ur5e --cpu                             # an entity by registry key or class name, at EnvOptions()
+eden audit path/to/arm.urdf --fixed-base          # a raw asset file; a URDF arm needs its base pinned
+eden audit path/to/mug.xml --task reacher --json mug_audit.json   # a new asset at a task's physics, as JSON
+```
+
+Builds one entity alone on a ground plane, with one env, and runs these checks on the built model:
+
+| Check | Fails or warns when |
+|---|---|
+| `collision` | The entity has no collision geometry (fail). |
+| `mass` | A movable link with collision geometry has no mass (fail) or less than 1e-4 kg (warn). |
+| `mass_ratio` | The heavier of two links joined by a DOF joint is more than 100× the lighter (warn). |
+| `armature` | A hinge or slide DOF carries the `default_armature` Genesis filled in because the asset authored none (warn). See [Armature defaults and the URDF 0.1 trap](../guides/entities.md#armature-defaults-and-the-urdf-01-trap). |
+| `joint_limits` | A hinge or slide DOF has an empty range (warn). Unlimited DOFs are listed. |
+| `self_contact` | Two links of the entity touch at its default pose (warn). Also lists, per link pair, how many collision shape pairs Genesis dropped at build because they overlap at the asset's zero pose (see `enable_neutral_collision` in [Physics](../guides/physics.md)): the candidate pairs a second build that keeps them has and the audited build lacks. |
+| `settle` | Free base only: dropped from 5 cm, the entity goes non-finite, moves faster than 20 m/s or 200 rad/s, falls through the plane, or rests more than 1 cm deep in it over the last 0.25 s (fail). The deeper overshoot on impact is reported, not graded: an unpowered robot lands at several m/s. Still moving at the end, it warns when it jitters in place (its fastest link's net travel under a quarter of its path); a steady roll, or an unpowered robot still folding, passes with a note. |
+| `hold` | Fixed base only: commanding the default pose with the built PD gains, a DOF goes non-finite or faster than 50 rad/s (hinge) or 5 m/s (slide) (fail), or drifts more than 0.05 rad (hinge) or 5 mm (slide) (warn). Skipped when every DOF has `kp = 0`. |
+
+**Which entity.** With `--task` and no target, the task's scene entity named `--entity` (default `robot`) as the
+task's config builds it; a composite rig's parts are addressed by their scene names. A part the task welds to
+another entity (a rig's gripper, an `attachments_dict` child) declares a free base for its weld; audited alone it
+gets back the base its parent gives it, pinned wherever `is_fixed_base` reaches the asset and as its file declares
+for a plain MJCF, and the report's first line says so.
+Otherwise the target names it: an existing file, or a path ending in a suffix the entity loader builds (`.urdf`,
+`.xml` for MJCF, `.usd`, `.usda`, `.usdc`, `.usdz`, `.obj`, `.stl`, `.ply`, `.glb`, `.gltf`), is loaded as a file and
+any other suffix is refused with that list; anything else is looked up like `eden view` does. A file's base is free
+unless it is an MJCF whose top-level body has no free joint. A composite rig named as a target is refused, naming
+its parts.
+
+**Which physics.** With `--task`, the task's `env_options` (timestep, substeps, integrator, solver), without its
+CUDA graph or gradients; otherwise `EnvOptions()` (`sim_dt=0.005`, one substep, the default integrator). The first
+line of the report names them. Hold drift and settling depend on them, so audit at the physics of the task that will
+use the entity. A closed-loop gripper's `max_substep_dt` raises the substeps either way.
+
+`eden audit` takes the [shared task flags](#flags-shared-by-the-task-commands) (`--task`, `--config`,
+`--override`, the task's variant flags, `--cpu`; it runs on the GPU unless `--cpu` is given) plus the ones below.
+Every argument is checked before anything is built, and a bad one exits 2 with a usage message. A build error (an
+inertia tensor that is not positive definite, a URDF `<inertial><density>`) is raised as is. The command exits with
+status 1 when any check fails.
+
+| Flag | Meaning |
+|---|---|
+| `TARGET` | An entity name or registry key, or an asset file. Optional with `--task`. |
+| `--entity NAME` | With `--task` and no target: the scene entity to audit. Default `robot`. |
+| `--fixed-base` | Pin a target's base, so `hold` runs. An MJCF whose file declares its own base cannot be changed. |
+| `--free-base` | Free a target's base, so `settle` runs. |
+| `--seconds S` | Simulated time for `settle` and `hold`. Default 2.0. A run shorter than the drop (0.1 s from 5 cm), a 0.5 s landing allowance and the 0.25 s graded window together, 0.85 s, is refused, since its graded window would contain the landing. |
+| `--json PATH` | Also write the report as JSON. Its directory must exist. |
+
+From Python, `audit_entity(options, env_options=..., thresholds=...)` in `eden.utils.asset_audit` returns the
+`AuditReport` (`render()`, `as_dict()`, `to_json(path)`); the thresholds are fields of `AuditThresholds`.
 
 ### `eden gif`
 

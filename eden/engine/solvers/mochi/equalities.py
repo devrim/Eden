@@ -45,7 +45,7 @@ class MochiEqualitiesState:
     joint_h12: qd.Tensor
 
 
-def get_mochi_equalities_info(solver, equalities):
+def get_mochi_equalities_info(equalities):
     supported = (gs.EQUALITY_TYPE.CONNECT, gs.EQUALITY_TYPE.WELD, gs.EQUALITY_TYPE.JOINT)
     for eq in equalities:
         if eq.type not in supported:

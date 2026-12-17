@@ -346,7 +346,9 @@ class LiberoGoalMetric(MetricTerm):
         return world_position, quat_to_R(world_quat), site.size.expand(self.num_envs, -1)
 
     def _entity_contact(self, entity_name: str, other_entity_name: str) -> torch.Tensor:
-        contacts = self.resolve_entity(entity_name).get_contacts(with_entity=self.resolve_entity(other_entity_name))
+        contacts = self.resolve_entity(entity_name).get_contacts(
+            with_entity=self.resolve_entity(other_entity_name), is_padded=True
+        )
         try:
             valid_mask = contacts["valid_mask"]
         except KeyError as exc:

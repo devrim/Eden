@@ -169,6 +169,12 @@ eden train --task velocity_tracking_flat --resume lower_lr       # by run_name
 
 `--checkpoint PATH` also loads weights before training, from any file, without the run lookup.
 
+Either way the run continues the checkpoint's iteration count. It also continues the checkpoint's
+`env.common_step_counter`, which step-scheduled curricula and events read, when the checkpoint was trained on this
+task's config class (see [Curricula](curricula.md)). A checkpoint of another task, loaded to warm-start this one,
+starts the counter at 0, so this task's stages start from the first one. Teacher weights loaded into a fresh
+distillation run start both counts at 0.
+
 ## Replay a checkpoint
 
 ```bash
@@ -261,16 +267,16 @@ the seeded RNGs. rsl-rl-lib never applies the field itself.
 ## Checkpoints need a matching rsl-rl-lib
 
 The layout of a `.pt` file belongs to rsl-rl-lib, not to Eden: rsl-rl-lib 3.x saves one `model_state_dict`, while
-4.x and 5.x split it into `actor_state_dict` and `critic_state_dict`. Eden's dependency (`rsl-rl-lib>=3.0`) admits both,
+4.x to 6.x split it into `actor_state_dict` and `critic_state_dict`. Eden's dependency (`rsl-rl-lib>=3.0`) admits both,
 so a checkpoint may not replay under the rsl-rl-lib you have installed.
 
 Eden handles the two directions differently:
 
-- **A 3.x checkpoint under 4.x/5.x** is converted: the file is rewritten into a `<name>.<std_type>.converted.pt`
+- **A 3.x checkpoint under 4.x to 6.x** is converted: the file is rewritten into a `<name>.<std_type>.converted.pt`
   sibling and loaded from there (your file is never modified). This also covers a `DistillationRunner`. The conversion
   needs the destination's `std_type`, read from the runner's `actor` (else `teacher`, else `student`) options; a
   runner config that states none raises instead of guessing.
-- **A 4.x/5.x checkpoint under 3.x** cannot load. The error names both versions and the keys the file holds, instead
+- **A 4.x to 6.x checkpoint under 3.x** cannot load. The error names both versions and the keys the file holds, instead
   of rsl_rl's bare `KeyError: 'model_state_dict'`.
 
 Before loading, Eden reads the checkpoint's sibling `run.json` (`rl_library`) and warns when the version that trained
@@ -335,7 +341,7 @@ How these options fit into a task config is covered in [Task Configuration](task
 
 ## Custom algorithms: `algorithm.class_name`
 
-rsl_rl 5.x resolves the algorithm class from a string, so a task can train with its own PPO variant without forking
+rsl_rl 5.x and 6.x resolve the algorithm class from a string, so a task can train with its own PPO variant without forking
 rsl_rl or touching Eden's runner code:
 
 ```python
@@ -386,6 +392,7 @@ The algorithms that ship with Eden (API reference: [eden.learning](../api/learni
 | `RslRlMuonPpoAlgorithmOptions` | `eden.learning.wrappers.rsl_rl.muon_ppo` | `algorithm` (Muon + AdamW optimizers) | `weave_hoi` |
 | `RslRlFlashSacRunnerOptions` | `eden.learning.wrappers.rsl_rl.flashsac` | `runner_options` (off-policy FlashSAC) | `flashdexretarget` |
 | `RslRlContrackRunnerOptions` | `eden.learning.wrappers.rsl_rl_contrack` | `runner_options` (constrained-MDP PPO, external fork) | `contrack` |
+| `SuperMimicRunnerOptions` | `eden.learning.wrappers.rsl_rl.supermimic` | `runner_options` (policy learning through a learned, differentiable world model) | `supermimic` |
 
 FlashSAC's backend is not on PyPI; in a checkout install it with
 `uv sync --inexact --extra flashsac --group flashsac-git`. The ConTrack runner needs its rsl_rl fork, which the
@@ -416,11 +423,23 @@ Optional hooks Eden reads off these classes:
   construction differs adapts its own entries here.
 
 !!! note "Across rsl-rl-lib versions"
-    rsl-rl-lib 4 and 5 build every algorithm through `construct_algorithm`; 3 builds the model from
+    rsl-rl-lib 4 to 6 build every algorithm through `construct_algorithm`; 3 builds the model from
     `policy.class_name` and calls `AlgClass(model, storage, device=..., **alg_cfg)`. HIM covers 3 with two factories
     its `adapt_runner_dict` routes to (`HIMActorCritic.from_rsl_rl_v3`, `HIMPPO.from_rsl_rl_v3`). AMP-PPO and RMA need
     rsl-rl-lib 5.5.1 or newer. To check another major version without changing your environment:
     `uv run --with rsl-rl-lib==3.3.0 pytest tests/learning/wrappers/rsl_rl/him/test_ppo.py`.
+
+    rsl-rl-lib 6.0 changed what the runner expects back from an algorithm. `update()` returns
+    `(loss_dict, stats_dict)`, where `stats_dict` carries the learning rate and the policy std that older runners read
+    off the algorithm, and `process_env_step()` returns the per-env values the logger sums over each episode
+    (`{"Training/mean_reward": rewards}`). `eden.envs.wrappers.rsl_rl_compat` builds both shapes for the
+    installed release. A PPO subclass writes its extra losses into `loss_dict_of(super().update())`, returns that
+    result, and returns what `super().process_env_step()` returned. An algorithm written from scratch returns
+    `update_result(loss_dict, ppo_stats(lr, std))` and `env_step_result(rewards)`. A runner that drives rsl_rl's
+    `Logger` itself calls `log_env_step` and `log_iteration`. rsl-rl-lib 6.0 also renamed its TensorBoard tags
+    (`Train/mean_reward` is now `Training/mean_reward`, `Perf/*` is `Performance/*`, `Policy/mean_std` is
+    `Model/mean_policy_std`, and `Loss/learning_rate` is `Optimizer/learning_rate`), so curves from runs on either
+    side of 6.0 sit under different names.
 
 ### Custom runners: `runner_options.class_name`
 
@@ -429,8 +448,11 @@ with its own runner), set the runner options' `class_name` to an import path. `e
 build that class instead of Eden's `OnPolicyRunner` / `DistillationRunner`:
 
 - It is called as `cls(env, runner_dict, log_dir=..., device=...)` and must provide `learn`, `load` and
-  `get_inference_policy`. It composes Eden's runner mixins (checkpoint retention, progress file) itself; they are
-  listed in `eden.envs.wrappers.rsl_rl_env.EDEN_RUNNER_MIXINS`.
+  `get_inference_policy`. It composes Eden's runner mixins (checkpoint retention, progress file, the env state a
+  resume restores) itself; they are listed in `eden.envs.wrappers.rsl_rl_env.EDEN_RUNNER_MIXINS`. The mixins wrap
+  `learn`, `save` and `load` through `super()`, so define those in a base class and compose the tuple on top,
+  `MyRunner(*EDEN_RUNNER_MIXINS, _MyRunner)`, as `SuperMimicRunner` and `RmaDepthDistillationRunner` do. A method
+  written in the same class body as the tuple runs instead of the mixins'.
 - A `checkpoint_required` message on the class makes `eden train` exit before anything is written when neither
   `--checkpoint` nor `--resume` is given.
 - Under a distributed launch it must compose `DDPRunnerMixin`, or it is refused.
@@ -438,9 +460,27 @@ build that class instead of Eden's `OnPolicyRunner` / `DistillationRunner`:
   stock runner. Write an import path with a colon: `"module.path:ClassName"`.
 - `eden deploy` loads checkpoints into rsl_rl's stock `OnPolicyRunner`, so it refuses a task whose runner is named by
   import path; replay those checkpoints with `eden inference`.
+- `eden export` builds the graph from `runner.alg.get_policy()`, so it works for a runner built on an rsl_rl
+  algorithm (the ConTrack fork) and raises after the build for one that is not. An `export_unsupported` message on
+  the class makes it exit with that message before anything is built.
+- A runner that is not built on an rsl_rl algorithm brings its own options class, a `RslRlBaseRunnerOptions`
+  subclass that sets the class attribute `translates_to_rsl_rl = False`. `runner_dict` is then those options as a
+  dict, with the device resolved and nothing translated for the installed rsl-rl-lib, and a checkpoint is handed
+  straight to the runner's `load(path, map_location=...)`, without the rsl-rl-lib layout handling. Such an options
+  class should raise on the base runner options its runner does not read.
+- `eden inference` builds the runner the same way as `eden train`. Allocate what only training needs (a replay
+  buffer, a log writer) in `learn()`, not in `__init__`.
 
-Examples: `RslRlRmaDepthDistillationRunnerOptions` (`extreme_parkour_student`) and `RslRlContrackRunnerOptions`
-(`contrack`).
+What a custom runner declares, and on which class:
+
+| attribute | on | read by | effect |
+|---|---|---|---|
+| `checkpoint_required` (message) | the runner class | `eden train`, before the build | exit when no checkpoint is given |
+| `export_unsupported` (message) | the runner class | `eden export`, before the build | exit with the message |
+| `translates_to_rsl_rl = False` | the runner options class | the env wrapper and `make_rsl_rl_runner` | plain options dict, the runner's own `load` |
+
+Examples: `RslRlRmaDepthDistillationRunnerOptions` (`extreme_parkour_student`), `RslRlContrackRunnerOptions`
+(`contrack`) and `SuperMimicRunnerOptions` (`supermimic`), whose runner is not built on an rsl_rl algorithm.
 
 ### Data only the algorithm sees
 

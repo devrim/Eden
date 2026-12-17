@@ -371,12 +371,12 @@ def _interp_qpos(q_start: np.ndarray, q_end: np.ndarray, alpha: float) -> np.nda
 
 
 def _set_qpos(robot: "RigidEntity", qpos: np.ndarray) -> None:
-    """``robot.set_qpos`` with a numpy qpos. Triggers FK as a side effect."""
+    """``robot.set_qpos`` with a numpy qpos; the link poses follow it at their next read."""
     t = torch.as_tensor(qpos, dtype=torch.float32, device=robot.device).unsqueeze(0)
     # ``zero_velocity=False`` matches MuJoCo's ``mj_forward`` behaviour: we
     # only want kinematics updated, not the velocity buffer cleared on each
     # IK iteration.
-    robot.set_qpos(t, zero_velocity=False, skip_forward=False)
+    robot.set_qpos(t, zero_velocity=False)
 
 
 def _site_pos_rot(
@@ -560,10 +560,8 @@ def _solve_swing_foot_ik(
 
 def _align_stance_foot(
     robot: "RigidEntity",
-    profile: BipedalIKProfile,
     q_start: np.ndarray,
     q_end: np.ndarray,
-    swing_side: str,
     stance_link_idx: int,
     stance_local_offset: np.ndarray,
 ) -> np.ndarray:
@@ -724,7 +722,7 @@ def generate_start_transition(
             swing_link, swing_off, swing_idx = left_link, left_off, left_idx
             stance_link, stance_off, stance_idx = right_link, right_off, right_idx
 
-        q_end_aligned = _align_stance_foot(robot, profile, q_step_start, q_first, swing_side, stance_idx, stance_off)
+        q_end_aligned = _align_stance_foot(robot, q_step_start, q_first, stance_idx, stance_off)
 
         # Foot start/end world poses at the step boundaries.
         _set_qpos(robot, q_step_start)

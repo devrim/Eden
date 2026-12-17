@@ -20,7 +20,7 @@ the run is an ordinary single-GPU run; an algorithm that cannot train distribute
 `torchrun` sets `WORLD_SIZE`, `RANK` and `LOCAL_RANK` for every process. When `WORLD_SIZE > 1`, Eden:
 
 1. **Isolates one GPU per rank, at `import eden`.** Before anything initializes CUDA, it sets `CUDA_VISIBLE_DEVICES`
-   (and Quadrants' `QD_VISIBLE_DEVICE` / `TI_VISIBLE_DEVICE`) to the rank's GPU: entry `LOCAL_RANK` of an existing
+   and Quadrants' `QD_VISIBLE_DEVICE` to the rank's GPU: entry `LOCAL_RANK` of an existing
    `CUDA_VISIBLE_DEVICES`, or GPU `LOCAL_RANK` when none is set. Every rank then sees its GPU as `cuda:0`, and the
    runner's `device="auto"` resolves to it.
 2. **Gives each rank its own kernel cache.** Each rank compiles into `<cache>/rank_<LOCAL_RANK>` (under
@@ -116,6 +116,8 @@ export LD_LIBRARY_PATH="$(ls -d .venv/lib/python*/site-packages/nvidia/*/lib | p
 # Assets download on first use into ~/.cache/eden/assets, which on a cluster is often a small home quota or a
 # node-local disk (every node then fetches its own copy). Point it at a shared filesystem with tens of GB free.
 export EDEN_ASSETS_DIR=<shared filesystem>/eden_assets   # site-specific
+# torch.compile's caches default to /tmp, which each node has to itself. Point both at a shared filesystem.
+export TORCHINDUCTOR_CACHE_DIR=<shared filesystem>/torch_compile/inductor TRITON_CACHE_DIR=<shared filesystem>/torch_compile/triton   # site-specific
 
 # Several nodes: node 0 hosts the rendezvous store, on a port derived from the job id.
 export RDZV_ENDPOINT="$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1):$((20000 + SLURM_JOB_ID % 10000))"

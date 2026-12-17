@@ -22,6 +22,7 @@ from eden.options.objects.mjcf_transforms import (
     flatten_cube_textures,
     materialize_xml,
     remove_freejoint_from_root_body,
+    root_at_child_body,
     transform_identity,
 )
 
@@ -105,6 +106,44 @@ def test_the_free_joint_is_added_and_removed_once():
     assert remove_freejoint_from_root_body(root, Path("."))
     assert root.find("worldbody/body/freejoint") is None
     assert remove_freejoint_from_root_body(root, Path(".")) is False, "already fixed"
+
+
+_MOUNTED = """<mujoco>
+  <worldbody>
+    <body name="mount"><geom type="box" size=".1 .1 .01"/>
+      <body name="wrist" pos="0 0 -.03" quat="1 0 0 0"><geom type="box" size=".1 .1 .1"/>
+        <body name="finger"><joint name="j"/><geom type="box" size=".01 .01 .05"/></body>
+      </body>
+    </body>
+  </worldbody>
+  <contact><exclude body1="mount" body2="finger"/><exclude body1="wrist" body2="finger"/></contact>
+</mujoco>"""
+
+
+def test_the_adapter_root_goes_and_its_child_is_the_root_at_the_origin():
+    root = ET.fromstring(_MOUNTED)
+    assert root_at_child_body(root, Path("."))
+    wrist = root.find("worldbody/body")
+    assert wrist.get("name") == "wrist" and wrist.get("pos") is None and wrist.get("quat") is None
+    assert [b.get("name") for b in root.iter("body")] == ["wrist", "finger"]
+    assert [(e.get("body1"), e.get("body2")) for e in root.iter("exclude")] == [("wrist", "finger")]
+    # The new root takes the free joint as any root does.
+    assert add_freejoint_to_root_body(root, Path("."))
+    assert wrist.find("freejoint") is not None
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        "<mujoco><worldbody><body name='a'><freejoint/><body name='b'/></body></worldbody></mujoco>",
+        "<mujoco><worldbody><body name='a'><body name='b'/><body name='c'/></body></worldbody></mujoco>",
+        "<mujoco><worldbody><body name='a'><geom type='box' size='.1 .1 .1'/></body></worldbody></mujoco>",
+    ],
+    ids=["jointed", "two-children", "leaf"],
+)
+def test_a_root_that_is_not_a_bare_adapter_is_refused(xml):
+    with pytest.raises(ValueError, match="no joint and exactly one child body"):
+        root_at_child_body(ET.fromstring(xml), Path("."))
 
 
 def test_the_runtime_cache_is_keyed_by_the_pipeline_and_its_bound_keywords(robosuite_object_file):

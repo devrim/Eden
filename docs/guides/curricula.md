@@ -82,10 +82,20 @@ training run ended at:
 
 To evaluate at a later level, set that level in the config the eval builds from.
 
-!!! note "A resumed run restarts every curriculum"
-    `env.common_step_counter` starts at 0 when an env is constructed, and Eden does not restore it, or any
-    curriculum term's internal state, from a checkpoint. A run resumed from a checkpoint replays its
-    step-scheduled stages from the first one, and adaptive terms restart their averages.
+!!! note "What a resumed run restores"
+    Each rsl_rl and rl_games checkpoint records `env.common_step_counter` and the task's config class. A training
+    run of the same config class that resumes from it (`eden train --resume` or `--checkpoint`) sets the counter back
+    to that value, so step-scheduled stages continue where the checkpoint left them. A checkpoint of another task, as
+    in a warm start with `--checkpoint`, leaves the counter at 0, so this task's stages start from the first one, and
+    a warning names both classes. The config class is the task's identity: the mods of one task keep its class and
+    count as one task, and so do configs built directly from `EdenRLConfig`. A config class defined in a script is
+    the same class whether the script ran directly (recorded as `__main__.<Class>`) or was imported.
+
+    A checkpoint saved before the counter was recorded resumes an rsl_rl run at `iteration * num_steps_per_env` when
+    the `config.json` beside it names the same config class, and at 0 otherwise, including when that file cannot be
+    read. It resumes an rl_games run at 0. Each case logs a warning. The derived count is a lower bound: rsl_rl names
+    a checkpoint after the iteration it has just finished, so the run took at least one iteration more. Eden does not
+    restore any curriculum term's internal state, so adaptive terms restart their averages.
 
 ## Built-in curriculum terms
 
@@ -196,6 +206,9 @@ class LinearSpeedRamp(CurriculumTerm):
     def build(self) -> None:
         self._command = self._env.command_manager.get_term(self.command_name)
 
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
+        return frozenset({("command", self.command_name, "lin_vel_x_range")})
+
     def compute(self, *args, **kwargs) -> dict[str, float]:
         frac = min(self._env.common_step_counter / self.ramp_steps, 1.0)
         speed = self.start_speed + frac * (self.max_speed - self.start_speed)
@@ -208,6 +221,17 @@ class LinearSpeedRamp(CurriculumTerm):
   `MotionBasePoseThresholdCurriculum.reset` does, because `envs_idx` is the auto-reset's bool mask on most steps.
 - Install the starting level in `build()` if eval should see it: `compute()` never runs at eval.
 - Expose the current level as an attribute if other terms need it in eval as well as in training.
+- Declare what the term writes outside itself in `controlled_fields()`, as `(manager, term, field)` triples:
+  `frozenset()` for a term that writes nothing, and the targets resolved in `build()` otherwise. The manager is
+  the env attribute without `_manager` (`"reward"`), and the field is the attribute the write changes, by its
+  public name, the option's when it has one: a gate moved through `set_thresholds` declares `pos_threshold` and
+  `rot_threshold`. A term whose targets resolve in `build()` answers `None` until then, as `PenaltyCurriculum`
+  does. `CurriculumManager` checks every triple when it is constructed and raises on a manager, term or field that
+  doesn't exist, listing the ones that do. `CurriculumManager.controlled_fields()` collects the triples by term
+  name. A caller that also sets those fields during a run, such as a training framework's own stage ladder, reads
+  them to refuse the clash before training starts. The default, `None`, means undeclared, and such a caller has
+  to assume the term may write anything. Every built-in term declares, which
+  `tests/managers/test_curriculum_manager.py` checks.
 
 A function term works too, through `eden.terms.CurrTerm.configure(func=..., params={...})`. Its function is called
 as `func(env=env, **params)` once per step and its return value is published the same way.

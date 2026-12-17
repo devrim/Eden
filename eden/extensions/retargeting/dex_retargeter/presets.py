@@ -36,12 +36,12 @@ _XHAND1_R_WRIST = "right_hand_link"
 _XHAND1_R_TIPS = list(en.robots.XHand1_R.metadata.target_hand_links)
 _XHAND1_R_MANO_IDX = list(en.robots.XHand1_R.metadata.mano_hand_idx)
 
-# The Wuji Hand 2 (beta2) is rooted at `{r,l}_wrist` in the unmounted variants, which is
-# also the frame the Wuji Glove reports its skeleton in -- so a glove drives its
-# same-brand hand through the standard MANO-keypoint path (see the wuji teleop recipe).
+# The Wuji Hand 2 (hand2_2 with its cover) rooted at `{r,l}_wrist` with `with_mount=False`, which is also the frame
+# the Wuji Glove reports its skeleton in -- so a glove drives its same-brand hand through the standard MANO-keypoint
+# path (see the wuji teleop recipe).
 _WUJI_HAND2 = {
-    "right": (en.robots.WujiHand2Beta2_R, "r_wrist"),
-    "left": (en.robots.WujiHand2Beta2_L, "l_wrist"),
+    "right": (partial(en.robots.WujiHand2_2_R, with_mount=False), "r_wrist"),
+    "left": (partial(en.robots.WujiHand2_2_L, with_mount=False), "l_wrist"),
 }
 
 
@@ -112,7 +112,7 @@ def _wuji_hand2_dexpilot(side: str) -> "RetargeterOptions":
     return DexRetargeter.configure(
         entity_name="robot",
         type="dexpilot",
-        finger_tip_link_names=list(robot.metadata.target_hand_links),
+        finger_tip_link_names=list(robot().metadata.target_hand_links),
         wrist_link_name=wrist,
         # The Wuji Hand 2 is human-sized: its straight wrist->tip reach is 1.0-1.1x the glove's
         # default hand (index 0.179 vs 0.167 m). At 1.5 an open hand's scaled vectors outreach
@@ -126,10 +126,10 @@ HAND_PRESETS: dict[str, HandPreset] = {
     "xhand1_right_dexpilot": HandPreset(_xhand1_r_robot, _xhand1_right_dexpilot, "right"),
     "xhand1_right_vector": HandPreset(_xhand1_r_robot, _xhand1_right_vector, "right"),
     "xhand1_right_position": HandPreset(_xhand1_r_robot, _xhand1_right_position, "right"),
-    "wuji_hand2beta2_right_dexpilot": HandPreset(
+    "wuji_hand2_2_right_dexpilot": HandPreset(
         partial(_wuji_hand2_robot, "right"), partial(_wuji_hand2_dexpilot, "right"), "right"
     ),
-    "wuji_hand2beta2_left_dexpilot": HandPreset(
+    "wuji_hand2_2_left_dexpilot": HandPreset(
         partial(_wuji_hand2_robot, "left"), partial(_wuji_hand2_dexpilot, "left"), "left"
     ),
 }

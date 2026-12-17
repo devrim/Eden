@@ -54,7 +54,7 @@ one, so a robot subclass inherits its parent's backend. To support a new robot, 
 | `Oli` | `LimxOliDeployment` | LimX low-level SDK (`limxsdk`) |
 | `FrankaEmikaPanda`, `FrankaResearch3`, `FrankaEmikaPandaNoHand` | `FrankaPandaDeployment` | `panda-python` (libfranka) |
 | `XHand1_R`, `XHand1_L` | `RoboTeraXHandDeployment` | `xhand_controller` (RS485 or EtherCAT) |
-| `WujiHand1_R` / `_L`, `WujiHand2Beta2_R` / `_L` (and their subclasses) | `WujiHandDeployment` | `wujihandpy` (Hand 1) / `wuji_sdk` (Hand 2) |
+| `WujiHand1_R` / `_L`, `WujiHand2_2_R` / `_L` (and their subclasses) | `WujiHandDeployment` | `wujihandpy` (Hand 1) / `wuji_sdk` (Hand 2) |
 | Any composite rig (`FrankaXHand`, `OliWuji`, …) | `CompositeDeployment` | Each part through its own backend |
 | Anything, with `--mujoco` | `MujocoDeployment` / `MujocoCompositeDeployment` | In-process MuJoCo |
 
@@ -452,8 +452,11 @@ A slot's kp/kd come from its policy's pinned robot (`robot_options()`) on every 
 names, and from the env's robot on the rest, so a `--checkpoint` (trained in the env) and a policy
 pinning no robot run at the env robot's gains. With `--task`, the task's robot sets every slot's
 gains, extension policies included (a task robot is how a deploy retunes gains for the hardware),
-and the deploy warns at startup for each policy whose pinned gains differ. `--deploy_kp_kd_scale`
-and `--disable_joints` apply to every slot alike.
+and the deploy warns at startup for each policy whose pinned gains differ. It warns likewise for
+each `--checkpoint` / `--extra_checkpoint` whose sibling `config.json` saved other gains than the
+env robot's (an extra checkpoint from another run, or `--config` / `--override` changing the
+robot), and for each checkpoint with no `config.json`, whose training gains it cannot know.
+`--deploy_kp_kd_scale` and `--disable_joints` apply to every slot alike.
 
 The boot slot's gains are on the wire from the first command. A switch ramps kp/kd linearly to the
 new slot's over `--gain_ramp_steps` control steps (default 50, 1 s at 50 Hz; `0` jumps), because a
@@ -492,8 +495,11 @@ last reading, so the switched-in slot does not read history another slot drove.
 
 ## Safety
 
-Every mechanism in the list below is on by default; this list is the place to check before a first run. The
-safety layer after it (`--safety`) is off until a file is given.
+Every mechanism in the list below is on by default, and the list is the place to check before a first run. The
+[safety layer (`--safety`)](#limits-from-a-file-safety) after it is off until a file is given, and the two
+subsections after that are what the operator does: [before a first hardware run](#before-a-first-hardware-run), and
+for [scripts that command hardware outside `eden deploy`](#scripts-that-command-hardware-outside-eden-deploy), which
+get none of the mechanisms.
 
 - **Boot in STOP, INIT, then START.** Nothing moves until the operator says so, and a hardware run
   with no operator input holds in STOP forever. See [The operator state machine](#the-operator-state-machine).
@@ -597,6 +603,37 @@ and read how close the robot came. A limit that stops a run it should not is cha
 The layer only knows what a `RobotState` carries. A check that needs the hardware (motor temperature, an
 external force estimate, a firmware fault) belongs in that backend's `_before_step` or `read_state`, raising
 `DeployStop` as the Wuji hand does on stale feedback.
+
+### Before a first hardware run
+
+- Run the same command with `--mujoco` first (and `--menagerie` where the robot has a mapping); see
+  [Sim-to-sim validation with MuJoCo](#sim-to-sim-validation-with-mujoco).
+- On a robot new to the machine, run its state-check recipe under `examples/recipes/deployment/` and resolve
+  every mismatch it flags ([State-check recipes](deployment-hardware.md#state-check-recipes)).
+- Commission a new policy at `--deploy_kp_kd_scale 0.2` and raise it toward 1.0 over successive runs.
+- Someone stands next to the robot with the e-stop in reach, and the workspace is clear.
+
+### Scripts that command hardware outside `eden deploy`
+
+<!-- Adapted from google-deepmind/robotics-antigravity-plugin, plugins/robotics/rules/physical_robot_safety.md
+(Copyright 2026 Google LLC, Apache License 2.0); reworded for Eden. -->
+
+A script that drives a robot through its SDK directly, as the state-check and teleoperation recipes do, gets none
+of the mechanisms above. Give it these:
+
+- **Speed.** Use the robot's documented default and ceiling. For an unknown or uncalibrated robot, default to
+  0.5 rad/s per joint and stay under 1.0 rad/s. Interpolate every move with zero velocity at both ends (cosine or
+  minimum-jerk); never send one large jump.
+- **Park before letting go.** Never disable torque, exit, or close the SDK while an arm is raised. Return to a
+  rest pose in `finally:` and in `SIGINT` / `SIGTERM` handlers, interpolating from the *measured* joint positions
+  at 0.5 rad/s or slower so a step or velocity guard cannot reject the move. Holding an object or inside a bin,
+  retreat vertically first. Never leave a raised arm in a zero-gravity or gravity-compensation-only mode.
+- **Keep the control loop fed.** Short computation (OpenCV, NumPy, IK under about 50 ms) in the process that owns
+  the motors is fine; multi-second stalls (video encoding, network or model calls, `input()`) are not. Run them in
+  another process or after parking. Keep one long-lived process per bus, never two on the same CAN, serial or DDS
+  interface, and never exit expecting another script to take over a raised arm.
+- **Heat.** Clamping a gripper or motor against a hard stop for tens of seconds can trip a thermal fault that
+  drops every joint on the bus. Holding a grasp for the seconds of a transfer is fine.
 
 ## Timing and diagnostics
 
@@ -1104,7 +1141,7 @@ env.reset()
 
 dep = WujiHandDeployment(
     env,
-    WujiHandDeployment.configure(entity_name="robot", mit_kp=MIT_KP, mit_kd=MIT_KD, clip_targets_to_joint_limits=True),
+    WujiHandDeployment.configure(entity_name="robot", effort_limit_a=args.effort_limit, clip_targets_to_joint_limits=True),
 )
 dep.connect()
 try:

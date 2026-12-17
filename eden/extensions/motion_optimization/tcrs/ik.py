@@ -217,10 +217,6 @@ class JacobianIK:
         self._jacr_left = np.zeros((3, model.nv), dtype=np.float64)
         self._jacp_right = np.zeros((3, model.nv), dtype=np.float64)
         self._jacr_right = np.zeros((3, model.nv), dtype=np.float64)
-        self._quat_left = np.zeros(4, dtype=np.float64)
-        self._quat_right = np.zeros(4, dtype=np.float64)
-        self._err_rot_left = np.zeros(3, dtype=np.float64)
-        self._err_rot_right = np.zeros(3, dtype=np.float64)
 
         # Multi-point IK buffers: toe and heel Jacobians for each foot
         self._jacp_left_toe = np.zeros((3, model.nv), dtype=np.float64)

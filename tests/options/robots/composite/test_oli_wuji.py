@@ -18,8 +18,8 @@ from eden.options.robots import (
     COMPOSITE_ROBOT_REGISTRY,
     OliNoHands,
     OliWuji,
-    WujiHand2Beta2WithMount_L,
-    WujiHand2Beta2WithMount_R,
+    WujiHand2_2_L,
+    WujiHand2_2_R,
 )
 from eden.options.robots.composite.base import weld_quat
 from eden.utils.geom import align_up_and_front
@@ -38,14 +38,15 @@ _SIDES = [
 
 
 def test_the_rig_expands_into_the_hand_stripped_oli_and_two_mounted_hands():
-    """Bare wrists, or the moulded hand sits inside the Wuji one; ``WithMount``, or the flange plate is missing."""
+    """Bare wrists, or the moulded hand sits inside the Wuji one; hand2_2 is rooted at its flange plate."""
     rig = OliWuji(base_pos=(0.0, 0.0, 0.903))
     entities, attachments = rig.expand()
     assert {n: type(e).__name__ for n, e in entities.items()} == {
         "robot": "OliNoHands",
-        "left_hand": "WujiHand2Beta2WithMount_L",
-        "right_hand": "WujiHand2Beta2WithMount_R",
+        "left_hand": "WujiHand2_2_L",
+        "right_hand": "WujiHand2_2_R",
     }
+    assert not (entities["left_hand"].is_fixed_base or entities["right_hand"].is_fixed_base)
     assert tuple(entities["robot"].default_root_pos) == (0.0, 0.0, 0.903)
     assert (len(rig.robot_dofs), len(rig.left_hand_dofs), len(rig.right_hand_dofs)) == (31, 20, 20)
     assert rig.right_grasp_links == [f"r_{t}" for t in _TIPS]
@@ -96,15 +97,13 @@ def env():
         robot_name="naive",
         left_hand_name="naive_left",
         right_hand_name="naive_right",
-        left_hand=WujiHand2Beta2WithMount_L(is_fixed_base=False, collision=False),
-        right_hand=WujiHand2Beta2WithMount_R(is_fixed_base=False, collision=False),
+        left_hand=WujiHand2_2_L(collision=False),
+        right_hand=WujiHand2_2_R(collision=False),
     )
     naive_entities, naive_welds = naive.expand()
     naive_welds["naive_right"] = ("naive", naive.right_ee_link, tuple(naive.mount_offset), tuple(naive.mount_quat))
     return build_scene(
-        robot=OliWuji(robot=OliNoHands(is_fixed_base=True)),
-        **naive_entities,
-        attachments_dict=naive_welds,
+        robot=OliWuji(robot=OliNoHands(is_fixed_base=True)), **naive_entities, attachments_dict=naive_welds
     )
 
 
@@ -181,9 +180,9 @@ def test_the_mount_plate_seats_flush_on_the_wrist_flange(env, side, prefix, moun
 
 
 def test_each_welded_hand_weighs_what_a_real_one_does(env):
-    """~0.69 kg per hand, mount plate included; OliNoHands' bare wrists are pinned in ``test_limx_oli``."""
+    """0.7836 kg per hand, cover and mount plate included; OliNoHands' bare wrists are pinned in ``test_limx_oli``."""
     hands = sum(float(env.entities[f"{s}_hand"].get_links_inertial_mass().sum()) for s in ("left", "right"))
-    assert hands == pytest.approx(1.384, abs=0.02)
+    assert hands == pytest.approx(1.567, abs=0.02)
 
 
 def test_the_hands_collide_with_nothing_of_the_arm_and_track_their_own_pd_targets(env):

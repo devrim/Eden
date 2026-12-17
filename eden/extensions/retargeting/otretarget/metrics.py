@@ -85,16 +85,24 @@ def evaluate_retarget(
     kin = retargeter.kin
     links = {link.name: link for ent in kin.entities for link in ent.links}
     groups = [retargeter._group(g) for g in retargeter.correspondences]
-    # Robot units: visual-mesh vertices of each group's links, in link frames.
+    # Robot units: visual-mesh vertices of each group's links, in link frames, with those of the links fixed to them
+    # that hand them their surface (a cover pad, a fingertip sensor pad), less the vertices facing another link of the
+    # same body (a phalanx under its sleeve, the sleeve's inner face): the surface the solver's probes stand for.
+    carried = {}
+    for li, carrier in enumerate(retargeter.surface_carrier):
+        carried.setdefault(kin.link_names[int(carrier)], []).append(kin.link_names[li])
     unit_link, unit_local, unit_id = [], [], []
     for ui, (_, robot_links) in enumerate(groups):
-        for name in robot_links:
+        for name in (part for named in robot_links for part in carried.get(named, [named])):
             link = links[name]
             if len(link.vgeoms) == 0:
                 continue
-            v = np.asarray(get_link_mesh(link, use_visual_mesh=True).vertices)
+            mesh = get_link_mesh(link, use_visual_mesh=True)
+            v, n = np.asarray(mesh.vertices), np.asarray(mesh.vertex_normals)
             if len(v) > max_vertices_per_link:
-                v = v[np.linspace(0, len(v) - 1, max_vertices_per_link).astype(int)]
+                pick = np.linspace(0, len(v) - 1, max_vertices_per_link).astype(int)
+                v, n = v[pick], n[pick]
+            v = v[~retargeter.buried(kin.link_index(name), v, n)]
             unit_link.append(np.full(len(v), kin.link_index(name)))
             unit_local.append(v)
             unit_id.append(np.full(len(v), ui))

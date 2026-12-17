@@ -160,20 +160,22 @@ class ScriptedHandTransport(HandTransport):
 
     :meth:`read` replays :attr:`reads` in order (the last one repeats) and :meth:`clock` the
     :attr:`times` stamps (then 0.0); ``fault`` / ``stale`` are what :meth:`fault` / :meth:`stale`
-    report. :meth:`command` and :meth:`ease_to` validate their target as the real ones do, then record
+    report, and ``disabled`` what :meth:`disabled` does. :meth:`command` and :meth:`ease_to` validate their target as the real ones do, then record
     it in :attr:`sent` / :attr:`eased` rather than stream it: no sleeping, no sub-targets. :meth:`ease_to`
     runs its ``guard`` once, as the real one does before its first waypoint, and :meth:`hold` counts
     the periods it is asked to hold in :attr:`holds`.
     """
 
-    def __init__(self, reads=(), clock=(), fault=None, stale=None, stream: StreamOptions | None = None) -> None:
+    def __init__(
+        self, reads=(), clock=(), fault=None, stale=None, disabled=None, stream: StreamOptions | None = None
+    ) -> None:
         super().__init__(stream or StreamOptions())
         self.reads = [np.asarray(r, dtype=np.float64) for r in reads] or [np.zeros(NUM_JOINTS)]
         self.times = list(clock)
         self.sent: list[np.ndarray] = []
         self.eased: list[np.ndarray] = []
         self.holds = 0
-        self._fault, self._stale = fault, stale
+        self._fault, self._stale, self._disabled = fault, stale, disabled
         self.connected = False
 
     def connect(self) -> None:
@@ -190,6 +192,9 @@ class ScriptedHandTransport(HandTransport):
 
     def stale(self) -> str | None:
         return self._stale
+
+    def disabled(self) -> str | None:
+        return self._disabled
 
     def command(self, target) -> None:
         self.sent.append(_checked(target).copy())

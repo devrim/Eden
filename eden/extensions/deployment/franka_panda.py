@@ -130,6 +130,8 @@ class FrankaPandaDeployment(DeploymentBase):
         If ``True``, do not run ``gripper.homing()`` even when the encoder
         reports uncalibrated. Useful when an object is already held.
 
+    Notes
+    -----
     Like every backend, the arm boots in STOP holding the pose it is measured at: the first
     command starts the JointPosition controller with that pose as its setpoint, so nothing moves
     until the operator's INIT ramps it to ``init_target`` (over ``init_steps``, with the per-step

@@ -95,6 +95,63 @@ def test_gradients_are_finite_and_zero_for_an_env_without_contacts():
     torch.testing.assert_close(pos.grad[1], torch.zeros(2, 3))
 
 
+def _sum_each_pair(inp, a_global, b_global):
+    """The aggregation written out pair by pair, the way it reads: a reference for the sorted running sum."""
+    num_envs = inp["link_a"].shape[0]
+    force_norm_sum = torch.zeros(num_envs, len(a_global), len(b_global), dtype=torch.float64)
+    weighted = torch.zeros(num_envs, len(a_global), len(b_global), 3, dtype=torch.float64)
+    for env in range(num_envs):
+        for slot in range(inp["link_a"].shape[1]):
+            if not inp["valid_mask"][env, slot]:
+                continue
+            a, b = int(inp["link_a"][env, slot]), int(inp["link_b"][env, slot])
+            norm = inp["force"][env, slot].double().norm()
+            for i, self_link in enumerate(a_global.tolist()):
+                for j, other_link in enumerate(b_global.tolist()):
+                    if (a, b) in ((self_link, other_link), (other_link, self_link)):
+                        force_norm_sum[env, i, j] += norm
+                        weighted[env, i, j] += norm * inp["position"][env, slot].double()
+    position = torch.where(
+        (force_norm_sum > 0)[..., None], weighted / force_norm_sum[..., None].clamp(min=1e-12), torch.zeros(())
+    )
+    return force_norm_sum.float(), position.float()
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_random_contacts_sum_per_pair_like_a_loop_over_the_pairs(seed):
+    """Several contacts per pair, both labellings, padding, other entities' links, and unsorted groups with a repeat."""
+    gen = torch.Generator().manual_seed(seed)
+    num_envs, slots = 4, 40
+    a_global, b_global = torch.tensor([12, 10, 11, 10]), torch.tensor([22, 20])  # 10 twice: both rows read it
+    links = torch.tensor([10, 11, 12, 20, 21, 22, 99])  # 21 and 99 belong to neither group
+    inp = {
+        "link_a": links[torch.randint(len(links), (num_envs, slots), generator=gen)],
+        "link_b": links[torch.randint(len(links), (num_envs, slots), generator=gen)],
+        "position": torch.randn(num_envs, slots, 3, generator=gen),
+        "force": torch.randn(num_envs, slots, 3, generator=gen),
+        "valid_mask": torch.rand(num_envs, slots, generator=gen) < 0.7,
+    }
+    out = aggregate_grouped_contacts(**inp, a_global=a_global, b_global=b_global)
+    force_norm_sum, position = _sum_each_pair(inp, a_global, b_global)
+    assert out["valid"].sum() > 4  # the draw does land contacts on the pairs
+    torch.testing.assert_close(out["force_norm_sum"], force_norm_sum)
+    torch.testing.assert_close(out["position"], position)
+    assert torch.equal(out["valid"], force_norm_sum > 0)
+    torch.testing.assert_close(out["position"][:, 1], out["position"][:, 3], rtol=0, atol=0)
+
+
+def test_a_non_finite_contact_stays_in_its_env():
+    """A diverged env's NaN contact may spoil that env's later pairs, never another env's."""
+    inp = _contacts(num_envs=2, max_contacts=2)
+    for env in range(2):
+        _put(inp, env, 0, 10, 20, [1.0, 0.0, 0.0], [0.0, 2.0, 0.0])
+    _put(inp, 0, 1, 11, 21, [float("nan")] * 3, [float("nan")] * 3)  # valid, in a pair: a diverged env
+    out = aggregate_grouped_contacts(**inp, a_global=SELF, b_global=OTHER)
+    assert out["valid"][1, 0, 0] and out["valid"][1].sum() == 1
+    torch.testing.assert_close(out["position"][1, 0, 0], torch.tensor([1.0, 0.0, 0.0]))
+    assert torch.isfinite(out["position"]).all()  # an invalid pair reads zero
+
+
 def test_overlapping_groups_are_rejected():
     """Disjointness is what the orientation folding relies on; an overlap would double-count."""
     with pytest.raises(ValueError, match="disjoint"):

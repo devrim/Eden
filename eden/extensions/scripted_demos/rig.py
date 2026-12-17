@@ -468,7 +468,7 @@ class RigDriver:
 
         The robot's own links never count.
         """
-        contacts = self.gripper.get_contacts()
+        contacts = self.gripper.get_contacts(is_padded=True)
         link_a, link_b, valid = contacts["link_a"], contacts["link_b"], contacts["valid_mask"]
         force = contacts["force_a"].norm(dim=-1)
         finger_a, finger_b = torch.isin(link_a, self._contact_links_idx), torch.isin(link_b, self._contact_links_idx)
@@ -494,7 +494,7 @@ class RigDriver:
 
         Two links of one finger (a 2F-85's pad and its knuckle) touching it do not count.
         """
-        contacts = self.gripper.get_contacts(with_entity=entity._entity)
+        contacts = self.gripper.get_contacts(with_entity=entity._entity, is_padded=True)
         link_a, link_b, valid = contacts["link_a"], contacts["link_b"], contacts["valid_mask"]
         tool_pos, rot = self.tool_pose()
         heading = yaw_from_quat(rot) + self.finger_axis_yaw

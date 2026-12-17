@@ -143,7 +143,7 @@ def links_touching(contacts: dict[str, torch.Tensor], link_idx: int) -> torch.Te
 
 def pads_touching(gripper: RigidEntity, obj: Entity, pad_idx: list[int]) -> torch.Tensor:
     """Per-env bool ``(num_envs,)``: every pad link in ``pad_idx`` touches ``obj`` (robosuite ``_check_grasp``)."""
-    contacts = gripper.get_contacts(with_entity=obj)
+    contacts = gripper.get_contacts(with_entity=obj, is_padded=True)
     grasping = links_touching(contacts, pad_idx[0])
     for idx in pad_idx[1:]:
         grasping = grasping & links_touching(contacts, idx)

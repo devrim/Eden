@@ -53,10 +53,9 @@ def _isolate_gpu_for_ddp() -> None:
         gpu = str(local_rank)
     os.environ["CUDA_VISIBLE_DEVICES"] = gpu
     os.environ["QD_VISIBLE_DEVICE"] = gpu
-    os.environ["TI_VISIBLE_DEVICE"] = gpu
 
     # Give each rank its own Quadrants kernel cache to avoid lock contention.
-    # Without this, all ranks fight over the same ticache.lock file and crash.
+    # Without this, all ranks fight over the same qdcache.lock file and crash.
     default_cache = os.path.join(
         os.path.expanduser("~"), ".cache", "quadrants", "qdcache", "kernel_compilation_manager"
     )
@@ -133,12 +132,15 @@ _DEFAULT_BACKEND = None
 def _require_genesis_api() -> None:
     """Raise, naming the command that fixes it, when the installed genesis-world predates the API Eden is written for.
 
-    genesis-world 1.4.7 is the first release with that API. The check reads the API rather than the version, because
-    the genesis-world commits between 1.4.6 and 1.4.7 that have it still call themselves 1.4.6. The entity specs
-    (``genesis/options/entities.py``) are the most recent part of that API Eden reads, and 1.4.6 lacks them; without
-    this check, the first Eden module to import a part it lacks fails with a bare ``ModuleNotFoundError``. Run at
-    ``import eden``, which imports no Genesis, so the package is located on disk rather than imported (``find_spec`` of
-    a top-level name imports nothing). A missing Genesis is left to the ``import genesis`` that then fails.
+    genesis-world 1.6.0 is the first release with that API (DiffuseSurface with static/dynamic opacity modes,
+    per-environment ``get_contacts``, unified solver vocabulary, and rigid-solver-owned islands/hibernation). The
+    check reads the API on disk rather than the version, because a genesis-world commit between two releases calls
+    itself the earlier one. ``genesis/engine/render_context.py`` (1.5.0),
+    ``genesis/ext/pyrender/shaders/fisheye.vert`` (1.5.1), and ``genesis/engine/solvers/rigid/abd/island.py`` (1.6.0)
+    distinguish 1.6.0 from earlier releases without importing Genesis; without this check, the first Eden module to
+    use a 1.6.0 API fails later with a bare ``ImportError`` or ``TypeError``. Run at ``import eden``, which imports
+    no Genesis, so the package is located on disk rather than imported (``find_spec`` of a top-level name imports
+    nothing). A missing Genesis is left to the ``import genesis`` that then fails.
     """
     spec = importlib.util.find_spec("genesis")
     if spec is None or not spec.submodule_search_locations:
@@ -147,8 +149,21 @@ def _require_genesis_api() -> None:
     # A package read from an archive (a zipped or frozen install) cannot be looked into without importing it
     if not all(os.path.isdir(root) for root in roots):
         return
-    entities = ("entities.py", "entities.pyc", "entities")  # a source module, a sourceless one, or a package
-    if any(os.path.exists(os.path.join(root, "options", name)) for root in roots for name in entities):
+    # a source module, a sourceless one, or a package
+    render_context = ("render_context.py", "render_context.pyc", "render_context")
+    has_render_context = any(
+        os.path.exists(os.path.join(root, "engine", name)) for root in roots for name in render_context
+    )
+    has_fisheye_shader = any(
+        os.path.exists(os.path.join(root, "ext", "pyrender", "shaders", "fisheye.vert")) for root in roots
+    )
+    abd_island = ("island.py", "island.pyc", "island")
+    has_abd_island = any(
+        os.path.exists(os.path.join(root, "engine", "solvers", "rigid", "abd", name))
+        for root in roots
+        for name in abd_island
+    )
+    if has_render_context and has_fisheye_shader and has_abd_island:
         return
     from eden.utils.distribution import GENESIS_SOURCE, installed_version
 
@@ -158,12 +173,22 @@ def _require_genesis_api() -> None:
         else "`pip install --upgrade genesis-world`"
     )
     version = installed_version("genesis-world") or "of unknown version"
+    if not has_render_context:
+        detail = "`genesis.engine.render_context` (added in genesis-world 1.5.0; Eden requires genesis-world 1.6.0)"
+    elif not has_fisheye_shader:
+        detail = (
+            "the 1.5.1 sensor/camera/morph API (`ext/pyrender/shaders/fisheye.vert`, added in genesis-world 1.5.1; "
+            "Eden requires genesis-world 1.6.0)"
+        )
+    else:
+        detail = (
+            "the 1.6.0 rigid/collider/surface API (`engine/solvers/rigid/abd/island.py`, added in genesis-world 1.6.0)"
+        )
     raise ImportError(
         f"The Genesis found at {os.pathsep.join(roots)} (genesis-world {version}) predates the Genesis API Eden is "
-        "written for: it lacks `genesis.options.entities`, which genesis-world 1.4.7 is the first release to have. In "
-        "a checkout of Eden, run `uv sync`, which installs the Genesis that pyproject.toml pins; otherwise run "
-        f"{install}. If that path is not the environment you installed into, another Genesis shadows it (PYTHONPATH, "
-        "an editable checkout)."
+        f"written for: it lacks {detail}. In a checkout of Eden, run `uv sync`, which installs the Genesis that "
+        f"pyproject.toml pins; otherwise run {install}. If that path is not the environment you installed into, another "
+        "Genesis shadows it (PYTHONPATH, an editable checkout)."
     )
 
 
@@ -174,13 +199,13 @@ def init(
     backend=_DEFAULT_BACKEND,
     initialize_genesis: bool = True,
     debug: bool = False,
-    logging_level: int | None = None,
+    logging_level: int | str | None = None,
     logger_verbose_time: bool = False,
     log_root_path: str | None = None,
     run_name: str = "",
     allow_tf32: bool = True,
     deterministic: bool = False,
-    performance_mode: bool = False,
+    performance_mode: bool | None = None,
     precision: Literal["32", "64"] = "32",
     eps: float = 1e-8,
     # Keyword-only, and last: inserted into the middle of this list it would silently re-bind
@@ -222,8 +247,9 @@ def init(
         Whether to use TF32 precision for faster computation on Ampere+ GPUs.
     deterministic: bool
         Whether to use deterministic algorithms for reproducibility.
-    performance_mode: bool
-        Whether to use performance mode for the simulation.
+    performance_mode: bool | None
+        Whether to use performance mode for the simulation. ``None`` (the default) defers to
+        Genesis (honoring ``GS_ENABLE_NDARRAY``, otherwise False).
     precision: {'32', '64'}
         Floating-point precision passed to ``gs.init``. Default '32'.
         Some solvers (e.g. the SAP coupler) require '64' for numerical stability.

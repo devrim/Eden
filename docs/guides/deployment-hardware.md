@@ -249,14 +249,18 @@ eden deploy --task move_forward --robot go1 --checkpoint /path/to/model.pt
 
 ### Install
 
-The SDK is not on PyPI; install the platform wheel shipped in the
-[`limxsdk-lowlevel`](https://github.com/limxdynamics/limxsdk-lowlevel) repo:
+The SDK is `limxsdk` on PyPI, installed by the `limx` extra: `pip install "eden-world[limx]"`, or
+`uv sync --inexact --extra limx` in a checkout. The extra is Linux-only (wheels for x86_64 and
+aarch64, the onboard PC) and installs nothing elsewhere; on Windows, `pip install limxsdk` gets
+4.1.0. Check the install with:
 
 ```bash
-git clone https://github.com/limxdynamics/limxsdk-lowlevel
-uv pip install limxsdk-lowlevel/python3/amd64/limxsdk-*.whl   # aarch64/ on the onboard PC
 uv run python -c "import limxsdk.robot, limxsdk.datatypes; print('OK')"
 ```
+
+`limxsdk` depends on the CPU `onnxruntime`. If you also use the `onnx-gpu` extra, the two wheels
+share one package directory: reinstall `onnxruntime-gpu` on top as described under
+[ONNX runtime](#onnx-runtime).
 
 ### Address
 
@@ -395,16 +399,31 @@ package. It is not on PyPI and no Eden extra installs it: get it from RoboTera w
 ## Wuji Hand 1 and Hand 2
 
 `WujiHandDeployment` (`eden/extensions/deployment/wuji_hand.py`) is bound to `WujiHand1*` and
-`WujiHand2Beta2*`, left and right.
+`WujiHand2_2*`, left and right.
 
 ### Install
 
 - **Hand 1** needs `wujihandpy` (`pip install wujihandpy==1.5.1`, the version upstream pins).
-- **Hand 2** needs `wuji_sdk`, the `wuji` extra: `pip install "eden-world[wuji]"`, or
-  `uv sync --inexact --extra wuji` in a checkout. It is Linux-only (manylinux wheels for x86-64 and
+- **Hand 2** needs `wuji_sdk` 2026.11.23 or later, the `wuji` extra: `pip install "eden-world[wuji]"`,
+  or `uv sync --inexact --extra wuji` in a checkout. It is Linux-only (manylinux wheels for x86-64 and
   aarch64); elsewhere the extra installs nothing.
+- **Hand 2 firmware.** The deploy reads the firmware version at connect. It refuses a hand older than
+  3.1.0, which has no MIT_V2, and warns on 3.1.0, which predates the v3.1.1 release whose diagnostics
+  cover the device, the host connection, the finger bus and the joints. Both messages carry the update
+  steps. Update with the [Wuji CLI](https://github.com/wuji-technology/wuji-cli) over the same Ethernet
+  link:
 
-Both are imported at `connect`, so neither is needed to construct the backend or to run it against a
+    ```bash
+    curl -fsSL https://get.wuji.tech/cli | bash   # install `wuji`
+    wuji upgrade --check                          # current and latest firmware of every hand (read-only)
+    wuji upgrade --sn <SN>                        # flash the latest; asks before flashing
+    ```
+
+    Do not cut power or unplug the Ethernet cable while it flashes. The hand reboots by itself; wait for
+    its status light to return to white breathing before reconnecting. MIT_V2's gains reset to 0 on
+    that reboot, and the next connect writes them again.
+
+Both SDKs are imported at `connect`, so neither is needed to construct the backend or to run it against a
 simulator.
 
 !!! note "Wuji SDK telemetry"
@@ -417,20 +436,46 @@ simulator.
 - **Side and joint order come from the joint names.** Both SDKs speak 20 angles, finger-major and
   thumb first, the same for either hand. The backend maps `{right,left}_finger{1-5}_joint{1-4}`
   (Hand 1 and the `wuji-mjlab` task models) and `{r,l}_thumb_cmc_flex` … `{r,l}_pinky_dip`
-  (Hand2Beta2) onto that order, so a robot may declare its DOFs in any order. A robot outside those
+  (Hand 2) onto that order, so a robot may declare its DOFs in any order. A robot outside those
   classes must name its generation: `WujiHandDeployment.configure(hand="hand2")`.
-- **Gains are programmed once, at connect.** Hand 2 takes MIT `mit_kp` / `mit_kd` (one value, or a
-  pattern-keyed dict covering all 20) and a current limit `effort_limit_a` (default 1.0 A). Hand 1
-  runs its own position loop, so it refuses `deploy_kp_kd_scale` and gains; soften it with
-  `effort_limit_a` (default 0.5 A). Both refuse `--disable_joints`.
+- **Gains are programmed once, at connect.** Hand 2 runs MIT_V2, a joint-space PD loop that computes
+  `kp * (q_des - q) + kd * (dq_des - dq)` and clamps it to a torque limit, the same law as the
+  simulated joint PD actuator. It takes `kp` / `kd` in N·m/rad and N·m·s/rad (one value, or a
+  pattern-keyed dict covering all 20) and a torque limit in N·m, programmed with no conversion. The
+  legacy MIT mode, whose gains are in firmware units, is deprecated upstream and no longer supported.
 
-    !!! warning "Hand 2's default MIT gains are the simulation's"
-        Left unset, `mit_kp` / `mit_kd` default to the robot's `default_dofs_kp` / `default_dofs_kd`
-        times `deploy_kp_kd_scale`, which for `WujiHand2Beta2` are 50 / 5, simulation gains. The
-        hand's firmware ships with kp 3.0, kd 0.05, which is what
-        `examples/recipes/deployment/real_wuji_hand2.py` programs. Set them explicitly on real
-        hardware, and compare them with what your policy trained at: the deploy warns per slot when
-        the two differ.
+    Before writing the gains, the deploy refuses firmware older than 3.1.0 (see the firmware note above)
+    and a hand with fewer than 20 joints online, then disables the joints and selects MIT_V2: the hand stays in the mode the last
+    program left it in, and the effort limit is in A in legacy MIT and in N·m in Position and MIT_V2.
+    It reads the limits and gains back and refuses to enable the hand if a joint holds other values.
+    MIT_V2's gains reset to 0 when the hand reboots, so every connect writes and checks them. After
+    `enable()` it waits up to `connect_timeout_s` for every joint's status word to read Enabled, and
+    refuses the run on a timeout or a fault (a joint enabled with zero gains reports
+    `MitV2GainsUninitialized`, 0x2124). During the run a joint that leaves Enabled stops it. The
+    connect log names the firmware version. Hand 1 runs its own position loop, so it refuses
+    `deploy_kp_kd_scale` and gains; soften it with `effort_limit_a` (default 0.5 A). Both refuse
+    `--disable_joints`.
+
+    !!! note "Hand 2's defaults come from the robot options"
+        Left unset, `kp` / `kd` default to the robot's `default_dofs_kp` / `default_dofs_kd`
+        times `deploy_kp_kd_scale`, and the torque limit to the robot's `default_dofs_force_limits`,
+        the ceiling the policy trained with. For `WujiHand2_2` the gains are upstream pen spin's,
+        and the limits are 1.5 A through each motor's torque constant. An explicit `effort_limit_a`
+        replaces the limits with that current through each joint's `WujiHand2Actuator` spec in
+        `dofs_spec` (so it needs the specs), and the deploy warns per joint where the result differs
+        from the trained limit. The deploy reports the programmed gains in joint space and warns per
+        slot whose training gains differ.
+
+    !!! warning "A torque limit above 1.5 A through the motor is refused"
+        MIT_V2 programs a checkpoint's own gains and force limits, so the deploy refuses, before it
+        connects, a torque limit above 1.5 A times the torque constant of the motor in that SDK slot
+        (0.167 to 0.669 N·m), whether it comes from the robot's force limits or from `effort_limit_a`.
+        1.5 A is the highest current Wuji's own MIT_V2 configurations program (the "Base"
+        configuration of its best practices for firmware 3.1.0+); Wuji publishes no motor rating, and
+        the firmware clamps a higher limit to a per-joint ceiling it does not publish. A `config.json`
+        saved before the Wuji Hand 2 calibration (kp 50, kd 5, 5 N·m on every joint) is refused this
+        way: retrain such a checkpoint on `WujiHand2_2` before running it live. The deploy does not
+        clip the limit instead, which would run the policy at a torque it never trained with.
 
 - **Streaming.** `stream_mode="sync"` (default) interpolates `servo_hz` (default 200) sub-targets
   across each control period and blocks until the period's deadline, chained from the previous one,
@@ -440,7 +485,8 @@ simulator.
   spins faster than the control rate.
 - **Safety.** Lost joint feedback always stops the run (raising `DeployStop`): on Hand 2 a joint
   feed older than `stale_after_s` (default 0.5 s), on Hand 1 a position read that gets no answer
-  within it. A latched hardware fault stops it unless `stop_on_fault=False`. Both are checked
+  within it. So does a Hand 2 joint whose status word leaves Enabled after the connect. A latched
+  hardware fault stops it unless `stop_on_fault=False`. All are checked
   before every control tick (hold, INIT and policy alike) and before every waypoint of `ease_to`.
   `clip_targets_to_joint_limits` clamps every target to the built robot's range, `ease_to`
   included.

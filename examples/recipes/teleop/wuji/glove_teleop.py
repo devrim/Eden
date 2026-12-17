@@ -2,7 +2,7 @@
 
 ---
 tier: recipe
-capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2beta2]
+capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2_2]
 hardware: cpu
 optional_deps: [wuji]
 run: uv run python examples/recipes/teleop/wuji/glove_teleop.py
@@ -63,7 +63,7 @@ from eden.utils.devices.wuji import protocol as P
 from eden.utils.devices.wuji.glove import load_sdk
 
 FPS = 60.0
-PRESET_FOR_SIDE = {"right": "wuji_hand2beta2_right_dexpilot", "left": "wuji_hand2beta2_left_dexpilot"}
+PRESET_FOR_SIDE = {"right": "wuji_hand2_2_right_dexpilot", "left": "wuji_hand2_2_left_dexpilot"}
 # The operator's wrist, parked 25 cm to the left of the robot at the height the preset
 # spawns its hand root (0.2 m), so the two hands sit side by side.
 HAND_ORIGIN = np.array([0.0, 0.25, 0.2])

@@ -92,7 +92,7 @@ class IsGrasping(MetricTerm):
         ]
 
     def compute(self) -> torch.Tensor:
-        contact_info = self._entity.get_contacts(exclude_self_contact=True)
+        contact_info = self._entity.get_contacts(exclude_self_contact=True, is_padded=True)
         return parallel_jaw_is_grasping(
             self._entity,
             contact_info,

@@ -4,9 +4,9 @@ These have no dependency on the entity abstraction, so they live with the other
 math-only helpers (next to :mod:`eden.utils.pc`) and can be unit-tested without
 importing :mod:`eden.entities.rigid` and the entity stack behind it.
 
-Scaling note: the ``(B, C, n_a, n_b)`` broadcast in
-:func:`aggregate_grouped_contacts` is fine at link-level pair counts (≤ ~30 per
-side) but must become a ``scatter_add`` before geom-level use (~900 pairs).
+Scaling note: :func:`aggregate_grouped_contacts` sorts the contacts by link pair
+and sums each pair's run, so its memory and time grow with the number of contact
+slots (``B * C``) and not with the number of pairs.
 """
 
 from __future__ import annotations
@@ -165,33 +165,56 @@ def aggregate_grouped_contacts(
             "both sides would double-count each of its contacts into two output "
             "cells. For self-contact queries use RigidEntity.get_contacts(with_entity=<entity>)."
         )
-    la = link_a.unsqueeze(-1)  # (B, C, 1)
-    lb = link_b.unsqueeze(-1)  # (B, C, 1)
-    # Each match tensor below is (B, C, n_a) or (B, C, n_b); they combine into
-    # the full (B, C, n_a, n_b) pair mask via outer-AND on the membership axes.
-    a_in_self = (la == a_global.view(1, 1, -1)).unsqueeze(-1)  # (B, C, n_a, 1)
-    b_in_other = (lb == b_global.view(1, 1, -1)).unsqueeze(-2)  # (B, C, 1,  n_b)
-    a_in_other = (la == b_global.view(1, 1, -1)).unsqueeze(-2)  # (B, C, 1,  n_b)
-    b_in_self = (lb == a_global.view(1, 1, -1)).unsqueeze(-1)  # (B, C, n_a, 1)
-    pair_mask = (a_in_self & b_in_other) | (b_in_self & a_in_other)
-    pair_mask = pair_mask & valid_mask[..., None, None]  # (B, C, n_a, n_b)
+    num_envs, n_a, n_b = link_a.shape[0], a_global.numel(), b_global.numel()
+    num_pairs = n_a * n_b
+    device = position.device
+    sorted_a, sorted_b = a_global.to(torch.long).sort().values, b_global.to(torch.long).sort().values
+    link_a, link_b = link_a.to(torch.long), link_b.to(torch.long)  # Genesis returns int32
 
-    force_norm = force.norm(dim=-1)  # (B, C)
+    def rank(links: torch.Tensor, sorted_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Each link's position among ``sorted_ids`` (its first occurrence), and whether it is one of them."""
+        row = torch.searchsorted(sorted_ids, links).clamp(max=sorted_ids.numel() - 1)
+        return row, sorted_ids[row] == links
+
+    a_self, a_is_self = rank(link_a, sorted_a)
+    b_other, b_is_other = rank(link_b, sorted_b)
+    b_self, b_is_self = rank(link_b, sorted_a)
+    a_other, a_is_other = rank(link_a, sorted_b)
+    as_labelled = a_is_self & b_is_other & valid_mask
+    swapped = b_is_self & a_is_other & valid_mask
+    in_pair = as_labelled | swapped  # the groups are disjoint, so at most one of the two holds
+    # The (self, other) pair of each contact, flattened; a contact in no pair goes to a last bin that is dropped.
+    pair = torch.where(as_labelled, a_self * n_b + b_other, b_self * n_b + a_other)
+    pair = torch.where(in_pair, pair, num_pairs)
+
+    # Summed in float64, or float32 where the device has no float64 (MPS).
+    acc = torch.float32 if device.type == "mps" else torch.float64
+    zero = torch.zeros((), dtype=acc, device=device)
     # Select, never multiply by the mask: the padding rows past a env's real contacts carry whatever the solver's
-    # buffer held, NaN included, and NaN * 0 is NaN -- one stale slot would poison the whole pair's sum (a NaN reward
-    # while the thresholded contact flags, NaN > x being False, stay finite).
-    weight = torch.where(
-        pair_mask,
-        force_norm.unsqueeze(-1).unsqueeze(-1),
-        torch.zeros((), dtype=force_norm.dtype, device=force_norm.device),
-    )
-    weighted_pos = torch.where(
-        pair_mask.unsqueeze(-1),
-        position.unsqueeze(-2).unsqueeze(-2),
-        torch.zeros((), dtype=position.dtype, device=position.device),
-    )
-    weighted_pos_sum = (weighted_pos * weight.unsqueeze(-1)).sum(dim=1)  # (B, n_a, n_b, 3)
-    force_norm_sum = weight.sum(dim=1)  # (B, n_a, n_b)
+    # buffer held, NaN included, and NaN * 0 is NaN -- one stale slot would poison the sums (a NaN reward while the
+    # thresholded contact flags, NaN > x being False, stay finite).
+    weight = torch.where(in_pair, force.norm(dim=-1).to(acc), zero)  # (B, C)
+    weighted_pos = torch.where(in_pair[..., None], position.to(acc), zero) * weight[..., None]  # (B, C, 3)
+    values = torch.cat([weight[..., None], weighted_pos], dim=-1)  # (B, C, 4)
+
+    # Per-pair sums as differences of a running sum over the contacts sorted by pair. The memory is that of the
+    # contacts, whatever the number of pairs (a broadcast over every pair took 2.2 GB on Reorient at 4096 envs), and
+    # nothing is summed through atomics, so a CUDA-graph replay matches its eager run byte for byte. A non-finite
+    # contact in a pair (a diverged env) makes that env's later pairs non-finite too, hence invalid; padding slots
+    # never reach the sum.
+    order = torch.argsort(pair, dim=1, stable=True)
+    sorted_pair = pair.gather(1, order)
+    running = values.gather(1, order[..., None].expand(-1, -1, 4)).cumsum(dim=1)
+    running = torch.cat([torch.zeros_like(running[:, :1]), running], dim=1)  # (B, C + 1, 4)
+    pair_ids = torch.arange(num_pairs + 1, device=device).expand(num_envs, -1).contiguous()
+    bounds = torch.searchsorted(sorted_pair.contiguous(), pair_ids)[..., None].expand(-1, -1, 4)  # (B, P + 1, 4)
+    sums = running.gather(1, bounds[:, 1:]) - running.gather(1, bounds[:, :-1])  # (B, P, 4)
+    sums = sums.to(position.dtype).view(num_envs, n_a, n_b, 4)
+    # Back to the callers' order of the links (a duplicated link reads its first occurrence's sums).
+    rows_a = torch.searchsorted(sorted_a, a_global.to(torch.long))
+    rows_b = torch.searchsorted(sorted_b, b_global.to(torch.long))
+    sums = sums.index_select(1, rows_a).index_select(2, rows_b)
+    weighted_pos_sum, force_norm_sum = sums[..., 1:], sums[..., 0]
     valid = force_norm_sum > 0
     mean_pos = torch.where(
         valid.unsqueeze(-1),

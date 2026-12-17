@@ -31,6 +31,18 @@ The class an entry gets is chosen from its options (rigid, particle, FEM, terrai
         - resolve_link_ref_frame
         - LINK_REF_FRAMES
 
+### Step outputs after a state write
+
+What a force, acceleration or contact read returns in an env written since its last step: zero, or no contact,
+until that env steps again. The step-output getters of `RigidEntity` apply it; a term needs neither name below.
+
+::: eden.entities.step_outputs
+    options:
+      show_root_heading: false
+      members:
+        - last_step_read
+        - StepOutputStaleness
+
 ### Named DOF access
 
 `find_named_dofs(names)` returns a `DofSelection`: hand its `.columns` to tensors indexed in the entity's

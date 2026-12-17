@@ -145,7 +145,12 @@ _LEG_STYLE = {
 
 
 def _wuji_hand(side: str, prefix: str) -> tuple[Group, ...]:
-    """Finger groups of one Wuji Hand2 beta2: proximal (+abduction link), middle, distal (+tip) phalanges."""
+    """Finger groups of one Wuji Hand 2: proximal (+abduction link), middle, distal (+tip) phalanges.
+
+    The links fixed to these with no joint of their own (hand2_2's cover pads and fingertip sensor frames) are left
+    out: the retargeter puts their surface on the link they are fixed to, so the groups hold with the cover and
+    without it.
+    """
     groups = [
         ((f"{side}_thumb1",), (f"{prefix}_thumb_proximal", f"{prefix}_thumb_proximal_abd")),
         ((f"{side}_thumb2",), (f"{prefix}_thumb_middle",)),

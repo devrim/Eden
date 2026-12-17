@@ -108,7 +108,8 @@ The reacher task, abridged from
 the template every built-in task follows:
 
 ```python
-@TASK_REGISTRY.register(modifiers=(ReacherDifficultyMod,))  # adds `eden train --task reacher --difficulty hard`
+# adds `eden train --task reacher --difficulty hard`, and lists the task under `eden list --tag manipulation`
+@TASK_REGISTRY.register(modifiers=(ReacherDifficultyMod,), tags=("manipulation",))
 class ReacherConfig(EdenRLConfig):
     env_options: EnvOptions = EnvOptions(num_envs=4096, episode_length_s=9.0, sim_dt=0.01, sim_substeps=2, ...)
     scene_options: SceneOptions = en.scenes.Empty(robot=en.robots.Yam())
@@ -274,9 +275,9 @@ class ReacherConfig(EdenRLConfig):
 
 <div class="eden-card" markdown>
 
-![Two arms folding a towel](assets/readme/mochi_fold.webp)
+![Two arms folding a T-shirt in thirds on a kitchen table](assets/readme/mochi_fold_shirt.webp)
 
-**Cloth manipulation**: two arms fold a towel in half.
+**Cloth manipulation**: two arms fold a T-shirt in thirds.
 
 </div>
 
@@ -386,6 +387,8 @@ Eden builds on these open-source projects:
   reference environments for human motion priors.
 - [Holosoma](https://github.com/amazon-far/holosoma) and
   [InstinctLab](https://github.com/project-instinct/InstinctLab): reference end-to-end humanoid frameworks.
+- [project_superdex](https://github.com/facebookresearch/project_superdex): the original implementation of the Mochi
+  solver.
 
 ## Citation
 

@@ -188,6 +188,6 @@ class GripperTouching(RigMixin, MetricTerm):
     @shared_per_metric_pass
     def compute(self) -> torch.Tensor:
         contacts = self.resolve_entity(self._gripper_name).get_contacts(
-            with_entity=self.resolve_entity(self.object_name)
+            with_entity=self.resolve_entity(self.object_name), is_padded=True
         )
         return contacts["valid_mask"].any(dim=-1).float()

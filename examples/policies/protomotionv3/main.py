@@ -141,7 +141,13 @@ def main() -> None:
         action_options=ActionManagerOptions(**ProtoMotionV3Policy.action_options()),
         observation_options=ObservationManagerOptions(**ProtoMotionV3Policy.observation_options()),
         cameras_options=(
-            CamerasOptions(rec=CameraOptions(cam_fov=50.0, follow_entity_name="robot")) if args.record else None
+            CamerasOptions(
+                rec=CameraOptions(
+                    cam_pos=(3.0, 0.0, 1.6), cam_lookat=(0.0, 0.0, 0.9), cam_fov=50.0, follow_entity_name="robot"
+                )
+            )
+            if args.record
+            else None
         ),
         show_viewer=args.vis,
         eval_mode=True,

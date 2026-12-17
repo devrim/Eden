@@ -11,7 +11,7 @@
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/eden-world?period=total&units=ABBREVIATION&left_color=GREY&right_color=BLUE&left_text=downloads)](https://pepy.tech/projects/eden-world)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
-[![Genesis 1.4.7](https://img.shields.io/badge/genesis-1.4.7-ff69b4.svg)](https://github.com/Genesis-Embodied-AI/genesis-world/releases/tag/v1.4.7)
+[![Genesis 1.6.0](https://img.shields.io/badge/genesis-1.6.0-ff69b4.svg)](https://github.com/Genesis-Embodied-AI/genesis-world/releases/tag/v1.6.0)
 [![Docs](https://img.shields.io/badge/docs-online-brightgreen.svg)](https://embodied-ai-nexus.github.io/Eden)
 
 [Installation](#installation) · [Quick start](#quick-start) · [Gallery](#gallery) · [Documentation](https://embodied-ai-nexus.github.io/Eden) · [Citation](#citation)
@@ -27,10 +27,10 @@ run the same policy on a real robot.
 ## Highlights
 
 - **One typed config per task**: scene, MDP and learning runner in one Pydantic object; variants become CLI flags.
-- **245 composable MDP terms**, searchable with `eden terms --grep <text>`; any decorated function becomes a new term.
+- **247 composable MDP terms**, searchable with `eden terms --grep <text>`; any decorated function becomes a new term.
 - **47 robots and 11 composite rigs**: humanoids, quadrupeds, arms and dexterous hands.
-- **66 tasks**, from locomotion and piano to calligraphy, plus robosuite, LIBERO, SIMPLER and PolaRiS ports.
-- **Multi-physics**: every Genesis solver, plus Mochi for coupled rigid, cloth, soft-body and rod dynamics.
+- **67 tasks**, from locomotion and piano to calligraphy, plus robosuite, LIBERO, SIMPLER and PolaRiS ports.
+- **Multi-physics**: every Genesis solver, plus GPU Mochi for coupled rigid, cloth, soft-body and rod dynamics.
 - **Sensing and rendering**: RGB-D, lidar, tactile, IMU and audio; batched Gaussian-splat scenes and path tracing.
 - **Motion data and teleop**: retarget human motion, teleoperate, and record HDF5 or LeRobot datasets.
 - **Train and deploy**: rsl-rl, rl_games, skrl or SB3 on multi-GPU DDP, then `eden deploy` to hardware or MuJoCo.
@@ -87,7 +87,8 @@ eden export --task <task> --checkpoint model.pt             # ONNX / TorchScript
 ### A task is one config
 
 ```python
-@TASK_REGISTRY.register(modifiers=(ReacherDifficultyMod,))  # → eden train --task reacher --difficulty hard
+# → eden train --task reacher --difficulty hard; eden list --tag manipulation
+@TASK_REGISTRY.register(modifiers=(ReacherDifficultyMod,), tags=("manipulation",))
 class ReacherConfig(EdenRLConfig):
     env_options = EnvOptions(num_envs=4096, episode_length_s=9.0, sim_dt=0.01, ...)
     scene_options = en.scenes.Empty(robot=en.robots.Yam())
@@ -146,7 +147,7 @@ template every task follows.
   </tr>
   <tr>
     <td><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/mochi_wipe.webp" width="100%"><br><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/badges/rl.svg" alt="RL"><br><sub><b>Soft-body manipulation</b>: a trained policy wipes a bar with a foam sponge (1.5x)</sub></td>
-    <td><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/mochi_fold.webp" width="100%"><br><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/badges/scripted.svg" alt="Scripted"><br><sub><b>Cloth manipulation</b>: two arms fold a towel in half (3x)</sub></td>
+    <td><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/mochi_fold_shirt.webp" width="100%" alt="Two YAM arms fold a T-shirt in thirds on a kitchen table, path traced by Nyx"><br><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/badges/scripted.svg" alt="Scripted"><br><sub><b>Cloth manipulation</b>: two arms fold a T-shirt in thirds (6x)</sub></td>
     <td><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/mochi_route.webp" width="100%"><br><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/badges/scripted.svg" alt="Scripted"><br><sub><b>Cable routing</b>: a cable routed round two spools into a port (8x)</sub></td>
   </tr>
   <tr>
@@ -222,7 +223,7 @@ Eden builds on these open-source projects:
 - [ManiSkill](https://github.com/haosulab/ManiSkill): reference holistic environment for embodied agents.
 - [ProtoMotions](https://github.com/NVlabs/ProtoMotions) and [MimicKit](https://github.com/xbpeng/MimicKit): reference environments for human motion priors.
 - [Holosoma](https://github.com/amazon-far/holosoma) and [InstinctLab](https://github.com/project-instinct/InstinctLab): reference end-to-end humanoid frameworks.
-- [project_superdex](https://github.com/facebookresearch/project_superdex): original implementation of the Mochi solver.
+- [project_superdex](https://github.com/facebookresearch/project_superdex): original CPU implementation of the Mochi solver.
 
 ## Citation
 

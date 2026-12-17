@@ -1,4 +1,4 @@
-"""OliWuji = LimX Oli (hands stripped) + a Wuji Hand2 beta2 bolted to each wrist flange.
+"""OliWuji = LimX Oli (hands stripped) + a Wuji Hand 2 (hand2_2, with its cover) bolted to each wrist flange.
 
 A :class:`~eden.options.robots.composite.base.HumanoidOptions` rig: a humanoid root with two dexterous
 hands, rather than the one-arm-one-end-effector shape of
@@ -32,12 +32,12 @@ from pydantic import Field
 from eden.options.entities import RobotOptions
 from eden.options.robots.composite.base import COMPOSITE_ROBOT_REGISTRY, HumanoidOptions
 from eden.options.robots.limx_oli import OliNoHands
-from eden.options.robots.wuji_hand2beta2 import WujiHand2Beta2WithMount_L, WujiHand2Beta2WithMount_R
+from eden.options.robots.wuji_hand2_2 import WujiHand2_2_L, WujiHand2_2_R
 
 
 @COMPOSITE_ROBOT_REGISTRY.register()
 class OliWuji(HumanoidOptions):
-    """LimX Oli + two Wuji Hand2 beta2 hands, a 71-DOF bimanual humanoid (31 body + 2 x 20).
+    """LimX Oli + two Wuji Hand 2 (hand2_2) hands, a 71-DOF bimanual humanoid (31 body + 2 x 20).
 
     Added to a scene by name like any other entity; it expands into three — the humanoid
     under :attr:`~eden.options.robots.composite.base.HumanoidOptions.robot_name` plus a hand per
@@ -49,18 +49,19 @@ class OliWuji(HumanoidOptions):
     The rig exposes what a controller needs as shortcut properties over the sub-options, so
     the DOF lists and fingertip links cannot drift from the robot definitions::
 
-        JointPositionAction.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
+        ImplicitPDController.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
         DifferentialIKController.configure(entity_name=rig.robot_name, ee_link_name=rig.right_ee_link)
     """
 
     #: The hand-stripped variant, which carries the ``*_hand_mount`` flanges and a wrist inertial
-    #: recomputed for bare metal, so the arms carry the hands' real 0.69 kg each and no phantom payload.
+    #: recomputed for bare metal, so the arms carry the hands' real 0.78 kg each and no phantom payload.
     robot: RobotOptions = Field(default_factory=OliNoHands)
-    #: The ``WithMount`` flavours, whose root link *is* the flange plate. Free-base because a
-    #: welded child is posed by its parent link; no friction override, so a task that wants
-    #: grippier fingertips says so itself.
-    left_hand: RobotOptions = Field(default_factory=lambda: WujiHand2Beta2WithMount_L(is_fixed_base=False))
-    right_hand: RobotOptions = Field(default_factory=lambda: WujiHand2Beta2WithMount_R(is_fixed_base=False))
+    #: hand2_2 with Wuji's cover, rooted at the flange plate (``{r,l}_mount``). The presets' default
+    #: free base, because a welded child is posed by its parent link; no friction override, so a task
+    #: that wants grippier fingertips says so itself. ``WujiHand2_2Skeleton_*`` is the bare hand. The joints run
+    #: wuji-sim's dynamics, with zero friction loss and damping.
+    left_hand: RobotOptions = Field(default_factory=WujiHand2_2_L)
+    right_hand: RobotOptions = Field(default_factory=WujiHand2_2_R)
 
     #: The asset's own ``*_hand_mount`` links, not the parent ``*_wrist_roll_link`` — which is what
     #: makes the inherited ``mount_offset`` an identity rather than a re-derived number.
@@ -69,5 +70,5 @@ class OliWuji(HumanoidOptions):
 
     #: Fingertip links per hand, thumb-to-pinky; their centroid is the grasp point. Read off
     #: each hand's metadata, so swapping in a different hand means setting these to match.
-    left_grasp_links: list[str] = list(WujiHand2Beta2WithMount_L.metadata.target_hand_links)
-    right_grasp_links: list[str] = list(WujiHand2Beta2WithMount_R.metadata.target_hand_links)
+    left_grasp_links: list[str] = list(WujiHand2_2_L.metadata.target_hand_links)
+    right_grasp_links: list[str] = list(WujiHand2_2_R.metadata.target_hand_links)

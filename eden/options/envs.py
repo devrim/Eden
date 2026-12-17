@@ -23,31 +23,35 @@ class CudaGraphOptions(ConfigurableOptions):
     outside its own fields (another manager's term, a module global), which the graph replays as it was at
     capture.
 
-    Parameters
+    Attributes
     ----------
-    warmup_steps: int
+    warmup_steps : int
         Eager graded steps before the first capture. A term builds its lazy caches (index tensors, resolved
         link ids) on its first calls, and building one inside a capture is a host-to-device copy, which fails.
         These steps already read contacts padded, as the capture will, so a cache sized by the contact width
         fits it. Defaults to 2.
-    validation_steps: int
+    validation_steps : int
         How many replays after each capture are checked against an eager run of the same step. A validated
         replay runs the graph before the eager phase, which is what catches work a capture could not record (a
         kernel launched outside torch's stream), so at least one is required. Each costs about one eager graded
         phase plus a copy of the tensors the phase writes. Defaults to 3.
-    recapture_window: int
+    recapture_window : int
         The span, in graded steps, that ``max_recaptures_per_window`` counts re-captures over. Defaults to 100.
-    max_recaptures_per_window: int
+    max_recaptures_per_window : int
         Re-captures allowed within ``recapture_window`` steps; one more raises, naming what changed. A one-off
         change (a curriculum switching stage) re-captures once, but something that changes a baked-in value on
         nearly every step would re-capture and re-validate every step, which costs more than the eager phase.
         Defaults to 2.
+    require_cuda : bool
+        Raise at build when the env is not on a CUDA device. ``False`` runs the graded phase eagerly there, for a
+        task config that must also build on a CPU or Metal host. Defaults to True.
     """
 
     warmup_steps: PositiveInt = 2
     validation_steps: PositiveInt = 3
     recapture_window: PositiveInt = 100
     max_recaptures_per_window: NonNegativeInt = 2
+    require_cuda: bool = True
 
 
 class EnvOptions(ConfigurableOptions):
@@ -67,8 +71,10 @@ class EnvOptions(ConfigurableOptions):
         Whether to enable differentiable mode. Defaults to False.
     episode_length_s: float
         Length of the episode in seconds.
-    use_gjk_collision: bool
-        Whether to use GJK collision detection. Defaults to True. If False, MPR+GJK will be used.
+    use_gjk_collision: bool | None
+        Whether to use GJK for convex collision detection instead of MPR. ``None`` (default) lets Genesis pick:
+        MPR when ``requires_grad=False`` and GJK when ``requires_grad=True`` (MPR is not differentiable). Set
+        ``True`` to force GJK or ``False`` to force MPR.
     solver: Literal["newton", "cg"]
         Constraint solver (Newton or conjugate gradient).
     integrator: Literal["approximate_implicitfast", "implicitfast", "euler"]
@@ -130,11 +136,13 @@ class EnvOptions(ConfigurableOptions):
         is per geom like the torsional axis, from ``RigidMaterialOptions.friction_rolling`` or
         ``default_geoms_friction_rolling``. Defaults to False. Enable it when rolling resistance
         matters (e.g. a ball settling on a plane).
-    friction_cone: Literal["pyramidal", "elliptic"]
-        Shape of the friction cone. ``"pyramidal"`` (default) is robust and easy to solve;
-        ``"elliptic"`` is the exact isotropic cone, harder to solve but the only one that
-        supports ``contact_resolution="signorini"``. Unsupported with the noslip solver
-        (``noslip_iterations > 0``) or ``requires_grad``.
+    friction_cone: Literal["pyramidal", "elliptic"] | None
+        Shape of the friction cone. ``"pyramidal"`` is robust and easy to solve; ``"elliptic"``
+        is the exact isotropic cone, harder to solve but the only one that supports
+        ``contact_resolution="signorini"``. Unsupported with the noslip solver
+        (``noslip_iterations > 0``) or ``requires_grad``. Defaults to None, which Genesis
+        resolves to ``"elliptic"`` under ``contact_resolution="signorini"`` and to
+        ``"pyramidal"`` otherwise.
     contact_resolution: Literal["convex", "signorini"] | None
         How a contact's normal force and friction force are resolved against each other.
         ``"signorini"`` bounds friction against the normal force the contact has developed, so
@@ -218,7 +226,7 @@ class EnvOptions(ConfigurableOptions):
         Holosoma-style PPO runner that bootstraps from ``V(s_{t+1}^{phys})``
         instead of rsl_rl's ``V(s_t)`` proxy.
 
-    cuda_graph_options: CudaGraphOptions | None = None
+    cuda_graph_options : CudaGraphOptions | None, optional
         Replay the graded phase of ``RLEnvBase.step`` — ``metric_manager.compute``, the observation
         terms' ``post_physics_refresh``, ``termination_manager.compute`` and ``reward_manager.compute`` —
         from a CUDA graph instead of launching its kernels one by one; ``None`` (the default)
@@ -229,23 +237,24 @@ class EnvOptions(ConfigurableOptions):
         hundreds of small kernels, and on a host-bound step the launches are the cost: on BeyondMimic at
         4096 envs the phase takes ~3 ms of host time eagerly, against ~5 µs for the replay plus ~70 µs for
         the checks before it (see ``docs/guides/environments.md``). CUDA only (a CPU or Metal
-        backend raises at build), and only an ``RLEnvBase`` has a graded phase (any other env raises at
-        construction). A training-throughput switch: the replay commands (``eden inference``,
-        ``eden export``, ``eden deploy``) reset it in a run's config (see :attr:`training_only_fields`).
+        backend raises at build, or runs the phase eagerly with ``CudaGraphOptions(require_cuda=False)``),
+        and only an ``RLEnvBase`` has a graded phase (any other env raises at construction). A
+        training-throughput switch: the replay commands (``eden inference``, ``eden export``,
+        ``eden deploy``) reset it in a run's config (see :attr:`training_only_fields`).
 
-    coupler_options : gs.options.BaseCouplerOptions | None = None
+    coupler_options : gs.options.BaseCouplerOptions | None, optional
         The options configuring the coupler. Defaults to None (LegacyCouplerOptions).
 
-    fem_options: gs.options.FEMOptions | None = None
+    fem_options : gs.options.FEMOptions | None, optional
         The options configuring the fem_solver. Defaults to None.
-    mpm_options: gs.options.MPMOptions | None = None
+    mpm_options : gs.options.MPMOptions | None, optional
         The options configuring the mpm_solver. Defaults to None.
-    sph_options: gs.options.SPHOptions | None = None
+    sph_options : gs.options.SPHOptions | None, optional
         The options configuring the sph_solver. Defaults to None.
-    pbd_options: gs.options.PBDOptions | None = None
+    pbd_options : gs.options.PBDOptions | None, optional
         The options configuring the pbd_solver (Position-Based Dynamics: liquids,
         cloth, soft bodies, free particles). Defaults to None.
-    mochi_options: MochiOptions | None = None
+    mochi_options : MochiOptions | None, optional
         The options configuring the mochi_solver (Meta's implicit multi-physics solver:
         rigid/articulated bodies, tetrahedral solids, shells and rods in one Newton system
         with penalty contact). A scene with a Mochi entity may hold only Mochi and kinematic
@@ -261,7 +270,7 @@ class EnvOptions(ConfigurableOptions):
     decimation: int = 4
     requires_grad: bool = False
     episode_length_s: float = 20.0
-    use_gjk_collision: bool | None = True
+    use_gjk_collision: bool | None = None
     solver: Literal["newton", "cg"] = "newton"
     integrator: Literal["approximate_implicitfast", "implicitfast", "euler"] = "approximate_implicitfast"
     impratio: PositiveFloat | None = None
@@ -281,7 +290,7 @@ class EnvOptions(ConfigurableOptions):
     enable_multi_contact: bool = True
     enable_torsional_friction: bool = False
     enable_rolling_friction: bool = False
-    friction_cone: Literal["pyramidal", "elliptic"] = "pyramidal"
+    friction_cone: Literal["pyramidal", "elliptic"] | None = None
     contact_resolution: Literal["convex", "signorini"] | None = None
     noslip_iterations: int = 0
     use_hibernation: bool = False

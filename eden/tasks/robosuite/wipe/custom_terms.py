@@ -461,7 +461,7 @@ class ArmLinksInContact(RigMixin, MetricTerm):
 
     def compute(self) -> torch.Tensor:
         arm = self.resolve_entity(self._arm_name)
-        contacts = arm.get_contacts(with_entity=self.resolve_entity(self.other_name))
+        contacts = arm.get_contacts(with_entity=self.resolve_entity(self.other_name), is_padded=True)
         on_arm = torch.isin(contacts["link_a"], self._arm_links) | torch.isin(contacts["link_b"], self._arm_links)
         return (contacts["valid_mask"] & on_arm).any(dim=-1).float()
 
@@ -517,7 +517,7 @@ class GripperContactForce(RigMixin, MetricTerm):
         self._robot_links = torch.tensor(sorted(own), dtype=torch.long, device=self.device)
 
     def compute(self) -> torch.Tensor:
-        contacts = self.resolve_entity(self._gripper_name).get_contacts()
+        contacts = self.resolve_entity(self._gripper_name).get_contacts(is_padded=True)
         link_a, link_b, valid = contacts["link_a"], contacts["link_b"], contacts["valid_mask"]
         on_a = valid & torch.isin(link_a, self._gripper_links) & ~torch.isin(link_b, self._robot_links)
         on_b = valid & torch.isin(link_b, self._gripper_links) & ~torch.isin(link_a, self._robot_links)

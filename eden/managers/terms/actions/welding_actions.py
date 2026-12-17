@@ -186,7 +186,7 @@ class SuctionCupWelding(_WeldingBase):
         return 1
 
     def apply_actions(self) -> None:
-        contact_info = self._entity.get_contacts(exclude_self_contact=True)
+        contact_info = self._entity.get_contacts(exclude_self_contact=True, is_padded=True)
         link_a = contact_info["link_a"]
         link_b = contact_info["link_b"]
         valid_mask = contact_info["valid_mask"]
@@ -289,7 +289,7 @@ class ParallelJawWelding(_WeldingBase):
         # Only an env whose action is on and that holds no weld yet can weld this step.
         if not (self._processed_action & ~self._welded).any():
             return
-        contact_info = self._entity.get_contacts(exclude_self_contact=True)
+        contact_info = self._entity.get_contacts(exclude_self_contact=True, is_padded=True)
         link_a = contact_info["link_a"]
         link_b = contact_info["link_b"]
         valid_mask = contact_info["valid_mask"]

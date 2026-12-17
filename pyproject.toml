@@ -29,7 +29,7 @@ flashsac-git = [
 # The distribution, not the import name (`import eden`): PyPI's `eden` is an unrelated Kivy project. Runtime code
 # reads this as eden.utils.distribution.DISTRIBUTION_NAME, which tests/test_pyproject.py pins to it.
 name = "eden-world"
-version = "0.1.1"
+version = "0.1.3"
 description = "Eden: Embodied-AI Development Environments Nexus"
 readme = "README.md"
 # <3.14: Eden has not been run on Python 3.14. genesis-world admits it since 1.4.6 (`<3.15`), so widening this is
@@ -49,13 +49,17 @@ classifiers = [
 ]
 dependencies = [
   # A released version, never a git reference: PyPI rejects a direct reference in the published metadata, and
-  # .github/workflows/release.yml refuses to publish one. 1.4.7 is genesis-world commit 0a9e28ac (tag v1.4.7), the
-  # first release with the solver API Eden's engine addons build on; Eden does not run on 1.4.6.
-  "genesis-world==1.4.7",
+  # .github/workflows/release.yml refuses to publish one. 1.6.0 is genesis-world commit d944444e (tag v1.6.0),
+  # bringing DiffuseSurface with static/dynamic opacity modes (#4097), per-env get_contacts (#4089), solver
+  # vocabulary unification (#4051), rigid island/hibernation ownership (#4094), and GPU/CPU rigid speedups.
+  "genesis-world==1.6.0",
   "torch>=2.9.2",
   "torchvision>=0.19.0",
   "numpy>=1.26.4",
-  "wandb",
+  # <0.29: rsl-rl-lib 4.0.0 to 5.3.0, which the rsl-rl-lib>=3.0 pin admits, pass wandb.Settings(start_method=...),
+  # which wandb 0.29+ rejects, so a wandb-logged run fails at runner start. mediapipe 0.10.14's protobuf<5 used to
+  # hold every resolution at wandb 0.28 (0.29 needs protobuf>=5). Lift this with the rsl-rl-lib floor at 5.4.
+  "wandb<0.29",
   "scipy>=1.17.0",
   "strenum",
   "yourdfpy",
@@ -65,12 +69,6 @@ dependencies = [
   # URDF parser writes 11, so a scene holding both (an MJCF robot and a URDF gripper with a mimic joint) fails to
   # build with "inhomogeneous shape" in RigidSolver._init_equality_fields. Lift once Genesis pads eq_data.
   "mujoco>=3.3.6,<3.17",
-  # genesis-world imports matplotlib at module scope (`genesis/utils/hybrid.py`, reached from `import genesis`) but
-  # declares it only in its `dev` extra; `vtk` used to pull it in, and
-  # https://github.com/Genesis-Embodied-AI/Genesis/pull/3654 dropped `vtk`. Without this line a fresh install
-  # cannot `import genesis`. Drop it once genesis-world declares matplotlib itself.
-  # 3.7.3: the first release with CPython 3.12 wheels (older sdists fail to build).
-  "matplotlib>=3.7.3",
   # 0.26: offline `snapshot_download(local_dir=...)` resolves from the files already there; 0.25 raises
   # LocalEntryNotFoundError, which breaks every HF_HUB_OFFLINE run on fetched assets.
   "huggingface_hub>=0.26",
@@ -82,9 +80,9 @@ dependencies = [
   # recorder backend, and `eden lerobot convert` input. Prebuilt wheels bundle libhdf5; 3.11 is the first with
   # CPython 3.12 wheels.
   "h5py>=3.11.0",
-  # Deliberately spans both checkpoint layouts: 3.x saves one `model_state_dict`, 4.x/5.x
+  # Deliberately spans both checkpoint layouts: 3.x saves one `model_state_dict`, 4.x to 6.x
   # split it into `actor_state_dict`/`critic_state_dict`. Eden reads both — the legacy
-  # converter migrates a 3.x checkpoint into a 4.x/5.x runner (verified end to end against
+  # converter migrates a 3.x checkpoint into a 4.x to 6.x runner (verified end to end against
   # both real releases), and the version probes in `eden/envs/wrappers/rsl_rl_env.py` route
   # by structure. `run.json` records which version wrote a run so a cross-version replay
   # fails with a message naming both. The floor could be raised since migration works,
@@ -128,31 +126,23 @@ onnx-gpu = [
 ]
 # The Nyx renderer bridge (gs-nyx-plugin) reads the rigid solver's private state, so the plugin
 # and Genesis are a matched pair: each plugin release caps the Genesis minor it was built
-# against. Capped below 0.2 because that coupling has already broken once. No macOS
-# wheels exist, hence the platform gate.
+# against. Capped below 0.2 because that coupling has already broken once. gs-nyx 0.1.12 ships
+# macOS arm64 wheels for macOS 26 only, and the extra has not been tried on macOS, hence the
+# platform gate.
 #
-# The plugin floor is 0.1.10: 0.1.7 is the first release that admits the Genesis pin above
-# (`genesis-world >= 1.4.0, < 1.5.0`) and no longer reads `Scene.t` (removed in
-# https://github.com/Genesis-Embodied-AI/Genesis/pull/3237), and 0.1.10 renamed the deformable buffers that the
-# Mochi recipes' bridge (`examples/recipes/mochi/_nyx.py`) fills to `_deformable_{uvs,indices}_backend`.
-# It takes the tone mapper and exposure from a camera-profile file, which `NyxSplatEnvBase`
-# writes. The renderer floor is 0.1.6: 0.1.4 and 0.1.5 light surfaces from an
-# environment map with more energy than the map holds (a matte 0.25-albedo sphere renders
-# brighter than the sky), which washes out every scene with an env map.
+# The plugin floor is 0.1.13, the first release that admits genesis-world 1.6 (`~=1.6.0`): it reads
+# the solvers' visual data through the render context that 1.5.0 introduced
+# (https://github.com/Genesis-Embodied-AI/genesis-world/pull/3849). It pins `gs-nyx==0.1.12` and builds
+# its scene through `BridgeSceneDesc`, the name gs-nyx 0.1.10 gave `BridgeUpdateDesc`. The Mochi recipes' bridge
+# (`examples/recipes/mochi/_nyx.py`) patches the plugin's internals as of 0.1.12. The plugin takes the
+# tone mapper and exposure from a camera-profile file, which `NyxSplatEnvBase` writes.
 #
-# The renderer is capped below 0.1.10: it renamed `BridgeUpdateDesc` to `BridgeSceneDesc` and dropped
-# `NyxRenderer.allocate_scene_buffers`, which every plugin release so far (0.1.10 included) still calls, so the
-# first Nyx camera fails with an `AttributeError` at scene build. The plugin declares `gs-nyx >= 0.1.8` uncapped,
-# so without this cap pip resolves to the broken pair. Lift it with the plugin floor once a plugin release
-# targets `BridgeSceneDesc`.
-#
-# BUMPING GENESIS: every plugin release so far (0.1.7 - 0.1.10) declares `genesis-world < 1.5.0`,
-# and uv resolves ONE universal lockfile (`tool.uv.required-environments` below). Moving the pin
-# above to a 1.5 version therefore makes `uv sync` / `uv run` fail for every user, nyx or not,
-# until a plugin release admits it. Raise the plugin floor to that release in the same change.
+# The renderer floor is the release the plugin pins. Every earlier renderer is admitted only by plugin
+# releases capped below genesis-world 1.6, and 0.1.4 and 0.1.5 also light surfaces from an environment
+# map with more energy than the map holds (a matte 0.25-albedo sphere renders brighter than the sky).
 nyx = [
-  "gs-nyx>=0.1.6,<0.1.10; platform_system != 'Darwin'",
-  "gs-nyx-plugin>=0.1.10,<0.2; platform_system != 'Darwin'"
+  "gs-nyx>=0.1.12,<0.2; platform_system != 'Darwin'",
+  "gs-nyx-plugin>=0.1.13,<0.2; platform_system != 'Darwin'"
 ]
 # The rl_games PPO backend (`eden train --runner rl_games`). rsl_rl is a core
 # dependency because it is the default runner; rl_games is opt-in, and
@@ -223,7 +213,18 @@ sonic-viz = [
 # usage events to a third-party analytics host. Set `WUJI_TELEMETRY_DISABLE=1` in the
 # environment to turn it off; Eden does not set it for you.
 wuji = [
-  "wuji-sdk>=2026.8.17; sys_platform == 'linux'"
+  "wuji-sdk>=2026.11.23; sys_platform == 'linux'"
+]
+# LimX low-level SDK for the Oli deployment backend (`eden/extensions/deployment/limx_oli.py`).
+# 4.1.2 ships manylinux_2_29 wheels for x86_64 and aarch64 and no sdist; the only Windows wheel
+# is 4.1.0, and there is none for macOS. As with `wuji`, the Linux marker keeps the universal
+# lockfile resolvable on the darwin-arm64 and win32-AMD64 `required-environments`; elsewhere
+# the extra installs nothing and the backend raises its install hint at connect.
+# limxsdk depends on the CPU `onnxruntime`, which shares its package directory with
+# `onnxruntime-gpu`: combined with the `onnx-gpu` extra, reinstall the GPU wheel last (the ONNX
+# runtime section of docs/guides/deployment-hardware.md).
+limx = [
+  "limxsdk>=4.1.2; sys_platform == 'linux'"
 ]
 vis = [
   "plyfile",
@@ -283,15 +284,9 @@ flashsac = [
 ]
 dex-retargeter-example = [
   "nlopt",
-  # mediapipe 0.10.15+ removed the legacy `python.solutions` API the upstream
-  # single-hand detector relies on; 0.10.14 is the newest wheel that ships
-  # `mp.solutions.hands`/`drawing_utils` for Python 3.12.
-  # The `python_version` marker is load-bearing: 0.10.14 publishes wheels only up to
-  # cp312 and no sdist, and `tool.uv.required-environments` below demands every
-  # Python split (3.13 included) stay installable, so without it `uv sync` / `uv run`
-  # is unsatisfiable for everyone on uv >= 0.13. On 3.13 the extra skips mediapipe and
-  # the hand-detector example fails at `import mediapipe`.
-  "mediapipe==0.10.14; python_version < '3.13'",
+  # The example hand detector runs MediaPipe's Tasks API (HandLandmarker); PyPI serves no 0.x release any more.
+  # 1.3.0 ships py3-none wheels for every required environment, so no python_version marker is needed.
+  "mediapipe==1.3.0",
   "opencv-python",
   "tyro"
 ]
@@ -392,7 +387,7 @@ include = [
 [tool.uv]
 # pymeshlab<2025.7: pinned for compatibility with the [soma-retargeter] extra; newer pymeshlab
 # wheels conflict with py-soma-x's transitive expectations. Harmless when the extra isn't installed.
-# trimesh[easy]>=5.0.0,<6: genesis-world 1.4.7 requires trimesh>=5.0.0, while eden-soma-retargeter
+# trimesh[easy]>=5.0.0,<6: genesis-world 1.5.0 requires trimesh>=5.0.0, while eden-soma-retargeter
 # 0.4.0 pins trimesh==4.11.3, which makes the universal resolution unsatisfiable for every user.
 # soma_retargeter itself never imports trimesh; py-soma-x's `soma` only loads OBJ meshes with it
 # (`process=False`) and queries their closest points. On the 11 OBJ files of the `nvidia/soma-x`

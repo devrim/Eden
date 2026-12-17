@@ -3,7 +3,7 @@
 Twenty-DOF anthropomorphic hand from Wuji Technology (5 fingers x 4 DOF) with a silicone
 pad on the thumb -- the ``hand/body-with-soft`` package, i.e. the hand the upstream
 in-hand cube-reorientation RL task (``wuji-technology/wuji-mjlab``) is built around. The
-successor generation is :mod:`eden.options.robots.wuji_hand2beta2`; the two are different
+successor generation is :mod:`eden.options.robots.wuji_hand2_2`; the two are different
 hands, not variants (different link names, joint names and kinematics).
 
 Two collision flavours per side:
@@ -124,8 +124,7 @@ class _WujiHand1(RobotOptions):
 
     # Joint effort limits, matching both the URDF ``<limit effort>`` and the MJCF
     # ``actuatorfrcrange``. Left at the hardware spec deliberately: the upstream RL task
-    # normalizes its torque penalty by these, so widening them (as
-    # ``wuji_hand2beta2`` does for teleop responsiveness) would silently rescale that
+    # normalizes its torque penalty by these, so widening them would silently rescale that
     # reward term.
     default_dofs_force_limits: dict[str, float] = {
         ".*_finger1_joint1": 0.4452,
@@ -193,7 +192,7 @@ class WujiHand1_R(_WujiHand1):
     # the fingertip frames sit at positive z (fingers extend along URDF +Z) and positive
     # flexion displaces the fingertips along URDF +X (the palm normal). Both hold for
     # BOTH chiralities here, because the left URDF mirrors about the XZ plane, which
-    # leaves the palm normal on +X. (Contrast wuji_hand2beta2, whose mirror flips
+    # leaves the palm normal on +X. (Contrast wuji_hand2_2, whose mirror flips
     # ``front``.) Pinned in ``tests/options/robots/test_wuji_hand1.py``.
 
     dofs_name: list[str] = _sided(_DOFS_NAME_TEMPLATE, "right")

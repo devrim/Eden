@@ -58,12 +58,13 @@ seams are the ones any hosted solver meets:
 | `SceneOptions` declares every solver's options and fills their unset `dt` / `gravity` from `SimOptions` | the options class (`MochiOptions`) lives in Eden; `install_mochi_solver` copies the unset values from `scene.options.sim` |
 | `Simulator.add_entity` hands an entity spec to the solver its class maps to (`Simulator._solvers_by_spec_cls`, looked up along the MRO), filled at construction | the Mochi specs (`MochiRigidSpec`, `MochiSoftSpec` in `eden/engine/solvers/mochi/specs.py`) are mapped to the solver on that scene's simulator |
 | `Scene.add_entity` resolves a material to the spec of a Genesis solver (`MochiRigid` to `gs.entities.Rigid`) and picks a surface's defaults from a closed `isinstance` chain on the spec | the scene's `add_entity` is bound to route Mochi materials and specs to `add_mochi_entity`, which sets the defaults and calls `Simulator.add_entity` |
-| the rasterizer draws the solvers it names; Genesis places visual geoms in its own forward kinematics | `on_fem` / `update_fem` / `_rigid_solvers` are bound on the scene's rasterizer context, and the solver places its visual geoms itself at the end of each scene step (the pipelined step's kinematics place them at every substep) |
+| every renderer reads the scene's render context, where each solver registers the scoped context recorded for its class (`ScopedRenderContext[SolverClass]`, looked up along the MRO) | nothing is bound: `MochiScopedRenderContext` (`eden/engine/solvers/mochi/mochi_solver.py`) is recorded for `MochiSolver`, poses the visual geoms of its rigid bodies from their links as the kinematic solver's context does, and hands the deformable surfaces over as dynamic meshes |
+| the change log tracks the arrays a solver registers and refreshes the derived ones as they are read (`genesis.engine.state_change`) | `MochiSolver.build` registers its own structs once they exist; the soft vertex positions declare `change=StateChange.GEOMETRY`, so a write of them redraws the surfaces |
 | `Simulator.get_state` / `reset` / `destroy` and the checkpoints take the solvers whose declared data holds their whole state (`is_checkpointable`), and `destroy` frees the arrays that data lists | nothing is bound: `MochiSolver.data` yields every array of its structs, each field of which carries its `DataKind` (`eden/engine/solvers/mochi/data.py`), so the simulator saves, restores and frees it as it does the rigid solver |
 | the scene serializer names a material class by its bare `__name__` | a material extending an upstream one takes a name of its own (`MochiRigid`, not `Rigid`), or every rigid scene of the process would load back with it; `scene.export`, `save_checkpoint`, `start_recording` and pickling are bound to raise, since Genesis rebuilds a scene from any of them without the hosted solver |
 
-The ray tracer and the batch renderer have no such seam (their per-solver code is inline), so
-`install_mochi_solver` refuses a scene that renders with either. Each binding is a seam upstream could open for any
+The ray tracer and the batch renderer read the same render context, but Eden has checked the MochiSolver's shapes
+against the rasterizer only, so `install_mochi_solver` refuses a scene that renders with either. Each binding is a seam upstream could open for any
 third-party solver: a solver registry, material dispatch by method resolution order, surface defaults owned by the
 material, renderers that iterate the active solvers, and a serializer that tells namesakes apart.
 
@@ -97,30 +98,39 @@ Genesis reads them off `__orig_bases__`, so the parameterization is the registra
 
 ```python
 class MySensor(SimpleSensor[MyOptions, MyContext, MyMetadata]):
+    _anchor_entity_cls = frozenset({None, RigidEntity})  # what it may be attached to; None admits a static sensor
+    def __init__(self, options): ...          # takes the options alone, and calls super().__init__(options) first
     def build(self): ...                      # resolve handles, grow per-class metadata
     def _get_return_format(self): ...         # read() shape; runs at construction
     @classmethod
     def _update_raw_data(cls, ctx, meta, raw_data_T): ...   # per step, batched over all instances
 ```
 
-Six things to know before you write one:
+Seven things to know before you write one:
 
 - **`_get_return_format()` runs during `__init__`, not `build()`.** The read cache is sized from it, so anything the
   shape depends on has to be resolvable at construction. Eden creates entities before sensors, so resolving names
   against the scene is fine (see `ActuationAudioSensor._resolve_dofs`).
 - **The per-step hooks are classmethods.** One call updates every instance of the class, which is why per-instance
   state goes in the shared *metadata* (grown one column per sensor in `build()`) and not on `self`.
-- **`entity_idx` is not final at construction.** Eden injects it in `eden.entities.sensor.Sensor.pre_build`, from
-  `SensorOptions.attach_entity_name`. A `model_post_init` validator that requires `entity_idx >= 0` would reject every
-  declarative config. Validate it in the options' `_validate(sim)`, which `scene.add_sensor` calls after
-  Eden's injection and before constructing the sensor, and name `attach_entity_name` in the error: that is the knob
-  the caller set. Genesis' `RigidEntitySensorOptionsMixin` already does this for a sensor bound to a whole entity.
+- **The attachment is not in the options.** `eden.entities.sensor.Sensor.pre_build` resolves
+  `SensorOptions.attach_entity_name` / `attach_link_name` into an anchor (the entity, or one of its links) and calls
+  `scene.add_sensor(anchor, options)`. The constructor reads it back as `self.entity` / `self.link` once
+  `super().__init__(options)` returns; the deprecated `entity_idx` / `link_idx_local` fields stay at their defaults.
+  `_anchor_entity_cls` decides which anchors Genesis accepts. A sensor that needs an entity but tolerates the static
+  default checks `self.entity is None` in its constructor and names `attach_entity_name` in the error: that is the
+  knob the caller set. The options have no `_validate(sim)` hook any more; scene-wide checks (a material name that
+  must exist) go in the constructor too, through `self._manager.sim`.
+- **A whole-entity sensor refuses a link anchor.** An entity anchor stands for its base link, so `self.link_idx` is
+  the base link's index unless `attach_link_name` named another one. A sensor that voices a whole entity
+  (`ActuationAudio`, `PianoAudio`) raises when `self.link_idx != self.entity.base_link.idx` rather than ignore the
+  link.
 - **A link-attached sensor must use Genesis' attachment mixins.** Subclass `KinematicSensorMixin` (or
   `RigidSensorMixin`) and mix `KinematicSensorMetadataMixin` into the metadata, as `SpatialAudioSensor` does. Eden's
   `Sensor.get_pos()` / `get_quat()` / `set_pos_offset()` read the `offsets_pos` / `offsets_quat` those mixins
   maintain, so a sensor that resolves its own link breaks all three, and gets `pos_offset` wrong unless it rotates it
   into the link's frame. Conversely, an options base brings fields with it: if the sensor has no use for an inherited
-  one (`ActuationAudio` ignores `link_idx_local`), refuse a non-default value in `_validate` rather than drop it.
+  one (`ActuationAudio` ignores `euler_offset`), refuse a non-default value in `model_post_init` rather than drop it.
 - **A `build()` override calls `super().build()` first.** The base build marks the sensor built, which its guarded
   accessors read.
 - **Use a `SharedSensorContext` for anything scene-level**, as the next section explains.

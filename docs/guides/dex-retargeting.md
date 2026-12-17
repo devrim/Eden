@@ -18,7 +18,7 @@ flowchart LR
 
     ```bash
     uv sync --inexact --extra dex-retargeter           # the library: nlopt
-    uv sync --inexact --extra dex-retargeter-example   # + mediapipe 0.10.14, opencv-python, tyro for the scripts
+    uv sync --inexact --extra dex-retargeter-example   # + mediapipe 1.3.0, opencv-python, tyro for the scripts
     ```
 
 === "pip"
@@ -28,8 +28,8 @@ flowchart LR
     pip install 'eden-world[dex-retargeter-example]'
     ```
 
-`mediapipe` is pinned to 0.10.14 because later releases removed the legacy `solutions` API the example hand
-detector uses. Importing `eden.extensions.retargeting` or the preset module does not import `nlopt`; only importing
+The example hand detector runs MediaPipe's Tasks API (`HandLandmarker`) and downloads its model,
+`hand_landmarker.task` (7.8 MB), into Eden's cache on first use. Importing `eden.extensions.retargeting` or the preset module does not import `nlopt`; only importing
 `DexRetargeter` itself does.
 
 ## Pick an optimizer
@@ -53,8 +53,8 @@ A preset pairs robot options with retargeter options. The ones that ship, in
 | `xhand1_right_dexpilot` | `XHand1_R` | `dexpilot`, `scaling_factor=1.5`, `low_pass_alpha=0.2` |
 | `xhand1_right_vector` | `XHand1_R` | `vector` from MediaPipe's wrist and fingertip indices, `scaling_factor=1.5` |
 | `xhand1_right_position` | `XHand1_R` | `position` on MANO keypoint indices, no smoothing |
-| `wuji_hand2beta2_right_dexpilot` | `WujiHand2Beta2_R` | `dexpilot`, `scaling_factor=1.05` (the hand is human-sized) |
-| `wuji_hand2beta2_left_dexpilot` | `WujiHand2Beta2_L` | as above, left hand |
+| `wuji_hand2_2_right_dexpilot` | `WujiHand2_2_R(with_mount=False)` | `dexpilot`, `scaling_factor=1.05` (the hand is human-sized); hand2_2 with its cover, rooted at `r_wrist` |
+| `wuji_hand2_2_left_dexpilot` | `WujiHand2_2_L(with_mount=False)` | as above, left hand |
 
 Each preset's robot is a fixed-base hand at `default_root_pos=(0.0, 0.0, 0.2)`. Build a one-env scene with it and
 construct the retargeter against the entity by name:
@@ -230,7 +230,7 @@ CLI, its name to `POSITION_PRESET_NAMES` if it is a position preset.
 | `dex_ycb_position_retargeting.py` | DexYCB clips → `retargeted_<label>.npz` next to each clip, which `DexYCBDataset(retargeted_label=...)` loads as a `robot` key |
 
 The Wuji Glove recipes (`examples/recipes/teleop/wuji/`) drive a Wuji hand through the
-`wuji_hand2beta2_*_dexpilot` presets; see [Teleoperation](teleoperation.md).
+`wuji_hand2_2_*_dexpilot` presets; see [Teleoperation](teleoperation.md).
 
 ## See also
 

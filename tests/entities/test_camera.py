@@ -27,8 +27,9 @@ from eden.entities.camera import (
 )
 from eden.entities.camera_overlays import BackgroundImageComposite, PlanePaintOverlay, SplatComposite
 from eden.envs.base import EnvBase
-from eden.options import BoxOptions, EnvOptions, PlaneOptions, SceneOptions
+from eden.options import BoxOptions, EntityOptions, EnvOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
+from eden.options.materials import RigidMaterialOptions
 from eden.options.robots import FrankaEmikaPanda
 from eden.utils.configs import EdenConfig
 from tests.support.envs import build_env
@@ -181,6 +182,54 @@ def test_attached_camera_rides_its_link_with_the_offset(env):
     link_pos, link_quat = link.get_pos(relative=False).reshape(3), link.get_quat(relative=False).reshape(4)
     expected = link_pos + transform_by_quat(torch.tensor([0.5, 0.0, 0.5], device=env.device), link_quat)
     torch.testing.assert_close(cam.get_pos().reshape(3), expected, atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("num_envs", [1, 2], ids=["one_env", "per_env_poses"])
+def test_a_following_camera_keeps_cam_pos_from_the_default_root_pose(tmp_path, num_envs):
+    """The offset is measured from the default root pose, which differs from the morph pose Genesis builds.
+
+    The root body sits 0.8 m up in the file, as the G1 pelvis does (0.793 m), so the base stands at 1.3 m during
+    scene.build() and at 0.5 m after it. A camera following from the first renders 0.8 m below cam_pos. With two
+    envs rendered separately the camera is batched, one pose per env, as on the batch renderer, and each env's
+    camera follows its own body.
+    """
+    body = tmp_path / "offset_root.xml"
+    body.write_text(
+        '<mujoco model="offset_root"><worldbody><body name="root" pos="0 0 0.8"><freejoint/>'
+        '<geom type="box" size="0.1 0.1 0.1"/></body></worldbody></mujoco>'
+    )
+    env = _build_or_skip(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=num_envs, env_separate_rigid=num_envs > 1),
+            scene_options=SceneOptions(
+                body=EntityOptions(
+                    file=str(body),
+                    default_root_pos=(0.0, 0.0, 0.5),
+                    material=RigidMaterialOptions(gravity_compensation=1.0),  # stays where it is put
+                )
+            ),
+            cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, debug=True, follow_entity_name="body")),
+        )
+    )
+    try:
+        cam, entity = env.cameras["cam"], env.entities["body"]
+        cam_pos = torch.tensor(LOOK["cam_pos"], device=env.device).expand(num_envs, 3)
+        # Genesis moves a following camera when the step's first render syncs the scene, as in a recording loop.
+        env.step()
+        cam.render_rgb()
+        torch.testing.assert_close(cam.get_pos().reshape(num_envs, 3), cam_pos, atol=1e-4, rtol=0)
+
+        start = entity.get_pos(relative=False).reshape(num_envs, 3)
+        shift = torch.tensor([[1.0, -0.5, 0.25], [-0.5, 1.0, 0.1]], device=env.device)[:num_envs]
+        entity.set_pos(start + shift)
+        env.step()
+        cam.render_rgb()
+        torch.testing.assert_close(
+            entity.get_pos(relative=False).reshape(num_envs, 3), start + shift, atol=1e-4, rtol=0
+        )
+        torch.testing.assert_close(cam.get_pos().reshape(num_envs, 3), cam_pos + shift, atol=1e-4, rtol=0)
+    finally:
+        env.destroy()
 
 
 @pytest.mark.parametrize(
@@ -430,6 +479,48 @@ def test_a_camera_built_outside_an_env_is_named_by_its_uid():
     camera = Camera(None, CameraOptions())
     assert camera.display_name == f"(uid {camera._uid})"
     assert Camera(None, CameraOptions(), key="wrist").display_name == "'wrist'"
+
+
+def test_a_genesis_sensor_camera_that_follows_is_refused_at_build():
+    """A Genesis camera sensor moves only by attaching to a link, so it would render from cam_pos all run."""
+    env = EnvBase.from_config(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=1),
+            scene_options=SceneOptions(cube=BoxOptions(size=(0.2, 0.2, 0.2))),
+            cameras_options=CamerasOptions(
+                rec=CameraOptions(**LOOK, follow_entity_name="cube", sensor_options=RasterizerCameraOptions())
+            ),
+        ),
+        show_viewer=False,
+    )
+    try:
+        with pytest.raises(
+            ValueError,
+            match=r"(?s)Camera 'rec' sets follow_entity_name='cube' on a RasterizerCameraSensor.*remove sensor_options",
+        ):
+            env.build()
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        (
+            {"follow_entity_name": "cube", "attach_entity_name": "cube"},
+            r"sets follow_entity_name='cube' and \['attach_entity_name'\]; a camera either follows",
+        ),
+        (
+            {"attach_entity_name": "cube", "attach_link_name": "box_baselink"},
+            r"sets attach_entity_name='cube' but not \['attach_offset', 'attach_quat'\]",
+        ),
+    ],
+    ids=["follow_and_attach", "attach_missing_fields"],
+)
+def test_follow_and_attach_fields_are_checked_at_construction(fields, match):
+    """Raised, not asserted, so the check holds under ``python -O``."""
+    with pytest.raises(ValueError, match=match):
+        Camera(None, CameraOptions(**fields), key="rec")
 
 
 def test_a_splat_composite_on_a_sensor_camera_is_refused_at_construction(env):
@@ -884,3 +975,174 @@ def test_resolved_fov_comes_from_the_intrinsic_when_one_is_given():
     intrinsic = np.array([[300.0, 0.0, 160.0], [0.0, 250.0, 120.0], [0.0, 0.0, 1.0]])
     expected = math.degrees(2 * math.atan(120.0 / 250.0))
     assert resolved_cam_fov(CameraOptions(cam_fov=42.0, cam_intrinsic=intrinsic)) == pytest.approx(expected)
+
+
+def test_fisheye_and_thin_lens_camera_options_validate_fast():
+    """``CameraOptions.lens`` resolves ``model='fisheye'`` for a ``FisheyeLens`` and refuses conflicting settings."""
+    fisheye_lens = gs.options.FisheyeLens.equidistant(RES, 180.0)
+    thin_lens = gs.options.ThinLens(aperture=2.8)
+
+    opts = CameraOptions(lens=fisheye_lens)
+    assert opts.model == "fisheye" and opts.lens == fisheye_lens
+
+    thin_opts = CameraOptions(lens=thin_lens)
+    assert thin_opts.model == "pinhole" and thin_opts.lens == thin_lens
+
+    with pytest.raises(ValueError, match="FisheyeLens applies to model='fisheye'"):
+        CameraOptions(model="pinhole", lens=fisheye_lens)
+    with pytest.raises(ValueError, match="comes from its lens"):
+        CameraOptions(cam_fov=90.0, lens=fisheye_lens)
+    with pytest.raises(ValueError, match="cam_intrinsic cannot be combined"):
+        CameraOptions(cam_intrinsic=np.eye(3), lens=fisheye_lens)
+    with pytest.raises(ValueError, match="ThinLens applies to model='pinhole'"):
+        CameraOptions(model="fisheye", lens=thin_lens)
+    with pytest.raises(ValueError, match="deprecated model='thinlens'"):
+        CameraOptions(model="thinlens", lens=thin_lens)
+    with pytest.raises(ValueError, match="cam_aperture cannot be combined"):
+        CameraOptions(cam_aperture=4.0, lens=thin_lens)
+
+
+def test_fisheye_cameras_build_and_render_on_both_backends(tmp_path):
+    """Equidistant and calibrated ``FisheyeLens`` cameras build and render on both legacy and sensor backends,
+    ``cam_fov`` reaches ``RasterizerCameraOptions`` past Genesis 1.5.1's post-init default, and serialized reloads
+    preserve ``sensor_options.model``.
+    """
+    lens = gs.options.FisheyeLens.equidistant(RES, 180.0)
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=1, sim_dt=0.005, decimation=4),
+        scene_options=SceneOptions(
+            floor=PlaneOptions(),
+            cube=BoxOptions(size=(0.2, 0.2, 0.2), default_root_pos=(0.0, 0.0, 0.5)),
+        ),
+        cameras_options=CamerasOptions(
+            equidistant=CameraOptions(**LOOK, model="fisheye", cam_fov=200.0, debug=True),
+            calibrated=CameraOptions(**LOOK, lens=lens, debug=True),
+            sensor_fov=CameraOptions(**LOOK, cam_fov=45.0, sensor_options=RasterizerCameraOptions()),
+            sensor_own_fov=CameraOptions(**LOOK, cam_fov=45.0, sensor_options=RasterizerCameraOptions(fov=72.0)),
+            sensor_equidistant=CameraOptions(
+                **LOOK, model="fisheye", cam_fov=200.0, sensor_options=RasterizerCameraOptions()
+            ),
+            sensor_own_fisheye=CameraOptions(
+                **LOOK, sensor_options=RasterizerCameraOptions(model="fisheye", fov=200.0)
+            ),
+            sensor_own_lens=CameraOptions(**LOOK, sensor_options=RasterizerCameraOptions(lens=lens)),
+            sensor_forwarded_lens=CameraOptions(**LOOK, lens=lens, sensor_options=RasterizerCameraOptions()),
+        ),
+    )
+    env = _build_or_skip(config)
+    try:
+        for name in (
+            "equidistant",
+            "calibrated",
+            "sensor_fov",
+            "sensor_own_fov",
+            "sensor_equidistant",
+            "sensor_own_fisheye",
+            "sensor_own_lens",
+            "sensor_forwarded_lens",
+        ):
+            rgb = env.cameras[name].render_rgb()
+            assert rgb.shape[-3:] == (RES[1], RES[0], 3), (name, rgb.shape)
+        assert env.cameras["sensor_fov"]._sensor._options.fov == pytest.approx(45.0)
+        assert env.cameras["sensor_own_fov"]._sensor._options.fov == pytest.approx(72.0)
+        assert env.cameras["sensor_equidistant"]._sensor._options.model == "fisheye"
+        assert env.cameras["sensor_equidistant"]._sensor._options.fov == pytest.approx(200.0)
+        assert env.cameras["sensor_own_fisheye"]._sensor._options.model == "fisheye"
+        assert env.cameras["sensor_own_fisheye"]._sensor._options.fov == pytest.approx(200.0)
+        # Calibrated sensor cameras must keep fov=None rather than inheriting CameraOptions.cam_fov
+        assert env.cameras["sensor_own_lens"]._sensor._options.fov is None
+        assert env.cameras["sensor_forwarded_lens"]._sensor._options.fov is None
+        assert env.cameras["sensor_forwarded_lens"]._sensor._options.lens == lens
+    finally:
+        env.destroy()
+
+    # Round-trip through JSON: serialized default `model="pinhole"` on CameraOptions must not overwrite
+    # `sensor_options.model="fisheye"` on load.
+    path = tmp_path / "fisheye.json"
+    reload_cfg = EdenConfig(
+        env_options=EnvOptions(num_envs=1, sim_dt=0.005, decimation=4),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(
+            sensor_own_fisheye=CameraOptions(
+                **LOOK, sensor_options=RasterizerCameraOptions(model="fisheye", fov=200.0, res=RES)
+            ),
+            calibrated=CameraOptions(**LOOK, lens=lens, debug=True),
+        ),
+    )
+    reload_cfg.save_as_json(str(path), lock_config=False)
+    reloaded = EdenConfig.load_from_file(str(path))
+    env2 = _build_or_skip(reloaded)
+    try:
+        assert env2.cameras["sensor_own_fisheye"]._sensor._options.model == "fisheye"
+        assert env2.cameras["sensor_own_fisheye"]._sensor._options.fov == pytest.approx(200.0)
+        assert env2.cameras["calibrated"].model == "fisheye"
+    finally:
+        env2.destroy()
+
+
+@pytest.mark.parametrize(
+    ("make_options", "match"),
+    [
+        (
+            lambda: CameraOptions(
+                **LOOK, lens=gs.options.ThinLens(aperture=2.8), sensor_options=RasterizerCameraOptions()
+            ),
+            "only supports FisheyeLens",
+        ),
+        (
+            lambda: CameraOptions(
+                **LOOK,
+                lens=gs.options.FisheyeLens.equidistant(RES, 180.0),
+                sensor_options=RasterizerCameraOptions(fov=90.0),
+            ),
+            "conflicts with RasterizerCameraOptions.fov=90.0",
+        ),
+        (
+            lambda: CameraOptions(**LOOK, model="thinlens", sensor_options=RasterizerCameraOptions()),
+            r"model='thinlens' is not supported on RasterizerCameraOptions",
+        ),
+        (
+            lambda: CameraOptions(**LOOK, model="fisheye", sensor_options=RaytracerCameraOptions()),
+            r"model='fisheye' is not supported on RaytracerCameraOptions",
+        ),
+    ],
+    ids=[
+        "thin_lens_on_rasterizer_sensor",
+        "fisheye_lens_with_explicit_sensor_fov",
+        "thinlens_model_on_rasterizer_sensor",
+        "fisheye_model_on_raytracer_sensor",
+    ],
+)
+def test_sensor_camera_rejects_incompatible_lens_options_at_build(make_options, match):
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(cam=make_options()),
+    )
+    with pytest.raises(ValueError, match=match):
+        build_env(config)
+
+
+def test_legacy_thinlens_camera_translates_to_pinhole_with_thin_lens(monkeypatch):
+    """Legacy ``model='thinlens'`` + ``cam_aperture`` translates to ``model='pinhole', lens=ThinLens(...)`` cleanly."""
+    warnings_logged: list[str] = []
+    original_warning = gs.logger.warning
+
+    def record_warning(msg, *args, **kwargs):
+        warnings_logged.append(str(msg))
+        return original_warning(msg, *args, **kwargs)
+
+    monkeypatch.setattr(gs.logger, "warning", record_warning)
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, model="thinlens", cam_aperture=4.0)),
+    )
+    env = _build_or_skip(config)
+    try:
+        cam = env.cameras["cam"]._cam
+        assert isinstance(cam.lens, gs.options.ThinLens)
+        assert cam.lens.aperture == pytest.approx(4.0)
+        assert not any("thinlens" in w or "aperture" in w for w in warnings_logged), warnings_logged
+    finally:
+        env.destroy()

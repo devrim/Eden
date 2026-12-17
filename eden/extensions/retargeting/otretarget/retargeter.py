@@ -46,6 +46,7 @@ from eden.extensions.retargeting.otretarget.capsules import build_link_capsules
 from eden.extensions.retargeting.otretarget.channels import Channel, MeshChannel, PlaneChannel
 from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
 from eden.extensions.retargeting.otretarget.probes import (
+    covered,
     sample_human_probes,
     sample_object_probes,
     sample_rig_probes,
@@ -303,7 +304,12 @@ class OTRetargeter(RetargetingBase):
     hand_entity_names : list[str]
         Entities welded below ``entity_name`` (e.g. ``["left_hand", "right_hand"]``) that form one rig with it.
     correspondences : list
-        ``[[human parts...], [robot links...]]`` groups; one transport plan per group (Sec. III-B).
+        ``[[human parts...], [robot links...]]`` groups; one transport plan per group (Sec. III-B). Links fixed to
+        one another within an entity form a rigid body (``RigKinematics.link_rigid_root``). A link of a body that
+        no option names hands its probes to the nearest link above it in the body that is named, else to the body's
+        root, as a URDF loader merging fixed links would have put them. An MJCF keeps such bodies as links (a hand
+        cover's pads, a fingertip sensor frame), so a group lists the hand's own links and holds the same whether
+        the hand has a cover or not.
     style_links : dict[str, str]
         ``{robot link: human joint}`` tracked by the style cost; the first entry is the rig root.
     human_root_joint : str
@@ -317,9 +323,14 @@ class OTRetargeter(RetargetingBase):
     min_probes_per_link : int
         Floor on probes per link or human part.
     probe_exclude_links : list[str]
-        Link regexes that carry no probes.
+        Link regexes that carry no probes. A matched link's parts (links fixed to it that hand it their surface, see
+        ``correspondences``) carry none either, and a matched part takes its own surface off the link it is fixed to.
     use_visual_mesh : bool
         Sample robot probes and fit capsules on visual meshes.
+    cover_reach : float
+        (m) How far out along a link's surface normal another link of its rigid body may sit and still bury the
+        surface there, so that it carries no probes: a phalanx under its sleeve, the sleeve's inner face (2-6 mm
+        on hand2_2's cover), a palm against its mount plate.
     object_solid_voxel : float
         Voxel size (m) at which an object mesh whose winding-number sign is not reliable is closed into a solid
         before its distance field is baked (:func:`~.channels.watertight_solid`); 0 keeps every scan.
@@ -346,8 +357,10 @@ class OTRetargeter(RetargetingBase):
     object_interaction_scale : float
         Multiplier of those weights for object probes (4).
     link_weights : dict[str, float]
-        Per-link ``f_l`` (default 1): ``{regex: weight}`` over the rig's link names, first match wins; each regex must
-        match a link. An object's ``f_l`` is its :attr:`InteractionObject.weight`.
+        Per-link ``f_l`` (default 1): ``{regex: weight}`` over the rig's link names, first match wins; each entry must
+        weigh some probe, so be the first to match a link that carries probes (a fixed part whose surface goes to its
+        parent carries none, see ``correspondences``, nor does a link with no geometry). An object's ``f_l`` is its
+        :attr:`InteractionObject.weight`.
     style_pos_weight, style_rot_weight : float
         ``lambda_pos`` and ``lambda_rot`` (the paper does not publish them).
     style_link_weights : dict[str, float]
@@ -370,7 +383,8 @@ class OTRetargeter(RetargetingBase):
     self_collision_activation : float
         Capsule pairs with clearance below this get a row.
     self_collision_exclude : list
-        ``[regex_a, regex_b]`` link-name pairs left out of self-collision (both orders).
+        ``[regex_a, regex_b]`` link-name pairs left out of self-collision (both orders). A part fixed to a link (see
+        ``correspondences``) matches by its own name or by that link's.
     capsule_radius_quantile : float
         Radius quantile of the capsule fits.
     joint_velocity_limit : float
@@ -422,6 +436,7 @@ class OTRetargeter(RetargetingBase):
     min_probes_per_link: int = 24
     probe_exclude_links: list[str] = []
     use_visual_mesh: bool = True
+    cover_reach: float = 0.01
 
     object_solid_voxel: float = 0.004
     sdf_resolution: float = 0.01
@@ -549,10 +564,35 @@ class OTRetargeter(RetargetingBase):
         self._tpose_link_pos, self._tpose_link_rot = kin.link_poses()
 
         # -- robot probes ------------------------------------------------------
-        self.robot_probes = sample_rig_probes(
-            kin, self.robot_probe_density, self.min_probes_per_link, self.probe_exclude_links, self.use_visual_mesh
+        # The rig's rigid bodies, and in each the link that carries each link's surface (see ``correspondences``).
+        self._rigid_root = kin.link_rigid_root
+        self.surface_carrier = surface_carrier = self._surface_carriers()
+        excluded = {
+            li for li, name in enumerate(kin.link_names) if any(re.fullmatch(p, name) for p in self.probe_exclude_links)
+        }
+        # ``probe_exclude_links`` strips a matched link's whole surface, the parts fixed to it included, and a matched
+        # part's own surface from the link it is fixed to.
+        exclude_names = [
+            name for li, name in enumerate(kin.link_names) if li in excluded or int(surface_carrier[li]) in excluded
+        ]
+        probes = sample_rig_probes(
+            kin,
+            self.robot_probe_density,
+            self.min_probes_per_link,
+            [re.escape(name) for name in exclude_names],
+            self.use_visual_mesh,
         )
+        # A rigid body's surface is what faces out: a probe facing another of the body's links within ``cover_reach``
+        # (a phalanx under its sleeve, the sleeve's inner face over the phalanx, a palm against its mount plate) is
+        # none.
+        self._body_covers = self._body_covers_of_links()
+        keep = np.ones(len(probes), dtype=bool)
+        for li in self._body_covers:
+            own = np.flatnonzero(probes.carrier == li)
+            keep[own[self.buried(li, probes.local[own], probes.normals[own])]] = False
+        self.robot_probes = probes.subset(keep).moved_to(surface_carrier, self._tpose_link_pos, self._tpose_link_rot)
         self._probe_labels = [kin.link_names[c] for c in self.robot_probes.carrier]
+        self._refuse_idle_link_weights()
         # Non-penetration rows on one probe per voxel, the voxel shrunk to an eighth of a small link's extent:
         # at 1 cm a 2-4 cm phalanx keeps a handful of rows and a thin pole slips in between them.
         local, carrier = self.robot_probes.local, self.robot_probes.carrier
@@ -571,6 +611,8 @@ class OTRetargeter(RetargetingBase):
                 geoms = links[name].vgeoms if self.use_visual_mesh else links[name].geoms
                 if len(geoms) == 0:
                     continue
+                # A link that hands its surface up keeps a capsule of its own (folded into its carrier's, a few
+                # millimetres of cover would thicken a whole palm), filtered like its carrier: ``link_body`` below.
                 mesh = get_link_mesh(links[name], use_visual_mesh=self.use_visual_mesh)
                 if mesh.area > 1e-8:
                     pts[li] = sample_surface(mesh, 20000.0, 64, seed=li)[0]
@@ -585,6 +627,12 @@ class OTRetargeter(RetargetingBase):
                 radius_quantile=self.capsule_radius_quantile,
                 link_names=list(kin.link_names),
                 exclude=[tuple(pair) for pair in self.self_collision_exclude],
+                # A cover pad is filtered like the link it is fixed to, and a pair the asset itself never lets collide
+                # is not checked: the simulator skips it too, so a retargeted pose meets the contacts it will be
+                # tracked against. hand2_2's covered MJCF excludes most cover-piece and sensor-pad pairs, overlapping
+                # or not, which leaves its self-contact to the bare links under the cover.
+                link_body=surface_carrier,
+                excluded_pairs=kin.link_contact_exclusions,
             )
 
         # -- limits ------------------------------------------------------------
@@ -644,6 +692,7 @@ class OTRetargeter(RetargetingBase):
             "reweight_every": (self.reweight_every >= 1, ">= 1"),
             "collision_margin": (self.collision_margin >= 0, ">= 0"),
             "collision_spacing": (self.collision_spacing > 0, "> 0"),
+            "cover_reach": (self.cover_reach >= 0, ">= 0"),
             "penetration_slack": (self.penetration_slack >= 0, ">= 0"),
             "root_speed_slack": (self.root_speed_slack >= 0, ">= 0"),
             "witness_lateral_cap": (self.witness_lateral_cap >= 1, ">= 1"),
@@ -696,6 +745,119 @@ class OTRetargeter(RetargetingBase):
         if len(group) != 2:
             raise ValueError(f"OTRetargeter: correspondence {group!r} must be [[human parts...], [robot links...]].")
         return tuple(group[0]), tuple(group[1])
+
+    def _named_links(self) -> set[str]:
+        """The rig links named outright: in the correspondence groups, ``style_links`` and the add-on options.
+
+        The regex options (``link_weights``, ``probe_exclude_links``, the densities) select links and do not count.
+        """
+        links = set(self.kin.link_names)
+        named = {link for group in self.correspondences for link in self._group(group)[1]} | set(self.style_links)
+
+        def collect(value) -> None:
+            if isinstance(value, str):
+                if value in links:
+                    named.add(value)
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    collect(key)
+                    collect(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    collect(item)
+
+        collect(self.addons)
+        return named
+
+    def _to_root(self, li: int) -> tuple[np.ndarray, np.ndarray]:
+        """``(R, t)`` taking link ``li``'s frame to its rigid body's root's (fixed, so read at the T-pose)."""
+        c = int(self._rigid_root[li])
+        rot_c, rot_l = self._tpose_link_rot[c], self._tpose_link_rot[li]
+        return rot_c.T @ rot_l, rot_c.T @ (self._tpose_link_pos[li] - self._tpose_link_pos[c])
+
+    def _body_covers_of_links(self) -> dict[int, trimesh.Trimesh]:
+        """``{rig link: mesh}`` per link of a rigid body: the body's other links, in the body root's frame.
+
+        A rigid body is the links fixed to one another within an entity (``RigKinematics.link_rigid_root``), named
+        or not: naming a part gives it probes of its own but leaves it as bolted on as before. A link alone is no
+        body and gets no entry.
+        """
+        kin, root = self.kin, self._rigid_root
+        links = {link.name: link for ent in kin.entities for link in ent.links}
+        meshes: dict[int, trimesh.Trimesh] = {}
+        for li, name in enumerate(kin.link_names):
+            geoms = links[name].vgeoms if self.use_visual_mesh else links[name].geoms
+            if len(geoms) == 0:
+                continue
+            mesh = get_link_mesh(links[name], use_visual_mesh=self.use_visual_mesh)
+            rot, offset = self._to_root(li)
+            meshes[li] = trimesh.Trimesh(
+                np.asarray(mesh.vertices) @ rot.T + offset, np.asarray(mesh.faces), process=False
+            )
+        bodies: dict[int, list[int]] = {}
+        for li in meshes:
+            bodies.setdefault(int(root[li]), []).append(li)
+        return {
+            li: trimesh.util.concatenate([meshes[other] for other in members if other != li])
+            for members in bodies.values()
+            if len(members) > 1
+            for li in members
+        }
+
+    def buried(self, li: int, points: np.ndarray, normals: np.ndarray) -> np.ndarray:
+        """``(N,)`` whether surface points of rig link ``li`` (``(N, 3)`` in its frame, with outward unit normals)
+        face another link of its rigid body within ``cover_reach``: surface nothing can touch, which carries no
+        probes.
+        """
+        cover = self._body_covers.get(li)
+        if cover is None:
+            return np.zeros(len(points), dtype=bool)
+        rot, offset = self._to_root(li)
+        return covered(points @ rot.T + offset, normals @ rot.T, cover, self.cover_reach)
+
+    def _refuse_idle_link_weights(self) -> None:
+        """Raise for a ``link_weights`` entry that weighs no probe, saying why for each link it matches.
+
+        A weight lands on the probes a link carries, and only where the entry is the first to match the link.
+        """
+        kin, carrier = self.kin, self.surface_carrier
+        probed = set(np.unique(self.robot_probes.carrier).tolist())
+        patterns = list(self.link_weights)
+        for k, pattern in enumerate(patterns):
+            matched = [li for li, name in enumerate(kin.link_names) if re.fullmatch(pattern, name)]
+            first = [li for li in matched if not any(re.fullmatch(p, kin.link_names[li]) for p in patterns[:k])]
+            if any(li in probed for li in first):
+                continue
+            reasons = []
+            for li in matched[:8]:
+                name = kin.link_names[li]
+                earlier = next((p for p in patterns[:k] if re.fullmatch(p, name)), None)
+                if earlier is not None:
+                    reasons.append(f"{name} (entry {earlier!r} weighs it first)")
+                elif int(carrier[li]) != li:
+                    reasons.append(f"{name} (fixed to {kin.link_names[int(carrier[li])]}, which carries its surface)")
+                else:
+                    reasons.append(f"{name} (no surface: no geometry, or probe_exclude_links)")
+            more = f" and {len(matched) - 8} more" if len(matched) > 8 else ""
+            raise ValueError(
+                f"OTRetargeter: link_weights entry {pattern!r} weighs no probe: {', '.join(reasons)}{more}. Point it "
+                f"at the links that carry the surface (a fixed part's is on the link it is fixed to), or drop it."
+            )
+
+    def _surface_carriers(self) -> np.ndarray:
+        """``(L,)`` per rig link, the link whose probes and capsule carry its surface.
+
+        Within its rigid body, a link that no option names hands its surface up, link by link, to the first link
+        that is named or is the body's root; every other link carries its own.
+        """
+        kin, named, root = self.kin, self._named_links(), self._rigid_root
+        carrier = np.arange(len(kin.link_names))
+        for li in range(len(carrier)):
+            c = li
+            while c != root[c] and kin.link_names[c] not in named:
+                c = int(kin.link_parent[c])
+            carrier[li] = c
+        return carrier
 
     def _q_index(self, joint: str) -> int:
         return self.kin.n_base_q + self.kin.var_names.index(joint) - self.kin.n_base_v

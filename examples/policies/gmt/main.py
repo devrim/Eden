@@ -67,7 +67,9 @@ def main():
         action_options=ActionManagerOptions(**GMTPolicy.action_options()),
         observation_options=ObservationManagerOptions(**GMTPolicy.observation_options()),
         cameras_options=CamerasOptions(
-            rec=CameraOptions(cam_fov=50.0, follow_entity_name="robot"),
+            rec=CameraOptions(
+                cam_pos=(3.0, 0.0, 1.6), cam_lookat=(0.0, 0.0, 0.9), cam_fov=50.0, follow_entity_name="robot"
+            ),
         )
         if args.record
         else None,

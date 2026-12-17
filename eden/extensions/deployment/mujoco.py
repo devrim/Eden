@@ -45,6 +45,7 @@ from eden.extensions.deployment.utils.mujoco_scene import (
     kinematic_markers,
     marker_poses,
     read_floor,
+    robot_asset,
     say_floor_caveat,
 )
 from eden.extensions.deployment.utils.mujoco_sim import (
@@ -280,7 +281,7 @@ class MujocoDeployment(DeploymentBase):
     # -- lifecycle ---------------------------------------------------------
 
     def _eden_asset(self) -> str:
-        return self.robot_options.fetch_asset()
+        return robot_asset(self.robot_options)
 
     def _resolve_asset(self) -> str:
         """Pick the MuJoCo model file per ``mjcf_path`` / ``mjcf_source`` (see class docstring)."""

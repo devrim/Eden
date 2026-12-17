@@ -38,11 +38,13 @@ ignoring the lever arm of a rotating body; radiation is a point source at the se
 """
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any, NamedTuple
 
 import genesis as gs
 import quadrants as qd
 import torch
+from genesis.engine.entities.rigid_entity import RigidEntity
+from genesis.engine.render_context import Points, Shape
 from genesis.engine.sensors.base_sensor import (
     RigidSensorMetadataMixin,
     RigidSensorMixin,
@@ -51,28 +53,29 @@ from genesis.engine.sensors.base_sensor import (
 )
 from genesis.engine.solvers.rigid.collider.collider import Collider
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
+from genesis.engine.state_change import StateChange
 from genesis.options.sensors.options import RigidSensorOptionsMixin, SimpleSensorOptions
 from genesis.typing import PositiveInt
-from genesis.utils.misc import concat_with_tensor, tensor_to_array
+from genesis.utils.misc import concat_with_tensor
 from pydantic import Field
 
 import eden as en
 from eden.engine._surface import require_members
 from eden.engine.sensors.audio import AudioContext, AudioSource
 
-if TYPE_CHECKING:
-    from genesis.engine.simulator import Simulator
-    from genesis.engine.sensors.sensor_manager import SensorManager
-    from genesis.ext.pyrender.mesh import Mesh
-    from genesis.vis.rasterizer_context import RasterizerContext
-
 require_members(
     __name__,
     {
-        # `_validate` is the hook `scene.add_sensor` runs, overridden here: a rename would leave the override dead
-        RigidSensorOptionsMixin: ("_validate",),
-        SimpleSensor: ("_update_raw_data", "_get_return_format", "_get_cache_dtype", "build", "_draw_debug"),
-        RigidSensorMixin: ("_register_link", "set_pos_offset"),
+        # `_anchor_entity_cls` is the attribute the base constructor checks the anchor against, overridden here
+        SimpleSensor: (
+            "_update_raw_data",
+            "_get_return_format",
+            "_get_cache_dtype",
+            "build",
+            "_update_markers",
+            "_anchor_entity_cls",
+        ),
+        RigidSensorMixin: ("_register_link", "set_pos_offset", "link"),
         RigidSolver: ("get_links_vel", "get_links_ang"),
         Collider: ("get_contacts",),
     },
@@ -273,12 +276,12 @@ class ContactAudio(RigidSensorOptionsMixin["ContactAudioSensor"], SimpleSensorOp
     The same block is registered with the scene's audio registry, radiating from the link (plus ``pos_offset``),
     so any :class:`~eden.engine.sensors.spatial_audio.SpatialAudio` microphone hears it.
 
+    Attach it to the link whose contacts it voices: ``attach_entity_name`` and ``attach_link_name`` on the enclosing
+    eden ``SensorOptions`` (the entity alone stands for its base link), or ``link.add_sensor(ContactAudio(...))`` in
+    Genesis. A static sensor raises.
+
     Parameters
     ----------
-    entity_idx : int
-        Global entity index of the body carrying the sensor. Required; Eden fills it from ``attach_entity_name``.
-    link_idx_local : int
-        Local index of the link whose contacts are voiced. Eden fills it from ``attach_link_name``.
     pos_offset : array-like[float, float, float]
         Where on the link the sound radiates from, in the link's frame.
     euler_offset : array-like[float, float, float]
@@ -355,26 +358,6 @@ class ContactAudio(RigidSensorOptionsMixin["ContactAudioSensor"], SimpleSensorOp
                     f"ContactAudio {name} has {n_freqs} modes but n_modes={self.n_modes}, so the last "
                     f"{n_freqs - self.n_modes} would never sound. Raise `n_modes` or drop them."
                 )
-
-    def _validate(self, sim: "Simulator"):
-        """Require a link to listen on, and that every named material exists in the scene.
-
-        Runs in ``scene.add_sensor``, after Eden has injected ``entity_idx`` / ``link_idx_local``. Entities are
-        all added before any sensor, so a name that does not resolve here never will.
-
-        Parameters
-        ----------
-        sim : Simulator
-            The simulator of the scene the sensor is being added to.
-        """
-        if self.entity_idx < 0:
-            gs.raise_exception(
-                "ContactAudio needs the link whose contacts it voices, but entity_idx is still -1. Set "
-                "`attach_entity_name` (and usually `attach_link_name`) on the enclosing eden SensorOptions."
-            )
-        super()._validate(sim)
-        for key in self.properties:
-            _material_links(sim.entities, key)
 
 
 class ContactVoice(AudioSource):
@@ -580,7 +563,8 @@ class ContactVoice(AudioSource):
         sensor_links = self._metadata.links_idx.long()  # (S,)
 
         # --- 1) Contact drivers, constant over the block, aggregated per sensor link.
-        contacts = solver.collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True)
+        # Read only, so shared with the other readers of this step rather than cloned (as Genesis' contact sensors do)
+        contacts = solver.collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True, copy=None)
         force, normal = contacts["force"], contacts["normal"]  # (B, C, 3)
         link_a, link_b = contacts["link_a"].long(), contacts["link_b"].long()  # (B, C), -1 where padded
         n_contacts = link_a.shape[-1]
@@ -720,16 +704,21 @@ class ContactAudioSensor(
     :meth:`~eden.engine.sensors.audio.AudioContext.update`. This sensor only copies the result into its read cache.
     """
 
-    def __init__(
-        self,
-        options: ContactAudio,
-        idx: int,
-        shared_context: AudioContext,
-        shared_metadata: ContactAudioSensorMetadata,
-        manager: "SensorManager",
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
-        self.debug_object: "Mesh | None" = None
+    _anchor_entity_cls = frozenset({None, RigidEntity})
+
+    def __init__(self, options: ContactAudio):
+        """Require a link to listen on, and that every named material exists in the scene.
+
+        Entities are all added before any sensor, so a name that does not resolve here never will.
+        """
+        super().__init__(options)
+        if self.entity is None:
+            gs.raise_exception(
+                "ContactAudio needs the link whose contacts it voices, and it was added as a static sensor. Set "
+                "`attach_entity_name` (and usually `attach_link_name`) on the enclosing eden SensorOptions."
+            )
+        for key in options.properties:
+            _material_links(self._manager.sim.entities, key)
 
     def build(self):
         """Create the class's voice if this is its first sensor, and add this sensor's column to it."""
@@ -776,21 +765,32 @@ class ContactAudioSensor(
         block = shared_metadata.voice.block  # (B, n_sensors, K)
         raw_data_T[:] = block.permute(1, 2, 0).reshape(-1, block.shape[0])
 
-    def _draw_debug(self, context: "RasterizerContext"):
-        """Draw a sphere at the link whose radius grows with the loudness of the last block.
+    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Points]:
+        """A sphere at the link whose radius grows with the loudness of the last block.
+
+        One radius serves every environment, so it follows the loudest of ``envs_idx``; the marker is remade at each
+        call for it, since a ``Points`` marker's radius is fixed.
 
         Parameters
         ----------
-        context : RasterizerContext
-            The viewer context to draw into.
+        markers : tuple[Shape, ...]
+            The marker the last call returned, none at the first call.
+        envs_idx : torch.Tensor | None
+            The environments to write, ``None`` in a scene without parallel environments.
         """
-        env_idx = context.rendered_envs_idx[0] if self._manager.sim.n_envs > 0 else None
-        pos = tensor_to_array(self._link.get_pos(env_idx).reshape((3,)))
-        amp = float(self.read(env_idx).reshape(-1).abs().max())
-
-        if self.debug_object is not None:
-            context.clear_debug_object(self.debug_object)
-            self.debug_object = None
-        self.debug_object = context.draw_debug_sphere(
-            pos=pos, radius=0.01 + min(amp, 1.0) * 0.05, color=(1.0, 0.3, 0.0, 0.6)
+        amp = float(self.read(envs_idx).abs().max())
+        pos = (
+            markers[0].pos
+            if markers
+            else torch.zeros((self._manager.n_envs_, 1, 3), dtype=gs.tc_float, device=gs.device)
+        )
+        pos[envs_idx] = self.link.get_pos(envs_idx, relative=False)[..., None, :]
+        return (
+            Points(
+                pos,
+                0.01 + min(amp, 1.0) * 0.05,
+                (1.0, 0.3, 0.0, 0.6),
+                is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
+                invalidated_by={self.link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+            ),
         )

@@ -30,6 +30,17 @@ def f64(tensor) -> np.ndarray:
     return tensor.detach().cpu().double().numpy()
 
 
+def robot_asset(options: RobotOptions) -> str:
+    """The local model file of a robot as the env built it.
+
+    A robot whose family derives the file Genesis loads (``resolve_runtime_file``: the Wuji Hand 2 hand2_2 drops its
+    mount plate there with ``with_mount=False``) is loaded from that file, so MuJoCo has the same bodies; any other
+    robot from its fetched ``file``.
+    """
+    runtime = options.resolve_runtime_file()
+    return options.fetch_asset() if runtime == options.file else runtime
+
+
 def is_kinematic(options) -> bool:
     """Whether a scene entity is kinematic: moved by the env (a goal marker), never simulated, no contacts."""
     return isinstance(getattr(options, "material", None), KinematicMaterialOptions)
@@ -234,7 +245,7 @@ def rig_parts(rig: CompositeEntityOptions, parts: dict[str, EnvPart]) -> list[Ri
         options, sim = part.options, part.sim
         # The asset's own root body, which is what the rig attaches -- not necessarily the env
         # entity's base link (Genesis gives an MJCF a world link of its own at the origin).
-        pos, quat = link_pose(sim, root_body_name(options.fetch_asset()))
+        pos, quat = link_pose(sim, root_body_name(robot_asset(options)))
         parent = parent_body = None
         if name in attachments:
             parent, parent_body = attachments[name][0], attachments[name][1]
@@ -256,7 +267,7 @@ def rig_parts(rig: CompositeEntityOptions, parts: dict[str, EnvPart]) -> list[Ri
         described.append(
             RigPart(
                 name=name,
-                asset_path=options.fetch_asset(),
+                asset_path=robot_asset(options),
                 dofs_name=list(part.dofs_name),
                 pos=f64(pos),
                 quat=f64(quat),

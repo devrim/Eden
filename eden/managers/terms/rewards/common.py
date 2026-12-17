@@ -92,7 +92,7 @@ def self_collision_cost(
 ) -> torch.Tensor:
     """Penalize self collisions."""
     entity: Entity = env.get_entity(entity_name)
-    contacts = entity.get_contacts(with_entity=entity, exclude_self_contact=False)
+    contacts = entity.get_contacts(with_entity=entity, exclude_self_contact=False, is_padded=True)
     return contacts["valid_mask"].sum(dim=1)
 
 

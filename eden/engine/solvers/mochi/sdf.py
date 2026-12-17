@@ -2,8 +2,7 @@
 
 import genesis as gs
 import quadrants as qd
-from genesis.utils.sdf import SDFInfo
-from genesis.utils.sdf import sdf_func_ravel_cell_idx
+from genesis.utils.sdf import SDFInfo, func_ravel_cell_idx
 
 
 @qd.func
@@ -22,7 +21,7 @@ def sdf_func_true_sdf_and_grad(geom_idx, pos_sdf, sdf_info: SDFInfo):
     for offset in qd.grouped(qd.ndrange(2, 2, 2)):
         pos_cell = base + offset
         w_xyz = 1 - qd.abs(pos_sdf - pos_cell)
-        val = sdf_info.geoms_sdf_val[sdf_func_ravel_cell_idx(pos_cell, geom_idx, geom_sdf_res, sdf_info)]
+        val = sdf_info.cells_val[func_ravel_cell_idx(pos_cell, geom_idx, geom_sdf_res, sdf_info)]
         signed_dist += w_xyz[0] * w_xyz[1] * w_xyz[2] * val
         grad_mesh[0] += (2 * offset[0] - 1) * w_xyz[1] * w_xyz[2] * val / cs[0]
         grad_mesh[1] += w_xyz[0] * (2 * offset[1] - 1) * w_xyz[2] * val / cs[1]

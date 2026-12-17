@@ -17,8 +17,8 @@ from eden.options.robots import (
     COMPOSITE_ROBOT_REGISTRY,
     G1Dofs29NoHands,
     G1Wuji,
-    WujiHand2Beta2WithMount_L,
-    WujiHand2Beta2WithMount_R,
+    WujiHand2_2_L,
+    WujiHand2_2_R,
 )
 from eden.options.robots.composite.base import weld_quat
 from tests.options.robots.conftest import build_scene, link_pose, links_pos, set_dofs
@@ -38,9 +38,10 @@ def test_the_rig_expands_into_the_hand_stripped_g1_and_two_mounted_hands():
     entities, attachments = rig.expand()
     assert {n: type(e).__name__ for n, e in entities.items()} == {
         "robot": "G1Dofs29NoHands",
-        "left_hand": "WujiHand2Beta2WithMount_L",
-        "right_hand": "WujiHand2Beta2WithMount_R",
+        "left_hand": "WujiHand2_2_L",
+        "right_hand": "WujiHand2_2_R",
     }
+    assert not (entities["left_hand"].is_fixed_base or entities["right_hand"].is_fixed_base)
     assert tuple(entities["robot"].default_root_pos) == (0.0, 0.0, 0.793)
     assert (len(rig.robot_dofs), len(rig.left_hand_dofs), len(rig.right_hand_dofs)) == (29, 20, 20)
     assert rig.right_grasp_links == [f"r_{t}" for t in _TIPS]
@@ -71,8 +72,8 @@ def env():
         robot_name="naive",
         left_hand_name="naive_left",
         right_hand_name="naive_right",
-        left_hand=WujiHand2Beta2WithMount_L(is_fixed_base=False, collision=False),
-        right_hand=WujiHand2Beta2WithMount_R(is_fixed_base=False, collision=False),
+        left_hand=WujiHand2_2_L(collision=False),
+        right_hand=WujiHand2_2_R(collision=False),
     )
     naive_entities, naive_welds = naive.expand()
     naive_welds["naive_right"] = ("naive", naive.right_ee_link, tuple(naive.mount_offset), tuple(naive.mount_quat))
@@ -131,8 +132,9 @@ def test_the_palm_faces_the_body_midline(env, side, prefix, y_sign):
 
 
 def test_each_welded_hand_weighs_what_a_real_one_does(env):
+    """0.7836 kg per hand, cover and mount plate included."""
     hands = sum(float(env.entities[f"{s}_hand"].get_links_inertial_mass().sum()) for s in ("left", "right"))
-    assert hands == pytest.approx(1.384, abs=0.02)
+    assert hands == pytest.approx(1.567, abs=0.02)
 
 
 def test_the_hands_collide_with_nothing_of_the_arm(env):

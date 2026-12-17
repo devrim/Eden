@@ -6,13 +6,15 @@ import contextlib
 import dataclasses
 import math
 import os
+import types
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Union, get_args, get_origin
 
 import genesis as gs
 import numpy as np
 import torch
 from genesis.options.sensors import RasterizerCameraOptions
+from genesis.options.vis import FisheyeLens, ThinLens
 from genesis.typing import Vec2IType, Vec3FType
 from genesis.utils.geom import T_to_pos_lookat_up, trans_quat_to_T
 from genesis.utils.misc import tensor_to_array
@@ -32,6 +34,20 @@ from eden.utils.torch import numpy_to_tensor
 
 if TYPE_CHECKING:
     from eden.envs.base import EnvBase
+
+
+def _allowed_literal_values(annotation) -> tuple[object, ...]:
+    """Flatten ``Literal[...]`` values from a field annotation, including ``Optional`` / ``Union``."""
+    origin = get_origin(annotation)
+    if origin is Literal:
+        return tuple(get_args(annotation))
+    if origin in (Union, types.UnionType):
+        values: list[object] = []
+        for arm in get_args(annotation):
+            if get_origin(arm) is Literal:
+                values.extend(get_args(arm))
+        return tuple(values)
+    return ()
 
 
 def _apply_rasterizer_sensor_shadow_setting(sensor, *, shadow: bool) -> None:
@@ -162,6 +178,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
     """
 
     model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"
+    lens: ThinLens | FisheyeLens | None = None
     cam_pos: Vec3FType = (5.0, 0.0, 1.8)
     cam_lookat: Vec3FType = (0.0, 0.0, 0.5)
     cam_resolution: Vec2IType = (1280, 720)
@@ -221,30 +238,27 @@ class Camera(ConfigurableMixin[CameraOptions]):
             self.cam_lookat = tuple(lookat)
             self.cam_up = tuple(up)
 
-        # Validate follow vs attach
-        if self._options.follow_entity_name != "":
-            assert self._options.attach_entity_name == "", (
-                "`attach_entity_name` should be empty if `follow_entity_name` is provided"
+        # Follow and attach exclude each other, and an attachment needs all four of its fields. Raised rather than
+        # asserted, so the check survives `python -O`.
+        attach_fields = {
+            "attach_entity_name": self._options.attach_entity_name != "",
+            "attach_link_name": self._options.attach_link_name != "",
+            "attach_offset": self._options.attach_offset is not None,
+            "attach_quat": self._options.attach_quat is not None,
+        }
+        if self._options.follow_entity_name != "" and any(attach_fields.values()):
+            raise ValueError(
+                f"Camera {self.display_name} sets follow_entity_name='{self._options.follow_entity_name}' and "
+                f"{[name for name, is_set in attach_fields.items() if is_set]}; a camera either follows an entity or "
+                "is attached to a link.\n"
+                "Fix: keep follow_entity_name and unset every attach_* field, or unset follow_entity_name."
             )
-            assert self._options.attach_link_name == "", (
-                "`attach_link_name` should be empty if `follow_entity_name` is provided"
-            )
-            assert self._options.attach_offset is None, (
-                "`attach_offset` should be None if `follow_entity_name` is provided"
-            )
-            assert self._options.attach_quat is None, "`attach_quat` should be None if `follow_entity_name` is provided"
-        elif self._options.attach_entity_name != "":
-            assert self._options.follow_entity_name == "", (
-                "`follow_entity_name` should be empty if `attach_entity_name` is provided"
-            )
-            assert self._options.attach_link_name != "", (
-                "`attach_link_name` should be provided if `attach_entity_name` is provided"
-            )
-            assert self._options.attach_offset is not None, (
-                "`attach_offset` should be provided if `attach_entity_name` is provided"
-            )
-            assert self._options.attach_quat is not None, (
-                "`attach_quat` should be provided if `attach_entity_name` is provided"
+        if attach_fields["attach_entity_name"] and not all(attach_fields.values()):
+            raise ValueError(
+                f"Camera {self.display_name} sets attach_entity_name='{self._options.attach_entity_name}' but not "
+                f"{[name for name, is_set in attach_fields.items() if not is_set]}; an attached camera needs all of "
+                "attach_entity_name, attach_link_name, attach_offset and attach_quat (wxyz).\n"
+                "Fix: set the missing fields, e.g. attach_offset=(0.0, 0.0, 0.0), attach_quat=(1.0, 0.0, 0.0, 0.0)."
             )
 
         # Compute attach_T from offset/quat (stored on self, not options)
@@ -258,6 +272,11 @@ class Camera(ConfigurableMixin[CameraOptions]):
         self._sensor_options = self._options.sensor_options
         self._cam = None  # Legacy camera object (set in pre_build)
         self._sensor = None  # Sensor object (set in pre_build)
+        # A following sensor camera's offset from its entity and its view direction, both (3,), measured in
+        # post_build(), and the simulation step _follow_sensor() last moved it at.
+        self._follow_offset: torch.Tensor | None = None
+        self._follow_view: torch.Tensor | None = None
+        self._follow_step = -1
         # Video recording is Eden-owned for both backends: one frame per render call,
         # streamed to file (see start_recording).
         self._recording: _Recording | None = None
@@ -292,6 +311,10 @@ class Camera(ConfigurableMixin[CameraOptions]):
         return not self._uses_sensor_backend
 
     def pre_build(self):
+        # Resolve the followed entity now so a bad name fails before scene.build() compiles anything. The follow
+        # itself starts in post_build(), once the entity stands at its default root pose.
+        if self.follow_entity_name != "":
+            self._resolve_follow_entity()
         if self._uses_sensor_backend:
             self._pre_build_sensor()
         else:
@@ -299,21 +322,30 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
     def _pre_build_legacy(self):
         """Build camera using the legacy scene.add_camera() API."""
-        # Only forward near/far when set, so leaving them None keeps Genesis's own defaults.
-        clip_kwargs = {}
+        # Only forward near/far/lens when applicable, so leaving them unset keeps Genesis's own defaults.
+        # Translate deprecated `model="thinlens"` + `cam_aperture` to `model="pinhole", lens=ThinLens(...)`
+        # so Genesis 1.5 emits no deprecation warning while preserving legacy camera configs.
+        extra_kwargs: dict[str, object] = {}
+        model = self.model
+        lens = self.lens
+        if model == "thinlens":
+            model = "pinhole"
+            lens = ThinLens(aperture=self.cam_aperture)
         if self.cam_near is not None:
-            clip_kwargs["near"] = self.cam_near
+            extra_kwargs["near"] = self.cam_near
         if self.cam_far is not None:
-            clip_kwargs["far"] = self.cam_far
+            extra_kwargs["far"] = self.cam_far
+        if lens is not None:
+            extra_kwargs["lens"] = lens
+        if not isinstance(lens, FisheyeLens):
+            extra_kwargs["fov"] = self.cam_fov
         self._cam = self._env.scene.add_camera(
-            model=self.model,
+            model=model,
             pos=self.cam_pos,
             lookat=self.cam_lookat,
             res=self.cam_resolution,
-            fov=self.cam_fov,
             up=self.cam_up,
-            aperture=self.cam_aperture,
-            **clip_kwargs,
+            **extra_kwargs,
             GUI=False,
             debug=self.debug,
         )
@@ -326,18 +358,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 f"Camera {self.display_name} near/far clipping planes are inverted once Genesis defaults "
                 f"are resolved: near={self._cam.near}, far={self._cam.far}. A one-sided cam_near/"
                 f"cam_far must still sit on the correct side of Genesis's default (near < far)."
-            )
-
-        # NOTE: moving camera for moving entity
-        if self.follow_entity_name != "":
-            follow_entity = resolve_named_entity(
-                self._env.entities,
-                self.follow_entity_name,
-                hint="CameraOptions.follow_entity_name names it; set it to one of those.",
-            )
-            self._cam.follow_entity(
-                follow_entity._entity,
-                fix_orientation=True,
             )
 
         if self.attach_entity_name != "":
@@ -358,18 +378,81 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # `gs_nyx` assets, which `copy.deepcopy` rejects outright ("cannot pickle ...").
         sensor_opts = self._sensor_options.model_copy()
 
+        # Propagate lens (e.g. FisheyeLens) before auto-populating fov, since a calibrated fisheye lens determines
+        # its own field of view and Genesis rejects an explicit fov alongside it.
+        # Note: Genesis 1.5.1's `RasterizerCameraOptions.model_post_init` assigns defaults `model="pinhole"` and
+        # `fov=60.0`, which puts both keys in `model_fields_set` even on a bare `RasterizerCameraOptions()`.
+        _rasterizer_default_fov = 60.0
+        is_rasterizer_sensor = isinstance(sensor_opts, RasterizerCameraOptions)
+        if self.lens is not None:
+            if not hasattr(sensor_opts, "lens"):
+                raise ValueError(
+                    f"lens={type(self.lens).__name__}(...) was set, but {type(sensor_opts).__name__} has no "
+                    "'lens' field. Remove lens, or use a sensor backend that supports it "
+                    "(e.g. RasterizerCameraOptions)."
+                )
+            if is_rasterizer_sensor and not isinstance(self.lens, FisheyeLens):
+                raise ValueError(
+                    f"RasterizerCameraOptions only supports FisheyeLens, got {type(self.lens).__name__}. "
+                    "Remove lens, or use the legacy RayTracer backend for ThinLens."
+                )
+            if "lens" in sensor_opts.model_fields_set and sensor_opts.lens != self.lens:
+                raise ValueError(
+                    "CameraOptions.lens conflicts with sensor_options.lens. "
+                    f"Set lens in exactly one place — either on CameraOptions or on {type(sensor_opts).__name__}."
+                )
+            if isinstance(self.lens, FisheyeLens):
+                if is_rasterizer_sensor and sensor_opts.fov not in (None, _rasterizer_default_fov):
+                    raise ValueError(
+                        f"CameraOptions.lens is a FisheyeLens, which conflicts with "
+                        f"RasterizerCameraOptions.fov={sensor_opts.fov}."
+                    )
+                if hasattr(sensor_opts, "model"):
+                    sensor_opts.model = "fisheye"
+                if hasattr(sensor_opts, "fov"):
+                    sensor_opts.fov = None
+            sensor_opts.lens = self.lens
+
+        # Compare against the default, not `self._options.model_fields_set`: serialized configs write every default
+        # field (including `model="pinhole"`), which would otherwise overwrite `sensor_options.model="fisheye"` on load.
+        if (
+            self.model != CameraOptions.model_fields["model"].default
+            and hasattr(sensor_opts, "model")
+            and self.lens is None
+        ):
+            model_field = type(sensor_opts).model_fields.get("model")
+            allowed_models = _allowed_literal_values(model_field.annotation) if model_field is not None else ()
+            if allowed_models and self.model not in allowed_models:
+                raise ValueError(
+                    f"model={self.model!r} is not supported on {type(sensor_opts).__name__} "
+                    f"(allowed: {list(allowed_models)}). Use one of those models or pick a matching sensor backend."
+                )
+            if getattr(sensor_opts, "lens", None) is None:
+                sensor_opts.model = self.model
+
         # Auto-populate sensor_options fields from CameraOptions for any field
         # the user did not explicitly set when constructing sensor_options.
-        _defaults = {
+        _defaults: dict[str, object] = {
             "pos": list(self.cam_pos),
             "lookat": list(self.cam_lookat),
             "up": list(self.cam_up),
-            "fov": self.cam_fov,
             "res": self.cam_resolution,
         }
         for attr, val in _defaults.items():
             if hasattr(sensor_opts, attr) and attr not in sensor_opts.model_fields_set:
                 setattr(sensor_opts, attr, val)
+
+        # A calibrated FisheyeLens derives its field of view from its intrinsics; overwriting fov=None with
+        # cam_fov would conflict with the lens. Otherwise populate `fov` when unset — treating Genesis 1.5.1's
+        # `RasterizerCameraOptions` post-init default (60.0) as unset so `cam_fov` still reaches it.
+        if hasattr(sensor_opts, "fov") and not isinstance(getattr(sensor_opts, "lens", None), FisheyeLens):
+            fov_unset = (
+                sensor_opts.fov in (None, _rasterizer_default_fov)
+                if is_rasterizer_sensor
+                else "fov" not in sensor_opts.model_fields_set
+            )
+            if fov_unset:
+                sensor_opts.fov = self.cam_fov
 
         # Propagate near/far only when set (None keeps the sensor's own defaults). Unlike the
         # pose/fov defaults above, a clipping plane is part of the trained depth observation, so it
@@ -408,23 +491,44 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 f"A one-sided cam_near/cam_far must still satisfy near < far."
             )
 
-        # Inject entity attachment if configured via CameraOptions
+        # The anchor is what the camera attaches to: the entity (its base link), or one of its links. None for a static
+        # camera.
+        anchor = None
         if self.attach_entity_name != "":
             entity = resolve_named_entity(
                 self._env.entities,
                 self.attach_entity_name,
                 hint="CameraOptions.attach_entity_name names it; set it to one of those.",
             )
-            sensor_opts.entity_idx = entity.idx
-            if self.attach_link_name:
-                link = entity.get_link(self.attach_link_name)
-                sensor_opts.link_idx_local = link.idx_local
+            anchor = entity.get_link(self.attach_link_name) if self.attach_link_name else entity._entity
             if hasattr(self, "attach_T"):
                 sensor_opts.offset_T = self.attach_T
         elif self.attach_link_name:
             raise ValueError("Should provide attach_entity_name if attach_link_name is provided.")
 
-        self._sensor = self._env.scene.add_sensor(sensor_opts)
+        self._sensor = self._env.scene.add_sensor(anchor, sensor_opts)
+
+        # A following sensor is moved by Eden before each step's first read (_follow_sensor), through the sensor's
+        # public update_camera_pose(), which the Nyx camera sensor has and Genesis' own camera sensors do not.
+        if self.follow_entity_name != "":
+            sensor_type = type(self._sensor).__name__
+            if not callable(getattr(self._sensor, "update_camera_pose", None)):
+                raise ValueError(
+                    f"Camera {self.display_name} sets follow_entity_name='{self.follow_entity_name}' on a "
+                    f"{sensor_type}, which has no update_camera_pose() to move it each step; a Genesis camera sensor "
+                    "moves only by attaching to a link. The Nyx camera sensor (NyxCameraOptions) follows.\n"
+                    "Fix: remove sensor_options from this CameraOptions to use the legacy camera backend, which "
+                    "follows; or use NyxCameraOptions; or attach the camera with attach_entity_name, attach_link_name, "
+                    "attach_offset and attach_quat; or drop follow_entity_name for a camera fixed at cam_pos."
+                )
+            if self._env.num_envs > 1:
+                raise ValueError(
+                    f"Camera {self.display_name} follows '{self.follow_entity_name}' with a {sensor_type}, whose "
+                    f"update_camera_pose() gives every env one world pose, and the env has num_envs="
+                    f"{self._env.num_envs}: each env's frame would be taken from env 0's position.\n"
+                    "Fix: follow with num_envs=1, or attach the camera to one of the entity's links with "
+                    "attach_entity_name, attach_link_name, attach_offset and attach_quat, which poses it per env."
+                )
 
     # What a camera overlay may ask of its camera, besides render_unshadowed_rgb() and get_transform().
 
@@ -461,6 +565,13 @@ class Camera(ConfigurableMixin[CameraOptions]):
             overlay.build()
         self._overlays_built = True
 
+    def _resolve_follow_entity(self):
+        return resolve_named_entity(
+            self._env.entities,
+            self.follow_entity_name,
+            hint="CameraOptions.follow_entity_name names it; set it to one of those.",
+        )
+
     def post_build(self):
         if self._overlays:
             self._env.register_post_build_hook(self._build_overlays)
@@ -470,7 +581,40 @@ class Camera(ConfigurableMixin[CameraOptions]):
                     self._sensor,
                     shadow=self._env.env_options.rasterizer_shadows,
                 )
+            # Measured here for the reason the legacy follow below is registered here.
+            if self.follow_entity_name != "":
+                entity_pos = self._resolve_follow_entity().get_pos(relative=False).reshape(3)
+                cam_pos = torch.tensor(self.cam_pos, dtype=entity_pos.dtype, device=entity_pos.device)
+                cam_lookat = torch.tensor(self.cam_lookat, dtype=entity_pos.dtype, device=entity_pos.device)
+                self._follow_offset = cam_pos - entity_pos
+                self._follow_view = cam_lookat - cam_pos
             return
+        # Genesis keeps a following camera at a fixed offset from the entity, measured when follow_entity() is called
+        # on a built camera. Inside scene.build() a floating base still stands at its morph pose, which composes
+        # default_root_pos with the asset's own root-body pose (the G1 pelvis adds z = 0.793), so an offset measured
+        # there leaves the camera that far from cam_pos for the whole run. EnvBase.post_build_setup() runs every
+        # entity's post_build() first, which writes the default root pose, so measuring here makes cam_pos /
+        # cam_lookat the camera's pose while the entity stands at its default root pose.
+        if self.follow_entity_name != "":
+            self._cam.follow_entity(self._resolve_follow_entity()._entity, fix_orientation=True)
+
+    def _follow_sensor(self) -> None:
+        """Move each following sensor camera of the env to its entity, once per simulation step, keeping its offset
+        and orientation, as Genesis moves a following legacy camera when it renders.
+
+        Every follower moves on the step's first read, not only this camera: the Nyx sensor renders all of its cameras
+        in one pass, so a follower moved after that pass would render the step twice. A read straight from
+        :attr:`sensor` skips this and sees the pose of the last read through :meth:`read` or :meth:`render_rgb`.
+        """
+        step = self._env.scene.sim.cur_step_global
+        for camera in self._env.cameras.values():
+            if camera._follow_offset is None or camera._follow_step == step:
+                continue
+            pos = camera._resolve_follow_entity().get_pos(relative=False).reshape(3) + camera._follow_offset
+            camera._sensor.update_camera_pose(
+                pos=tuple(pos.tolist()), lookat=tuple((pos + camera._follow_view).tolist())
+            )
+            camera._follow_step = step
 
     def set_attach_transform(self, offset_T) -> None:
         """Replace the camera-to-link attach transform declared via ``attach_offset``/``attach_quat``.
@@ -637,9 +781,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
     @property
     def is_attached(self) -> bool:
         """Whether this camera is attached to an entity link."""
-        if self._uses_sensor_backend:
-            entity_idx = getattr(self._sensor_options, "entity_idx", None)
-            return entity_idx is not None and entity_idx != -1
+        if self._uses_sensor_backend and self._sensor is not None:
+            return self._sensor.entity is not None
         return bool(self.attach_entity_name)
 
     def start_recording(self, video_path: str | None = None, fps: float = 60.0):
@@ -898,6 +1041,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 "read() is only available with the sensor backend. "
                 "Use render_rgb()/render_depth()/etc. for legacy cameras."
             )
+        self._follow_sensor()
         return self._sensor.read(envs_idx=envs_idx)
 
     def pick_pixel(self, camera_index, x, y):
@@ -971,6 +1115,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
     def render_rgb(self):
         """The camera's RGB frame, with its background composite and overlays painted on, recorded if recording."""
         if self._uses_sensor_backend:
+            self._follow_sensor()
             rgb_out = self._sensor.read().rgb
             # A sensor read is a view into a cache the next step() repopulates, so the
             # recording needs its own copy of it (see _record_frame). The view itself is

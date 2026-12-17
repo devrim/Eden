@@ -204,6 +204,41 @@ class RigKinematics:
         for ent, qe in zip(self.entities, self.entity_qpos(q)):
             ent.set_qpos(torch.as_tensor(qe, dtype=gs.tc_float, device=self.device).unsqueeze(0))
 
+    @property
+    def link_welded(self) -> np.ndarray:
+        """``(L,)`` whether each link hangs from a parent link with no joint of its own (fixed to it)."""
+        welded = self.link_parent >= 0
+        welded[self._joint_link] = False
+        return welded
+
+    @property
+    def link_rigid_root(self) -> np.ndarray:
+        """``(L,)`` per link, the link it moves rigidly with: up through fixed joints, within its own entity.
+
+        The weld that attaches a child entity is the rig's, not the asset's, so an attached entity's root is its own.
+        """
+        entity = np.empty(len(self.link_names), dtype=np.int64)
+        for e, links in enumerate(self._entity_link_slices):
+            entity[links] = e
+        welded, root = self.link_welded, np.arange(len(self.link_names))
+        for li in range(len(root)):
+            c = li
+            while welded[c] and entity[self.link_parent[c]] == entity[c]:
+                c = int(self.link_parent[c])
+            root[li] = c
+        return root
+
+    @property
+    def link_contact_exclusions(self) -> set[tuple[int, int]]:
+        """``{(i, j)}`` with ``i < j``: rig link pairs the asset never lets collide (an MJCF's ``<contact><exclude>``)."""
+        pairs = set()
+        for ent in self.entities:
+            for link, desc in zip(ent._entity.links, ent._entity.desc.links):
+                for other in desc.contact_exclusions:
+                    i, j = self.link_index(link.name), self.link_index(other)
+                    pairs.add((min(i, j), max(i, j)))
+        return pairs
+
     def link_poses(self) -> tuple[np.ndarray, np.ndarray]:
         """World ``(L, 3)`` positions and ``(L, 3, 3)`` orientations of every rig link at the set configuration."""
         pos, quat = [], []

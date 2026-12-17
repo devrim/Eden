@@ -30,6 +30,7 @@ from genesis.utils.geom import inv_transform_by_quat, transform_by_quat
 import eden as en
 from eden._logging import collapse_repeated_genesis_warnings
 from eden.engine.solvers.mochi import materials as mochi_materials
+from eden.entities.step_outputs import StepOutputStaleness, last_step_read
 from eden.options import EntityOptions, GroupedEntityOptions, PrimitiveOptions
 from eden.options.entities import MESH_FILE_SUFFIXES
 from eden.options.materials import MaterialLike
@@ -258,8 +259,7 @@ class Entity(ConfigurableMixin[EntityOptions]):
 
             # Override morph fixed property if needed (MJCF does not support fixed)
             if not isinstance(temp_entity.morph, gs.morphs.MJCF):
-                if hasattr(temp_entity.morph, "fixed"):
-                    temp_entity.morph.fixed = self._options.is_fixed_base
+                temp_entity.morph.fixed = self._options.is_fixed_base
 
             morphs_heterogeneous.append(temp_entity.morph)
 
@@ -351,19 +351,56 @@ class Entity(ConfigurableMixin[EntityOptions]):
         name = getattr(self, "_name", None)
         subject = f"entity {name!r}" if name is not None else f"a {type(self).__name__}"
         with collapse_repeated_genesis_warnings(subject):
+            use_visual_raycasting = bool(getattr(self.material, "use_visual_raycasting", False))
             material = self._parse_material()
             if isinstance(material, mochi_materials.Base):
                 # Genesis ships no MochiSolver: Eden hosts one (eden.engine.solvers.mochi), installed on the scene's
                 # first Mochi entity, after which the scene's `add_entity` takes Mochi materials.
                 self._env._install_mochi_solver(subject)
-            self._entity: GenesisEntity = self._env.scene.add_entity(
-                self.morph,
-                material=material,
-                surface=self._parse_surface(),
-                visualize_contact=self.visualize_contact,
-                vis_mode=self.vis_mode,
-                name=name,
-            )
+            surface = self._parse_surface()
+            # genesis-world 1.5.0 lets the material decide how an entity is drawn and deprecates `vis_mode`, so
+            # "visual" goes as unset. A debug representation ("collision", "sdf", "particle") stays on the surface,
+            # which Genesis keeps showing in every camera (with a deprecation warning), where its replacement,
+            # `EntityVisOptions(debug=True)`, shows it in the viewer and the debug cameras only.
+            vis_mode = None if self.vis_mode == "visual" else self.vis_mode
+            # Genesis 1.5 moved `use_visual_raycasting` from the material onto the entity spec (`gs.entities.Rigid`,
+            # `gs.entities.Kinematic`, and `MochiRigidSpec`). Route through the matching spec when set so Genesis emits
+            # no deprecation warning while preserving `vis_mode`, `visualize_contact` validation, and Mochi dispatch.
+            if use_visual_raycasting and isinstance(material, mochi_materials.MochiRigid):
+                from eden.engine.solvers.mochi import specs as mochi_specs
+
+                mochi_surface = surface
+                if vis_mode is not None:
+                    mochi_surface = (gs.surfaces.Default() if surface is None else surface).model_copy(
+                        update={"vis_mode": vis_mode}
+                    )
+                spec = mochi_specs.mochi_spec(
+                    self.morph,
+                    material,
+                    surface=mochi_surface,
+                    visualize_contact=self.visualize_contact,
+                    name=name,
+                ).model_copy(update={"use_visual_raycasting": True})
+                self._entity: GenesisEntity = self._env.scene.add_entity(spec=spec)
+            elif use_visual_raycasting and isinstance(material, (gs.materials.Rigid, gs.materials.Kinematic)):
+                spec = gs.entities.get_entity_spec(
+                    self.morph,
+                    material=material,
+                    surface=surface,
+                    visualize_contact=self.visualize_contact,
+                    vis_mode=vis_mode,
+                    name=name,
+                ).model_copy(update={"use_visual_raycasting": True})
+                self._entity = self._env.scene.add_entity(spec=spec)
+            else:
+                self._entity = self._env.scene.add_entity(
+                    self.morph,
+                    material=material,
+                    surface=surface,
+                    visualize_contact=self.visualize_contact,
+                    vis_mode=vis_mode,
+                    name=name,
+                )
 
     def _parse_surface(self) -> Surface | None:
         """Resolve the configured surface to a Genesis surface (after ``gs.init()``).
@@ -465,7 +502,30 @@ class Entity(ConfigurableMixin[EntityOptions]):
     # ------------------------------------- universal ------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def _query_contacts(self, query: Callable[[bool], dict[str, Any]], is_padded: bool) -> dict[str, Any]:
+    @property
+    def _step_output_staleness(self) -> StepOutputStaleness | None:
+        """The marks of the envs written since this entity's solver last stepped, None where the env keeps none."""
+        return self._env.step_output_staleness(self._entity.solver)
+
+    def _read_step_output(self, read: Callable[[], torch.Tensor | None], envs_idx: Any = None) -> torch.Tensor | None:
+        """Read an output of the last step (a force, an acceleration) through ``read()``, under the rule of
+        :mod:`eden.entities.step_outputs`: the rows of ``envs_idx`` whose env was written since the step are zero.
+
+        Parameters
+        ----------
+        read : Callable[[], torch.Tensor | None]
+            The Genesis getter, called with its arguments bound, ``envs_idx`` among them.
+        envs_idx : Any
+            The envs ``read`` selects, None for all, so the rows it returns are matched to their envs.
+        """
+        with last_step_read():
+            value = read()
+        staleness = self._step_output_staleness
+        return value if staleness is None else staleness.zero_stale(value, envs_idx)
+
+    def _query_contacts(
+        self, query: Callable[[bool], dict[str, Any]], is_padded: bool, envs_idx: Any = None
+    ) -> dict[str, Any]:
         """Run a contact query, ``query(is_padded)``, in the form ``is_padded`` asks for or the env requires.
 
         The padded form (every contact slot of each env, ``valid_mask`` marking the live ones) is taken when
@@ -476,10 +536,18 @@ class Entity(ConfigurableMixin[EntityOptions]):
         contacts can differ in its last bits. A padded result's invalid slots hold whatever an
         earlier step left there (a NaN force from a diverged env included), so their floating-point fields are
         zeroed: ``force * valid_mask`` and ``where(valid_mask, force, 0)`` then agree.
+
+        The query reads what the last step found, less the contacts of the envs whose configuration was written since
+        they last stepped (:mod:`eden.entities.step_outputs`): those envs report none until their next step, and their
+        slots are zeroed in either form.
         """
         padded = is_padded or self._env.fixed_shape_queries
-        contacts = query(padded)
-        if not padded:
+        with last_step_read():
+            contacts = query(padded)
+        staleness = self._step_output_staleness
+        if staleness is not None:
+            contacts = staleness.drop_stale_contacts(contacts, envs_idx)
+        elif not padded:
             return contacts
         valid = contacts["valid_mask"]
         return {

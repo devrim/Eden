@@ -76,7 +76,7 @@ def get_link_mesh(link: RigidLink, use_visual_mesh: bool = False) -> trimesh.Tri
         T = trans_quat_to_T(geom_pos.unsqueeze(0), geom_quat.unsqueeze(0))
         if T.ndim == 3:
             T = T[0]  # NOTE: we use the canonical space so batch can be ignored
-        mesh = geom.get_trimesh().copy()  # NOTE: avoid in-place write
+        mesh = geom.trimesh.copy()  # NOTE: avoid in-place write
         mesh.apply_transform(T)
         meshes.append(mesh)
     combined_mesh = trimesh.util.concatenate(meshes)
