@@ -2859,6 +2859,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#eden-doctor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        eden doctor
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#eden-list" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5354,6 +5365,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#eden-doctor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        eden doctor
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#eden-list" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5918,6 +5940,10 @@ Eden is installed.</p>
 </thead>
 <tbody>
 <tr>
+<td><a href="#eden-doctor"><code>eden doctor</code></a></td>
+<td>Read-only preflight check for Python/Eden/Genesis versions, renderer extras, GPU visibility and cached task assets</td>
+</tr>
+<tr>
 <td><a href="#eden-list"><code>eden list</code></a></td>
 <td>List every registered task, or those carrying a tag, with its source, tags and task mods</td>
 </tr>
@@ -6074,9 +6100,56 @@ load that config instead of rebuilding the task from its current defaults. <code
 <code>--override</code> still apply on top, but a variant flag set away from its default is refused, because the saved
 config already decides it.</p>
 <h2 id="tasks">Tasks<a class="headerlink" href="#tasks" title="Permanent link">&para;</a></h2>
+<h3 id="eden-doctor"><code>eden doctor</code><a class="headerlink" href="#eden-doctor" title="Permanent link">&para;</a></h3>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>eden<span class="w"> </span>doctor<span class="w"> </span>--cpu<span class="w"> </span>--json
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>eden<span class="w"> </span>doctor<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w"> </span>--renderer<span class="w"> </span>nyx<span class="w"> </span>--offline<span class="w"> </span>--json
+</span></code></pre></div>
+<p>Runs read-only preflight checks without initializing Genesis, building a scene, or downloading from the network.
+Detects source-vs-distribution <code>eden-world</code> version mismatches, Genesis API/pin mismatches, renderer extra mismatches
+(e.g. <code>nyx</code>, <code>madrona</code>), CUDA visibility, and uncached task assets (explicitly marking unknown transitive dependencies
+when an offline root file is missing). Exits 0 on pass, 1 when blocked, 2 on invalid input.</p>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--task TASK</code></td>
+<td>Check cached assets for this registered task without building it.</td>
+</tr>
+<tr>
+<td><code>--renderer {rasterizer,raytracer,batch,nyx}</code></td>
+<td>Validate optional packages and GPU requirements for this renderer.</td>
+</tr>
+<tr>
+<td><code>--extra NAME</code></td>
+<td>Validate installed versions for this optional extra (repeatable).</td>
+</tr>
+<tr>
+<td><code>--offline</code></td>
+<td>Treat uncached task assets as a hard blocker (never downloads).</td>
+</tr>
+<tr>
+<td><code>--cpu</code></td>
+<td>Indicate a CPU-only run (do not fail when CUDA is unavailable, unless the renderer requires GPU).</td>
+</tr>
+<tr>
+<td><code>--json</code></td>
+<td>Emit the structured <code>CommandResult</code> JSON envelope to stdout (alias for <code>--result-json -</code>).</td>
+</tr>
+<tr>
+<td><code>--result-json [PATH]</code></td>
+<td>Emit the unified JSON result envelope to stdout (<code>-</code>) or <code>PATH</code>.</td>
+</tr>
+</tbody>
+</table>
 <h3 id="eden-list"><code>eden list</code><a class="headerlink" href="#eden-list" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>eden<span class="w"> </span>list
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>eden<span class="w"> </span>list<span class="w"> </span>--tag<span class="w"> </span>manipulation<span class="w"> </span>--tag<span class="w"> </span>dexterous
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>eden<span class="w"> </span>list
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>eden<span class="w"> </span>list<span class="w"> </span>--tag<span class="w"> </span>manipulation<span class="w"> </span>--tag<span class="w"> </span>dexterous
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>eden<span class="w"> </span>list<span class="w"> </span>--json
 </span></code></pre></div>
 <p>Prints every registered task with its source (<code>eden</code> for a built-in task, otherwise the distribution or module it
 comes from), its tags and the task mods that give it variant flags. It imports no task module, so it is fast and
@@ -6093,13 +6166,21 @@ needs no network.</p>
 <td><code>--tag TAG</code></td>
 <td>Show only the tasks that carry <code>TAG</code>. Repeat it to require several. The tags and their rules are in <code>eden list --help</code> and under <a href="../../guides/task-config/#tags">Tags</a>.</td>
 </tr>
+<tr>
+<td><code>--json</code></td>
+<td>Emit the matching tasks as a JSON list instead of a formatted table.</td>
+</tr>
+<tr>
+<td><code>--result-json [PATH]</code></td>
+<td>Emit the unified JSON result envelope (<code>schema_version</code>, <code>status</code>, <code>reason_code</code>, <code>data</code>, <code>next_actions</code>) to stdout (<code>-</code>) or <code>PATH</code>.</td>
+</tr>
 </tbody>
 </table>
 <h3 id="eden-terms"><code>eden terms</code><a class="headerlink" href="#eden-terms" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>eden<span class="w"> </span>terms<span class="w">                         </span><span class="c1"># every registered term</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>eden<span class="w"> </span>terms<span class="w"> </span>--kind<span class="w"> </span>reward<span class="w">           </span><span class="c1"># one kind</span>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>eden<span class="w"> </span>terms<span class="w"> </span>--grep<span class="w"> </span><span class="s1">'height|altitude'</span>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>eden<span class="w"> </span>terms<span class="w"> </span>--json<span class="w">                  </span><span class="c1"># for tooling</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>eden<span class="w"> </span>terms<span class="w">                         </span><span class="c1"># every registered term</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>eden<span class="w"> </span>terms<span class="w"> </span>--kind<span class="w"> </span>reward<span class="w">           </span><span class="c1"># one kind</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>eden<span class="w"> </span>terms<span class="w"> </span>--grep<span class="w"> </span><span class="s1">'height|altitude'</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>eden<span class="w"> </span>terms<span class="w"> </span>--json<span class="w">                  </span><span class="c1"># for tooling</span>
 </span></code></pre></div>
 <table>
 <thead>
@@ -6129,7 +6210,7 @@ needs no network.</p>
 </table>
 <p><code>--json</code> and <code>--markdown</code> are mutually exclusive.</p>
 <h3 id="eden-train"><code>eden train</code><a class="headerlink" href="#eden-train" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>eden<span class="w"> </span>train<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span><span class="o">[</span>variant<span class="w"> </span>flags<span class="o">]</span><span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>eden<span class="w"> </span>train<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span><span class="o">[</span>variant<span class="w"> </span>flags<span class="o">]</span><span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
 </span></code></pre></div>
 <p>Trains a registered task with the runner its <code>runner_options</code> select: rsl_rl by default, rl_games when the
 options are an rl_games runner's. Each run writes to <code>logs/&lt;task&gt;/&lt;timestamp&gt;[-&lt;run_name&gt;]-&lt;id&gt;/</code> under the current
@@ -6166,8 +6247,8 @@ is not trained through <code>eden train</code>. See <a href="../../guides/traini
 also restores <code>env.common_step_counter</code>, so step-scheduled curricula continue their schedule; one of another task
 starts the counter at 0.</p>
 <h3 id="eden-inference"><code>eden inference</code><a class="headerlink" href="#eden-inference" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>eden<span class="w"> </span>inference<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span>--checkpoint<span class="w"> </span>&lt;path/to/model.pt&gt;<span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>eden<span class="w"> </span>inference<span class="w"> </span>--policy<span class="w"> </span>&lt;name&gt;<span class="w"> </span><span class="o">[</span>--task<span class="w"> </span>&lt;task&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>eden<span class="w"> </span>inference<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span>--checkpoint<span class="w"> </span>&lt;path/to/model.pt&gt;<span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>eden<span class="w"> </span>inference<span class="w"> </span>--policy<span class="w"> </span>&lt;name&gt;<span class="w"> </span><span class="o">[</span>--task<span class="w"> </span>&lt;task&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
 </span></code></pre></div>
 <p>Rolls a policy out in simulation, in evaluation mode, under <code>logs/&lt;task&gt;/</code> (or <code>logs/inference/</code> without a task).
 It needs either <code>--checkpoint</code> (with <code>--task</code>) or <code>--policy</code>, which runs a frozen published policy instead; the two
@@ -6253,7 +6334,7 @@ and real-time factor describe the policy and the sim. Drawing still takes wall t
 that is already over its budget can use that time to finish, so its stale-action count can come out lower than
 without the viewer.</p>
 <h3 id="eden-export"><code>eden export</code><a class="headerlink" href="#eden-export" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>eden<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span>--checkpoint<span class="w"> </span>&lt;path/to/model.pt&gt;<span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>eden<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span>--checkpoint<span class="w"> </span>&lt;path/to/model.pt&gt;<span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
 </span></code></pre></div>
 <p>Exports a trained checkpoint's policy for a runtime outside Eden, with a <code>policy_spec.json</code> describing its
 observations, actions and control rate. The environment is built from the checkpoint's <code>config.json</code>, with one
@@ -6281,9 +6362,9 @@ environment. See <a href="../../guides/policy-export/">Exporting a policy</a>.</
 </tbody>
 </table>
 <h3 id="eden-deploy"><code>eden deploy</code><a class="headerlink" href="#eden-deploy" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>eden<span class="w"> </span>deploy<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span>--checkpoint<span class="w"> </span>model.pt<span class="w"> </span>--mujoco<span class="w"> </span><span class="o">[</span>--vis<span class="o">]</span><span class="w">     </span><span class="c1"># sim-to-sim</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>eden<span class="w"> </span>deploy<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span>--checkpoint<span class="w"> </span>model.pt<span class="w">                      </span><span class="c1"># hardware</span>
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>eden<span class="w"> </span>deploy<span class="w"> </span>--policy<span class="w"> </span>&lt;name&gt;<span class="w"> </span><span class="o">[</span>--mujoco<span class="o">]</span><span class="w">                               </span><span class="c1"># a published policy, no task</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>eden<span class="w"> </span>deploy<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span>--checkpoint<span class="w"> </span>model.pt<span class="w"> </span>--mujoco<span class="w"> </span><span class="o">[</span>--vis<span class="o">]</span><span class="w">     </span><span class="c1"># sim-to-sim</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>eden<span class="w"> </span>deploy<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span>--checkpoint<span class="w"> </span>model.pt<span class="w">                      </span><span class="c1"># hardware</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>eden<span class="w"> </span>deploy<span class="w"> </span>--policy<span class="w"> </span>&lt;name&gt;<span class="w"> </span><span class="o">[</span>--mujoco<span class="o">]</span><span class="w">                               </span><span class="c1"># a published policy, no task</span>
 </span></code></pre></div>
 <p>Runs a policy through the deployment loop: on the real robot that the task's scene names, or, with <code>--mujoco</code>,
 against a MuJoCo model of it. Training-time randomization is stripped, and the deploy config is saved as
@@ -6531,7 +6612,7 @@ or the keys <code>n</code> and <code>1</code> to <code>9</code>; nine at most).<
 </table>
 <p><code>--vis</code> (<code>--show_viewer</code>) opens the Genesis viewer mirroring the hardware state, or MuJoCo's viewer with <code>--mujoco</code>.</p>
 <h3 id="eden-smoke"><code>eden smoke</code><a class="headerlink" href="#eden-smoke" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>eden<span class="w"> </span>smoke<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>eden<span class="w"> </span>smoke<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
 </span></code></pre></div>
 <p>Builds a task and steps it a few times with no action, under <code>logs/smoke/&lt;task&gt;/</code>. It runs every term's <code>build()</code>,
 so a wrong name in the config fails here in seconds rather than in a training run. Prints
@@ -6572,10 +6653,14 @@ so a wrong name in the config fails here in seconds rather than in a training ru
 <td><code>--profile_steps N</code></td>
 <td>Measured steps, with <code>--profile</code>. Default 50.</td>
 </tr>
+<tr>
+<td><code>--result-json [PATH]</code></td>
+<td>Emit the unified JSON result envelope to stdout (<code>-</code>) or <code>PATH</code> (keeps logs on stderr).</td>
+</tr>
 </tbody>
 </table>
 <h3 id="eden-preprocess"><code>eden preprocess</code><a class="headerlink" href="#eden-preprocess" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>eden<span class="w"> </span>preprocess<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span><span class="o">[</span>--num_batches<span class="w"> </span>N<span class="w"> </span>--batch_idx<span class="w"> </span>I<span class="o">]</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>eden<span class="w"> </span>preprocess<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span><span class="o">[</span>--num_batches<span class="w"> </span>N<span class="w"> </span>--batch_idx<span class="w"> </span>I<span class="o">]</span>
 </span></code></pre></div>
 <p>Builds the dataset cache of a motion task ahead of training. With <code>--num_batches N</code> greater than 1 the clip list is
 split into <code>N</code> contiguous batches and this process handles one, so you can run one process per GPU.</p>
@@ -6598,7 +6683,7 @@ split into <code>N</code> contiguous batches and this process handles one, so yo
 </tbody>
 </table>
 <h3 id="eden-datagen"><code>eden datagen</code><a class="headerlink" href="#eden-datagen" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>eden<span class="w"> </span>datagen<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>eden<span class="w"> </span>datagen<span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span><span class="o">[</span>flags<span class="o">]</span>
 </span></code></pre></div>
 <p>Rolls a task's scripted demonstrator out in parallel environments and records the episodes to HDF5. Only tasks
 with a scripted demonstrator support it. See <a href="../../guides/scripted-demos/">Scripted demonstrations</a>.</p>
@@ -6677,16 +6762,20 @@ with a scripted demonstrator support it. See <a href="../../guides/scripted-demo
 </tr>
 <tr>
 <td><code>--search QUERY</code></td>
-<td>A substring search over key, purpose and capabilities.</td>
+<td>Substring search over key, purpose and capabilities; intersects with any supplied <code>--tier</code>, <code>--capability</code> and <code>--hardware</code> filters.</td>
 </tr>
 <tr>
 <td><code>--json</code></td>
 <td>Print JSON records instead of a table.</td>
 </tr>
+<tr>
+<td><code>--result-json [PATH]</code></td>
+<td>Emit the unified JSON result envelope to stdout (<code>-</code>) or <code>PATH</code>.</td>
+</tr>
 </tbody>
 </table>
 <h3 id="eden-examples-smoke"><code>eden examples smoke</code><a class="headerlink" href="#eden-examples-smoke" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>eden<span class="w"> </span>examples<span class="w"> </span>smoke<span class="w"> </span>recipes/physics/mpm_tutorial
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>eden<span class="w"> </span>examples<span class="w"> </span>smoke<span class="w"> </span>recipes/physics/mpm_tutorial
 </span></code></pre></div>
 <p>Runs one example headless for a few steps, with <code>EDEN_SMOKE=1</code>. The key is positional, as <code>eden examples list</code>
 prints it. It refuses (exit 2, with the reason) examples that need real hardware, a teleoperation device, a missing
@@ -6703,11 +6792,15 @@ optional dependency, or a GPU the machine lacks.</p>
 <td><code>--timeout SECONDS</code></td>
 <td>Per-example timeout. Default 900.</td>
 </tr>
+<tr>
+<td><code>--result-json [PATH]</code></td>
+<td>Emit the unified JSON result envelope to stdout (<code>-</code>) or <code>PATH</code>.</td>
+</tr>
 </tbody>
 </table>
 <h2 id="data">Data<a class="headerlink" href="#data" title="Permanent link">&para;</a></h2>
 <h3 id="eden-lerobot-convert"><code>eden lerobot convert</code><a class="headerlink" href="#eden-lerobot-convert" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>eden<span class="w"> </span>lerobot<span class="w"> </span>convert<span class="w"> </span>--hdf5<span class="w"> </span>teleoperation.hdf5<span class="w"> </span>--output-dir<span class="w"> </span>lerobot_output<span class="w"> </span>--repo-id<span class="w"> </span>local/teleop<span class="w"> </span>--force
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>eden<span class="w"> </span>lerobot<span class="w"> </span>convert<span class="w"> </span>--hdf5<span class="w"> </span>teleoperation.hdf5<span class="w"> </span>--output-dir<span class="w"> </span>lerobot_output<span class="w"> </span>--repo-id<span class="w"> </span>local/teleop<span class="w"> </span>--force
 </span></code></pre></div>
 <p>Converts an Eden HDF5 recording into a LeRobot v3 dataset. It reads <code>state/qpos</code>, <code>state/dofs_vel</code>, <code>state/pos</code>,
 <code>state/quat</code>, <code>action</code> and <code>timestamp</code> from each <code>demo_*</code> group under <code>/data</code>, the layout the state and action
@@ -6751,7 +6844,7 @@ recorders write. See <a href="../../guides/datasets-and-recording/">Datasets and
 </tbody>
 </table>
 <h3 id="eden-pose-gvhmr"><code>eden pose gvhmr</code><a class="headerlink" href="#eden-pose-gvhmr" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>eden<span class="w"> </span>pose<span class="w"> </span>gvhmr<span class="w"> </span>--src<span class="w"> </span>video.mp4<span class="w"> </span>--out<span class="w"> </span>motion.npz
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>eden<span class="w"> </span>pose<span class="w"> </span>gvhmr<span class="w"> </span>--src<span class="w"> </span>video.mp4<span class="w"> </span>--out<span class="w"> </span>motion.npz
 </span></code></pre></div>
 <p>Recovers world-grounded SMPL-X motion from monocular video with GVHMR and writes AMASS-style <code>.npz</code> files. Needs the
 <code>pose</code> extra and GVHMR's checkpoints (<code>gvhmr-download-checkpoints</code>). See <a href="../../guides/pose-estimation/">Pose estimation</a>.</p>
@@ -7082,8 +7175,8 @@ object SDF grids.</p>
 <h3 id="eden-gello-calibrate"><code>eden gello calibrate</code><a class="headerlink" href="#eden-gello-calibrate" title="Permanent link">&para;</a></h3>
 <p>Computes per-joint offsets and a gripper range for a GELLO leader arm held at a known pose, and prints a
 ready-to-paste <code>GelloLeaderConfig(...)</code>. Needs the <code>gello</code> extra.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>eden<span class="w"> </span>gello<span class="w"> </span>calibrate<span class="w"> </span>--port<span class="w"> </span>/dev/ttyUSB0<span class="w"> </span>--start-dofs<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span>--signs<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="m">1</span><span class="w"> </span>-1<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="m">1</span><span class="w"> </span>--gripper<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">    </span>--output<span class="w"> </span>configs/gello_ur5e.yaml
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>eden<span class="w"> </span>gello<span class="w"> </span>calibrate<span class="w"> </span>--port<span class="w"> </span>/dev/ttyUSB0<span class="w"> </span>--start-dofs<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">0</span><span class="w"> </span>--signs<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="m">1</span><span class="w"> </span>-1<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="m">1</span><span class="w"> </span>--gripper<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">    </span>--output<span class="w"> </span>configs/gello_ur5e.yaml
 </span></code></pre></div>
 <table>
 <thead>
@@ -7404,8 +7497,8 @@ operator's commands. The body is the Genesis simulator by default. Needs the <co
 </table>
 <h2 id="viewing-and-utilities">Viewing and utilities<a class="headerlink" href="#viewing-and-utilities" title="Permanent link">&para;</a></h2>
 <h3 id="eden-view"><code>eden view</code><a class="headerlink" href="#eden-view" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>eden<span class="w"> </span>view<span class="w"> </span>Yam<span class="w">                     </span><span class="c1"># an entity options class by name</span>
-</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>eden<span class="w"> </span>view<span class="w"> </span>scan.ply<span class="w">                </span><span class="c1"># a Gaussian-splat .ply</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>eden<span class="w"> </span>view<span class="w"> </span>Yam<span class="w">                     </span><span class="c1"># an entity options class by name</span>
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>eden<span class="w"> </span>view<span class="w"> </span>scan.ply<span class="w">                </span><span class="c1"># a Gaussian-splat .ply</span>
 </span></code></pre></div>
 <p>Opens an entity, by the name of its options class or a composite rig's name, or a Gaussian-splat <code>.ply</code> file, in a
 viewer.</p>
@@ -7432,7 +7525,7 @@ viewer.</p>
 </tbody>
 </table>
 <h3 id="eden-arrange"><code>eden arrange</code><a class="headerlink" href="#eden-arrange" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>eden<span class="w"> </span>arrange<span class="w"> </span>FrankaEmikaPanda<span class="w"> </span>YCB003CrackerBox<span class="w"> </span>-o<span class="w"> </span>scene_snippet.py
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>eden<span class="w"> </span>arrange<span class="w"> </span>FrankaEmikaPanda<span class="w"> </span>YCB003CrackerBox<span class="w"> </span>-o<span class="w"> </span>scene_snippet.py
 </span></code></pre></div>
 <p>Spawns entities (by options class name) with ImGui sliders for each one's base pose and joints, and exports a
 <code>SceneOptions</code> snippet with the arrangement. Needs the <code>vis</code> extra.</p>
@@ -7459,7 +7552,7 @@ viewer.</p>
 </tbody>
 </table>
 <h3 id="eden-snap"><code>eden snap</code><a class="headerlink" href="#eden-snap" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>eden<span class="w"> </span>snap<span class="w"> </span>Yam<span class="w"> </span>-o<span class="w"> </span>yam.png
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>eden<span class="w"> </span>snap<span class="w"> </span>Yam<span class="w"> </span>-o<span class="w"> </span>yam.png
 </span></code></pre></div>
 <p>Renders one image of an entity.</p>
 <table>
@@ -7481,11 +7574,12 @@ viewer.</p>
 </tbody>
 </table>
 <h3 id="eden-audit"><code>eden audit</code><a class="headerlink" href="#eden-audit" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>eden<span class="w"> </span>audit<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w">                         </span><span class="c1"># the task's robot, at the task's physics</span>
-</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>eden<span class="w"> </span>audit<span class="w"> </span>--task<span class="w"> </span>robosuite_lift<span class="w"> </span>--robot<span class="w"> </span>ur5e_2f85<span class="w"> </span>--entity<span class="w"> </span>robot_gripper<span class="w">   </span><span class="c1"># a variant's rig part, by scene name</span>
-</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>eden<span class="w"> </span>audit<span class="w"> </span>ur5e<span class="w"> </span>--cpu<span class="w">                             </span><span class="c1"># an entity by registry key or class name, at EnvOptions()</span>
-</span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a>eden<span class="w"> </span>audit<span class="w"> </span>path/to/arm.urdf<span class="w"> </span>--fixed-base<span class="w">          </span><span class="c1"># a raw asset file; a URDF arm needs its base pinned</span>
-</span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>eden<span class="w"> </span>audit<span class="w"> </span>path/to/mug.xml<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w"> </span>--json<span class="w"> </span>mug_audit.json<span class="w">   </span><span class="c1"># a new asset at a task's physics, as JSON</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>eden<span class="w"> </span>audit<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w">                         </span><span class="c1"># the task's robot, at the task's physics</span>
+</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>eden<span class="w"> </span>audit<span class="w"> </span>--task<span class="w"> </span>robosuite_lift<span class="w"> </span>--robot<span class="w"> </span>ur5e_2f85<span class="w"> </span>--entity<span class="w"> </span>robot_gripper<span class="w">   </span><span class="c1"># a variant's rig part, by scene name</span>
+</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>eden<span class="w"> </span>audit<span class="w"> </span>ur5e<span class="w"> </span>--cpu<span class="w">                             </span><span class="c1"># an entity by registry key or class name, at EnvOptions()</span>
+</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a>eden<span class="w"> </span>audit<span class="w"> </span>OliWuji<span class="w"> </span>--assembled<span class="w"> </span>--cpu<span class="w">              </span><span class="c1"># a composite rig with all parts, welds, covers and gains</span>
+</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a>eden<span class="w"> </span>audit<span class="w"> </span>path/to/arm.urdf<span class="w"> </span>--fixed-base<span class="w">          </span><span class="c1"># a raw asset file; a URDF arm needs its base pinned</span>
+</span><span id="__span-19-6"><a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a>eden<span class="w"> </span>audit<span class="w"> </span>path/to/mug.xml<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w"> </span>--json<span class="w"> </span>mug_audit.json<span class="w">   </span><span class="c1"># a new asset at a task's physics, as JSON</span>
 </span></code></pre></div>
 <p>Builds one entity alone on a ground plane, with one env, and runs these checks on the built model:</p>
 <table>
@@ -7538,8 +7632,10 @@ for a plain MJCF, and the report's first line says so.
 Otherwise the target names it: an existing file, or a path ending in a suffix the entity loader builds (<code>.urdf</code>,
 <code>.xml</code> for MJCF, <code>.usd</code>, <code>.usda</code>, <code>.usdc</code>, <code>.usdz</code>, <code>.obj</code>, <code>.stl</code>, <code>.ply</code>, <code>.glb</code>, <code>.gltf</code>), is loaded as a file and
 any other suffix is refused with that list; anything else is looked up like <code>eden view</code> does. A file's base is free
-unless it is an MJCF whose top-level body has no free joint. A composite rig named as a target is refused, naming
-its parts.</p>
+unless it is an MJCF whose top-level body has no free joint. A composite rig named as a target is refused unless
+<code>--assembled</code> is passed, in which case <code>audit_composite</code> builds all parts and welds together and adds
+<code>assembly_welds</code>, <code>assembly_covers</code>, <code>assembly_hold</code>/<code>assembly_settle</code>, and post-build inventory (joints, limits, PD
+gains, covers, source SHA-256 hashes, MJCF contact excludes) under <code>assembly</code> with <code>mode: "assembled"</code>.</p>
 <p><strong>Which physics.</strong> With <code>--task</code>, the task's <code>env_options</code> (timestep, substeps, integrator, solver), without its
 CUDA graph or gradients; otherwise <code>EnvOptions()</code> (<code>sim_dt=0.005</code>, one substep, the default integrator). The first
 line of the report names them. Hold drift and settling depend on them, so audit at the physics of the task that will
@@ -7578,15 +7674,24 @@ status 1 when any check fails.</p>
 <td>Simulated time for <code>settle</code> and <code>hold</code>. Default 2.0. A run shorter than the drop (0.1 s from 5 cm), a 0.5 s landing allowance and the 0.25 s graded window together, 0.85 s, is refused, since its graded window would contain the landing.</td>
 </tr>
 <tr>
+<td><code>--assembled</code></td>
+<td>Audit a composite rig (e.g. <code>OliWuji</code>, <code>ur5e_2f85</code>) assembled with all its parts and welds.</td>
+</tr>
+<tr>
 <td><code>--json PATH</code></td>
 <td>Also write the report as JSON. Its directory must exist.</td>
 </tr>
+<tr>
+<td><code>--result-json [PATH]</code></td>
+<td>Emit the unified JSON result envelope to stdout (<code>-</code>) or <code>PATH</code> (keeps logs on stderr).</td>
+</tr>
 </tbody>
 </table>
-<p>From Python, <code>audit_entity(options, env_options=..., thresholds=...)</code> in <code>eden.utils.asset_audit</code> returns the
-<code>AuditReport</code> (<code>render()</code>, <code>as_dict()</code>, <code>to_json(path)</code>); the thresholds are fields of <code>AuditThresholds</code>.</p>
+<p>From Python, <code>audit_entity(options, env_options=..., thresholds=...)</code> and <code>audit_composite(composite, ...)</code> in
+<code>eden.utils.asset_audit</code> return an <code>AuditReport</code> (<code>render()</code>, <code>as_dict()</code>, <code>to_json(path)</code>); the thresholds are fields
+of <code>AuditThresholds</code>.</p>
 <h3 id="eden-gif"><code>eden gif</code><a class="headerlink" href="#eden-gif" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>eden<span class="w"> </span>gif<span class="w"> </span>video.mp4<span class="w">                </span><span class="c1"># writes video.gif beside it</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>eden<span class="w"> </span>gif<span class="w"> </span>video.mp4<span class="w">                </span><span class="c1"># writes video.gif beside it</span>
 </span></code></pre></div>
 <p>Converts an <code>.mp4</code> to a <code>.gif</code> at 10 fps and 640 px wide. Calls <code>ffmpeg</code>, which must be on your <code>PATH</code>.</p>
 <h3 id="eden-clean"><code>eden clean</code><a class="headerlink" href="#eden-clean" title="Permanent link">&para;</a></h3>
