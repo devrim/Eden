@@ -3790,6 +3790,39 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#eden.options.envs.CudaGraphOptions.capture_observations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;capture_observations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.envs.CudaGraphOptions.capture_motion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;capture_motion
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.envs.CudaGraphOptions.fast_masked_reset" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;fast_masked_reset
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6206,6 +6239,39 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#eden.options.envs.CudaGraphOptions.capture_observations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;capture_observations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.envs.CudaGraphOptions.capture_motion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;capture_motion
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.envs.CudaGraphOptions.fast_masked_reset" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;fast_masked_reset
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -8290,23 +8356,23 @@ Defaults to None.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>eden/options/envs.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-327">327</a></span>
-<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-328">328</a></span>
-<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-329">329</a></span>
-<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-330">330</a></span>
-<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-331">331</a></span>
-<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-332">332</a></span>
-<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-333">333</a></span>
-<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-334">334</a></span>
-<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-335">335</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-327"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-327" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-327"></a><span class="k">def</span><span class="w"> </span><span class="nf">reset_training_only_fields</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
-</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-328"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-328" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-328"></a><span class="w">    </span><span class="sd">"""Reset every field in :attr:`training_only_fields` to its default; return the names of those it changed."""</span>
-</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-329"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-329" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-329"></a>    <span class="n">changed</span> <span class="o">=</span> <span class="p">[]</span>
-</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-330"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-330" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-330"></a>    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">training_only_fields</span><span class="p">:</span>
-</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-331"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-331" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-331"></a>        <span class="n">default</span> <span class="o">=</span> <span class="nb">type</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="n">model_fields</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">get_default</span><span class="p">(</span><span class="n">call_default_factory</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-332"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-332" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-332"></a>        <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="o">!=</span> <span class="n">default</span><span class="p">:</span>
-</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-333"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-333" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-333"></a>            <span class="nb">setattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">default</span><span class="p">)</span>
-</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-334"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-334" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-334"></a>            <span class="n">changed</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
-</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-335"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-335" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-335"></a>    <span class="k">return</span> <span class="n">changed</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-342">342</a></span>
+<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-343">343</a></span>
+<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-344">344</a></span>
+<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-345">345</a></span>
+<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-346">346</a></span>
+<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-347">347</a></span>
+<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-348">348</a></span>
+<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-349">349</a></span>
+<span class="normal"><a href="#eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-350">350</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-342"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-342" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-342"></a><span class="k">def</span><span class="w"> </span><span class="nf">reset_training_only_fields</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-343"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-343" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-343"></a><span class="w">    </span><span class="sd">"""Reset every field in :attr:`training_only_fields` to its default; return the names of those it changed."""</span>
+</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-344"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-344" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-344"></a>    <span class="n">changed</span> <span class="o">=</span> <span class="p">[]</span>
+</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-345"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-345" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-345"></a>    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">training_only_fields</span><span class="p">:</span>
+</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-346"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-346" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-346"></a>        <span class="n">default</span> <span class="o">=</span> <span class="nb">type</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="n">model_fields</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">get_default</span><span class="p">(</span><span class="n">call_default_factory</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-347"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-347" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-347"></a>        <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="o">!=</span> <span class="n">default</span><span class="p">:</span>
+</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-348"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-348" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-348"></a>            <span class="nb">setattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">default</span><span class="p">)</span>
+</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-349"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-349" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-349"></a>            <span class="n">changed</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+</span><span id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__span-0-350"><a id="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-350" name="eden.options.envs.EnvOptions.reset_training_only_fields--source--__codelineno-0-350"></a>    <span class="k">return</span> <span class="n">changed</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -8460,6 +8526,72 @@ Defaults to 2.</p>
               <div class="doc-md-description">
                 <p>Raise at build when the env is not on a CUDA device. <code>False</code> runs the graded phase eagerly there, for a
 task config that must also build on a CPU or Metal host. Defaults to True.</p>
+              </div>
+              <p>
+                  <span class="doc-attribute-annotation">
+                    <b>TYPE:</b>
+                      <code><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></code>
+                  </span>
+              </p>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><a class="autorefs autorefs-internal" title="&lt;code class=&quot;doc-symbol doc-symbol-heading doc-symbol-attribute&quot;&gt;&lt;/code&gt;            &lt;span class=&quot;doc doc-object-name doc-attribute-name&quot;&gt;capture_observations&lt;/span&gt;
+
+
+  &lt;span class=&quot;doc doc-labels&quot;&gt;
+      &lt;small class=&quot;doc doc-label doc-label-class-attribute&quot;&gt;&lt;code&gt;class-attribute&lt;/code&gt;&lt;/small&gt;
+      &lt;small class=&quot;doc doc-label doc-label-instance-attribute&quot;&gt;&lt;code&gt;instance-attribute&lt;/code&gt;&lt;/small&gt;
+  &lt;/span&gt; (&lt;code&gt;eden.options.envs.CudaGraphOptions.capture_observations&lt;/code&gt;)" href="#eden.options.envs.CudaGraphOptions.capture_observations">capture_observations</a></code></td>
+            <td class="doc-attribute-details">
+              <div class="doc-md-description">
+                <p>Also capture phase 19 (<code>observation_manager.compute(update_history=True)</code>) into a CUDA graph when the
+observation manager is graph-compatible (no cameras, no host-syncing <code>nan_policy</code>). Defaults to True.</p>
+              </div>
+              <p>
+                  <span class="doc-attribute-annotation">
+                    <b>TYPE:</b>
+                      <code><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></code>
+                  </span>
+              </p>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><a class="autorefs autorefs-internal" title="&lt;code class=&quot;doc-symbol doc-symbol-heading doc-symbol-attribute&quot;&gt;&lt;/code&gt;            &lt;span class=&quot;doc doc-object-name doc-attribute-name&quot;&gt;capture_motion&lt;/span&gt;
+
+
+  &lt;span class=&quot;doc doc-labels&quot;&gt;
+      &lt;small class=&quot;doc doc-label doc-label-class-attribute&quot;&gt;&lt;code&gt;class-attribute&lt;/code&gt;&lt;/small&gt;
+      &lt;small class=&quot;doc doc-label doc-label-instance-attribute&quot;&gt;&lt;code&gt;instance-attribute&lt;/code&gt;&lt;/small&gt;
+  &lt;/span&gt; (&lt;code&gt;eden.options.envs.CudaGraphOptions.capture_motion&lt;/code&gt;)" href="#eden.options.envs.CudaGraphOptions.capture_motion">capture_motion</a></code></td>
+            <td class="doc-attribute-details">
+              <div class="doc-md-description">
+                <p>Also capture <code>motion_manager.fill_data()</code> into a CUDA graph on mimic environments. Defaults to True.</p>
+              </div>
+              <p>
+                  <span class="doc-attribute-annotation">
+                    <b>TYPE:</b>
+                      <code><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></code>
+                  </span>
+              </p>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><a class="autorefs autorefs-internal" title="&lt;code class=&quot;doc-symbol doc-symbol-heading doc-symbol-attribute&quot;&gt;&lt;/code&gt;            &lt;span class=&quot;doc doc-object-name doc-attribute-name&quot;&gt;fast_masked_reset&lt;/span&gt;
+
+
+  &lt;span class=&quot;doc doc-labels&quot;&gt;
+      &lt;small class=&quot;doc doc-label doc-label-class-attribute&quot;&gt;&lt;code&gt;class-attribute&lt;/code&gt;&lt;/small&gt;
+      &lt;small class=&quot;doc doc-label doc-label-instance-attribute&quot;&gt;&lt;code&gt;instance-attribute&lt;/code&gt;&lt;/small&gt;
+  &lt;/span&gt; (&lt;code&gt;eden.options.envs.CudaGraphOptions.fast_masked_reset&lt;/code&gt;)" href="#eden.options.envs.CudaGraphOptions.fast_masked_reset">fast_masked_reset</a></code></td>
+            <td class="doc-attribute-details">
+              <div class="doc-md-description">
+                <p>Use a sync-free, CUDA-graphed masked <code>scene.reset</code> on pure rigid-body CUDA scenes instead of the
+per-step <code>reset_buf.nonzero()</code> GPU-&gt;CPU sync. Note that when active, <code>RLEnvBase.step()</code> emits
+<code>extras["log"]</code> on every step (with zeroed episode averages on 0-reset steps); Eden's <code>rsl_rl</code>
+runners filter those out once per iteration via :class:<code>MaskedResetLogFilterMixin</code>, while direct
+<code>RLEnvBase.step()</code> callers or custom loggers that average <code>extras["log"]</code> should filter on
+<code>reset_buf.any()</code> or set <code>fast_masked_reset=False</code>. Defaults to True.</p>
               </div>
               <p>
                   <span class="doc-attribute-annotation">
@@ -8630,6 +8762,75 @@ task config that must also build on a CPU or Metal host. Defaults to True.</p>
 
 <a href="#eden.options.envs.CudaGraphOptions.require_cuda" class="headerlink" title="Permanent link">&para;</a></h4>
 <div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">require_cuda</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></span> <span class="o">=</span> <span class="kc">True</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="eden.options.envs.CudaGraphOptions.capture_observations" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">capture_observations</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.envs.CudaGraphOptions.capture_observations" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">capture_observations</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></span> <span class="o">=</span> <span class="kc">True</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="eden.options.envs.CudaGraphOptions.capture_motion" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">capture_motion</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.envs.CudaGraphOptions.capture_motion" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">capture_motion</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></span> <span class="o">=</span> <span class="kc">True</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="eden.options.envs.CudaGraphOptions.fast_masked_reset" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">fast_masked_reset</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.envs.CudaGraphOptions.fast_masked_reset" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">fast_masked_reset</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></span> <span class="o">=</span> <span class="kc">True</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">

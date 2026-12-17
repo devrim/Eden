@@ -21502,6 +21502,7 @@ configures) next to the implementation.</p>
 
         <p>Models, algorithms and runners for rsl-rl-lib &gt;= 5, selected through their options' <code>class_name</code>.</p>
 <ul>
+<li>:mod:<code>.ppo</code> — CUDA-graphed, sync-free PPO (selected automatically via <code>RslRlPpoAlgorithmOptions.use_cuda_graph</code>).</li>
 <li>:mod:<code>.simba</code> — a SimBaV2 actor / critic behind one encoder per observation group.</li>
 <li>:mod:<code>.muon_ppo</code> — PPO whose optimizer is Muon for the 2-D weights and AdamW for the rest.</li>
 <li>:mod:<code>.him</code> — HIMLoco (OpenHomie's <code>HIMPPO</code>): a self-supervised history estimator feeding the
