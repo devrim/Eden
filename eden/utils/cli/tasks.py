@@ -451,6 +451,35 @@ def _add_shared_policy_cli_args(parser, *, command: Literal["inference", "deploy
     add_if_absent("--motion_file", default=None, help=motion_help)
 
 
+def _apply_fast_training_flags(config) -> list[str]:
+    """Enable CUDA fast-path settings on ``config`` for ``eden train --fast``.
+
+    Returns human-readable descriptions of the fields that were enabled.
+    """
+    from eden.options.envs import CudaGraphOptions
+
+    enabled: list[str] = []
+    if config.env_options.cuda_graph_options is None:
+        config.env_options.cuda_graph_options = CudaGraphOptions(require_cuda=False)
+        enabled.append("env_options.cuda_graph_options=CudaGraphOptions(require_cuda=False)")
+
+    runner = config.runner_options
+    if runner is None:
+        return enabled
+    if hasattr(runner, "check_for_nan") and runner.check_for_nan:
+        runner.check_for_nan = False
+        enabled.append("runner_options.check_for_nan=False")
+    alg = getattr(runner, "algorithm", None)
+    if alg is not None and getattr(alg, "class_name", None) == "PPO":
+        if hasattr(alg, "use_cuda_graph") and not alg.use_cuda_graph:
+            alg.use_cuda_graph = True
+            enabled.append("algorithm.use_cuda_graph=True")
+        if hasattr(alg, "use_mixed_precision") and not alg.use_mixed_precision:
+            alg.use_mixed_precision = True
+            enabled.append("algorithm.use_mixed_precision=True")
+    return enabled
+
+
 def train_task(extra_args: list[str]) -> None:
     """``eden train --task <name> [task-mod flags]`` — train a registered task.
 
@@ -497,6 +526,12 @@ def train_task(extra_args: list[str]) -> None:
         help="wandb group for this run (defaults to the task name). Ablation arms sharing "
         "a group are compared together in the wandb UI. Ignored unless --logger wandb.",
     )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Enable CUDA fast-path training: CudaGraphOptions(require_cuda=False) if unset, "
+        "PPO use_cuda_graph=True + use_mixed_precision=True (rsl_rl >= 6.0), and check_for_nan=False.",
+    )
     args = parser.parse_args(extra_args)
     _validate_task_arg(args, parser)
     if args.num_envs is not None and args.num_envs <= 0:
@@ -538,6 +573,10 @@ def train_task(extra_args: list[str]) -> None:
         )
     if args.num_envs is not None:
         config.env_options.num_envs = args.num_envs
+    if args.fast:
+        fast_changes = _apply_fast_training_flags(config)
+        if fast_changes:
+            en.logger.info(f"⚡ --fast enabled: {', '.join(fast_changes)}")
     if hasattr(config.runner_options, "logger"):
         config.runner_options.logger = args.logger
     # Group runs in wandb (its natural home for ablation arms; the run_name folded into the

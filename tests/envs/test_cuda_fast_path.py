@@ -16,8 +16,13 @@ from eden.managers.terms.actions.joint_actions import (
     NullJointAction,
 )
 from eden.managers.terms.actions.task_space_actions import DifferentialIKController, OperationalSpaceController
-from eden.managers.terms.commands.velocity import UniformVelocityCommand
+from eden.managers.terms.commands.gait import GaitPhaseCommand
+from eden.managers.terms.commands.oracle import UniformSE3Command, UniformT3Command
+from eden.managers.terms.commands.velocity import ConstantVelocityCommand, UniformVelocityCommand
 from eden.options.envs import CudaGraphOptions
+from eden.tasks.homie.custom_terms.commands import HomieCommand
+from eden.tasks.husky.custom_terms.commands import ConstantSkateCommand
+from eden.tasks.piano.custom_terms.commands import SongCommand
 from eden.tasks.reorient.custom_terms.commands import InHandReorientCommand
 
 
@@ -90,8 +95,46 @@ def test_needs_substep_apply_for_joint_controllers():
 
 
 def test_sync_free_command_terms_opt_in_to_empty_mask_resample():
-    assert UniformVelocityCommand._resample_accepts_empty_mask is True
-    assert InHandReorientCommand._resample_accepts_empty_mask is True
+    for cls in (
+        UniformVelocityCommand,
+        ConstantVelocityCommand,
+        UniformT3Command,
+        UniformSE3Command,
+        GaitPhaseCommand,
+        InHandReorientCommand,
+        HomieCommand,
+        SongCommand,
+        ConstantSkateCommand,
+    ):
+        assert cls._resample_accepts_empty_mask is True, f"{cls.__name__} missing _resample_accepts_empty_mask"
+
+
+def test_apply_fast_training_flags_enables_cuda_graph_ppo_and_disables_nan_check():
+    from eden.options.learning.rsl_rl import (
+        RslRlActorOptions,
+        RslRlCriticOptions,
+        RslRlOnPolicyRunnerOptions,
+        RslRlPpoAlgorithmOptions,
+    )
+    from eden.utils.cli.tasks import _apply_fast_training_flags
+    from eden.utils.configs import EdenRLConfig, EnvOptions
+
+    cfg = EdenRLConfig(
+        env_options=EnvOptions(cuda_graph_options=None),
+        runner_options=RslRlOnPolicyRunnerOptions(
+            actor=RslRlActorOptions(),
+            critic=RslRlCriticOptions(),
+            check_for_nan=True,
+            algorithm=RslRlPpoAlgorithmOptions(use_cuda_graph=False, use_mixed_precision=False),
+        ),
+    )
+    changes = _apply_fast_training_flags(cfg)
+    assert cfg.env_options.cuda_graph_options is not None
+    assert cfg.env_options.cuda_graph_options.require_cuda is False
+    assert cfg.runner_options.check_for_nan is False
+    assert cfg.runner_options.algorithm.use_cuda_graph is True
+    assert cfg.runner_options.algorithm.use_mixed_precision is True
+    assert len(changes) == 4
 
 
 def test_observation_phase_graph_term_fingerprint_tracks_scale_and_clip():
