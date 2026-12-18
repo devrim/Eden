@@ -5526,12 +5526,15 @@ valid robot hand-object trajectories — the retargeting's real output.</p>
 <div class="tabbed-content">
 <div class="tabbed-block">
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"eden-world[flashdexretarget]"</span><span class="w">   </span><span class="c1"># the dataset pipeline (eden retarget flashdex)</span>
-</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"eden-world[flashsac]"</span><span class="w"> </span><span class="s2">"rsl-rl-flashsac @ git+https://github.com/Holiday-Robot/rsl_rl_flashsac@9822b1b7e0b5cce45e7f79d6b3e2c169fa042faa"</span>
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"eden-world[flashsac]"</span><span class="w"> </span><span class="s2">"rsl-rl-lib&gt;=5.4.2,&lt;6"</span><span class="w"> </span><span class="s2">"rsl-rl-flashsac @ git+https://github.com/Holiday-Robot/rsl_rl_flashsac@9822b1b7e0b5cce45e7f79d6b3e2c169fa042faa"</span>
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>uv<span class="w"> </span>sync<span class="w"> </span>--inexact<span class="w"> </span>--extra<span class="w"> </span>flashdexretarget
 </span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>uv<span class="w"> </span>sync<span class="w"> </span>--inexact<span class="w"> </span>--extra<span class="w"> </span>flashsac<span class="w"> </span>--group<span class="w"> </span>flashsac-git
+</span></code></pre></div>
+<p>For FlashSAC training and inference, prefix each command with <code>uv run --no-sync --with "rsl-rl-lib&gt;=5.4.2,&lt;6"</code>.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>uv<span class="w"> </span>run<span class="w"> </span>--no-sync<span class="w"> </span>--with<span class="w"> </span><span class="s2">"rsl-rl-lib&gt;=5.4.2,&lt;6"</span><span class="w"> </span>eden<span class="w"> </span>train<span class="w"> </span>--task<span class="w"> </span>flashdexretarget<span class="w"> </span>--motion<span class="w"> </span>/data/taco_fdr/xhand/motion.pt<span class="w"> </span>--learner<span class="w"> </span>flashsac
 </span></code></pre></div>
 </div>
 </div>
@@ -5541,9 +5544,9 @@ valid robot hand-object trajectories — the retargeting's real output.</p>
 <p><code>eden inference</code> replays the run's saved <code>config.json</code>, and a task flag such as <code>--motion</code> cannot apply to a saved
 config. To roll a policy out on other clips, copy the checkpoint out of its run directory first, so no
 <code>config.json</code> sits beside it:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>cp<span class="w"> </span>logs/flashdexretarget/&lt;run&gt;/model_&lt;iter&gt;.pt<span class="w"> </span>/tmp/policy.pt
-</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>eden<span class="w"> </span>inference<span class="w"> </span>--task<span class="w"> </span>flashdexretarget<span class="w"> </span>--motion<span class="w"> </span>/data/held_out/xhand/motion.pt<span class="w"> </span>--learner<span class="w"> </span>&lt;learner&gt;<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">    </span>--checkpoint<span class="w"> </span>/tmp/policy.pt<span class="w"> </span>--num_envs<span class="w"> </span><span class="m">512</span><span class="w"> </span>--episodes<span class="w"> </span><span class="m">2048</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>cp<span class="w"> </span>logs/flashdexretarget/&lt;run&gt;/model_&lt;iter&gt;.pt<span class="w"> </span>/tmp/policy.pt
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>eden<span class="w"> </span>inference<span class="w"> </span>--task<span class="w"> </span>flashdexretarget<span class="w"> </span>--motion<span class="w"> </span>/data/held_out/xhand/motion.pt<span class="w"> </span>--learner<span class="w"> </span>&lt;learner&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="w">    </span>--checkpoint<span class="w"> </span>/tmp/policy.pt<span class="w"> </span>--num_envs<span class="w"> </span><span class="m">512</span><span class="w"> </span>--episodes<span class="w"> </span><span class="m">2048</span>
 </span></code></pre></div>
 </div>
 <p>With FlashSAC the replay buffer holds whole observations in float16: 50M rows with one XHand need about 154 GB of

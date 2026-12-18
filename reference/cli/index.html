@@ -5961,7 +5961,7 @@ Eden is installed.</p>
 </tr>
 <tr>
 <td><a href="#eden-export"><code>eden export</code></a></td>
-<td>Export a checkpoint's policy as ONNX / TorchScript plus <code>policy_spec.json</code></td>
+<td>Export a checkpoint's policy as ONNX plus <code>policy_spec.json</code></td>
 </tr>
 <tr>
 <td><a href="#eden-deploy"><code>eden deploy</code></a></td>
@@ -6349,7 +6349,7 @@ environment. See <a href="../../guides/policy-export/">Exporting a policy</a>.</
 <tbody>
 <tr>
 <td><code>--format FORMAT</code></td>
-<td>Comma-separated formats from <code>onnx</code> and <code>jit</code>. Default: all of them.</td>
+<td>Comma-separated export format(s) from <code>onnx</code>. Default: <code>onnx</code>.</td>
 </tr>
 <tr>
 <td><code>--out DIR</code></td>
@@ -6357,7 +6357,7 @@ environment. See <a href="../../guides/policy-export/">Exporting a policy</a>.</
 </tr>
 <tr>
 <td><code>--no_verify</code></td>
-<td>Skip checking each exported graph against the policy on the environment's observations. The ONNX check needs the <code>onnx</code> extra.</td>
+<td>Skip checking the exported ONNX graph against the policy on the environment's observations (<code>onnxruntime</code>).</td>
 </tr>
 </tbody>
 </table>

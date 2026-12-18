@@ -4920,7 +4920,7 @@ the package layout.</p>
 </span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="c1"># Roll a checkpoint out. --rec records an mp4 into the run's log directory.</span>
 </span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>eden<span class="w"> </span>inference<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w"> </span>--checkpoint<span class="w"> </span>logs/reacher/&lt;run&gt;/model_&lt;iter&gt;.pt<span class="w"> </span>--rec
 </span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>
-</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="c1"># Export the policy for a runtime outside Eden (ONNX / TorchScript + policy_spec.json).</span>
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="c1"># Export the policy for a runtime outside Eden (ONNX + policy_spec.json).</span>
 </span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>eden<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--task<span class="w"> </span>reacher<span class="w"> </span>--checkpoint<span class="w"> </span>logs/reacher/&lt;run&gt;/model_&lt;iter&gt;.pt
 </span></code></pre></div>
 <p>A training run writes into <code>logs/&lt;task&gt;/&lt;timestamp&gt;-&lt;run id&gt;/</code>: the checkpoints <code>model_&lt;iter&gt;.pt</code>, the exact

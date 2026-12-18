@@ -5136,10 +5136,10 @@ the same reason a variant flag such as <code>--difficulty</code> cannot be combi
 <h2 id="4-export-it">4. Export it<a class="headerlink" href="#4-export-it" title="Permanent link">&para;</a></h2>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>eden<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--task<span class="w"> </span>reacher<span class="w"> </span>--checkpoint<span class="w"> </span>&lt;path/to/model_100.pt&gt;
 </span></code></pre></div>
-<p>This writes the policy as ONNX and TorchScript, plus a <code>policy_spec.json</code> that describes its observations, actions
-and control rate, into <code>exported/&lt;checkpoint name&gt;/</code> next to the checkpoint. Each exported graph is checked
-against the policy on the environment's observations; the ONNX check needs the <code>onnx</code> extra, and <code>--no_verify</code>
-skips the checks. <a href="../../guides/policy-export/">Exporting a policy</a> describes the files.</p>
+<p>This writes the policy as ONNX, plus a <code>policy_spec.json</code> that describes its observations, actions
+and control rate, into <code>exported/&lt;checkpoint name&gt;/</code> next to the checkpoint. The exported graph is checked
+against the policy on the environment's observations; exporting needs the <code>onnx</code> extra, and <code>--no_verify</code>
+skips the parity check. <a href="../../guides/policy-export/">Exporting a policy</a> describes the files.</p>
 <h2 id="5-check-it-against-mujoco-then-hardware">5. Check it against MuJoCo, then hardware<a class="headerlink" href="#5-check-it-against-mujoco-then-hardware" title="Permanent link">&para;</a></h2>
 <p><code>eden deploy</code> runs the policy through the same loop it uses on a real robot. With <code>--mujoco</code>, the robot is a MuJoCo
 model instead, which checks the policy against a second physics engine before you touch hardware:</p>

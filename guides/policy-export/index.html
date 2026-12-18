@@ -5193,16 +5193,15 @@
 
 <h1 id="exporting-a-policy-for-your-own-runtime">Exporting a Policy for Your Own Runtime<a class="headerlink" href="#exporting-a-policy-for-your-own-runtime" title="Permanent link">&para;</a></h1>
 <p><code>eden deploy</code> runs a checkpoint on a robot, but it needs Eden installed on the robot's computer. To run a trained
-policy on your own stack instead (ROS 2, a Jetson, a C++ controller), export it with <code>eden export</code>. The export is a
-graph that any ONNX or TorchScript runtime can load, plus a <code>policy_spec.json</code> that describes the observation the
+policy on your own stack instead (ROS 2, a Jetson, a C++ controller), export it with <code>eden export</code>. The export is an
+ONNX graph that any ONNX runtime can load, plus a <code>policy_spec.json</code> that describes the observation the
 graph expects, how its output becomes joint targets, and the control rate. This page explains the command, the
 graph's inputs and outputs, and every field of the spec.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>eden<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--task<span class="w"> </span>&lt;task&gt;<span class="w"> </span>--checkpoint<span class="w"> </span>logs/&lt;task&gt;/&lt;run&gt;/model_1500.pt
 </span></code></pre></div>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>logs/&lt;task&gt;/&lt;run&gt;/exported/model_1500/
 </span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>├── policy.onnx         # ONNX graph
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>├── policy.pt           # TorchScript module
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>└── policy_spec.json    # the contract around the graph
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>└── policy_spec.json    # the contract around the graph
 </span></code></pre></div>
 <h2 id="the-command">The command<a class="headerlink" href="#the-command" title="Permanent link">&para;</a></h2>
 <table>
@@ -5226,13 +5225,13 @@ graph's inputs and outputs, and every field of the spec.</p>
 </tr>
 <tr>
 <td><code>--format FORMATS</code></td>
-<td><code>onnx,jit</code></td>
-<td>Comma-separated: <code>onnx</code> writes <code>policy.onnx</code>, <code>jit</code> writes <code>policy.pt</code> (TorchScript).</td>
+<td><code>onnx</code></td>
+<td>Comma-separated export format(s): <code>onnx</code> writes <code>policy.onnx</code>.</td>
 </tr>
 <tr>
 <td><code>--out DIR</code></td>
 <td><code>exported/&lt;checkpoint name&gt;/</code> beside the checkpoint</td>
-<td>Where the files go. An earlier export there is replaced, including a graph of a format not exported this time.</td>
+<td>Where the files go. An earlier export there is replaced.</td>
 </tr>
 <tr>
 <td><code>--no_verify</code></td>
@@ -5249,7 +5248,7 @@ graph's inputs and outputs, and every field of the spec.</p>
 <p>The ONNX graph needs the <code>onnx</code> package, and its parity check needs <code>onnxruntime</code>. Install both with the <code>onnx</code> extra:
 <code>pip install 'eden-world[onnx]'</code>, or <code>uv sync --inexact --extra onnx --reinstall-package onnxruntime</code> in a checkout
 (<code>eden export --help</code> prints the full command for your install, including the step that repairs an <code>onnxruntime</code>
-wheel the GPU extra overwrote). A missing package is reported before anything is built; <code>--format jit</code> needs neither.</p>
+wheel the GPU extra overwrote). A missing package is reported before anything is built.</p>
 <p>How the env is built:</p>
 <ul>
 <li>From the checkpoint's own <code>config.json</code>, with <code>--config</code> / <code>--override</code> on top, exactly as
@@ -5269,24 +5268,20 @@ wheel the GPU extra overwrote). A missing package is reported before anything is
 <tr>
 <th></th>
 <th><code>policy.onnx</code></th>
-<th><code>policy.pt</code></th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>input</td>
 <td><code>obs</code>, shape <code>(batch, obs_dim)</code></td>
-<td><code>obs</code>, shape <code>(batch, obs_dim)</code></td>
 </tr>
 <tr>
 <td>output</td>
 <td><code>actions</code>, shape <code>(batch, action_dim)</code></td>
-<td>the actions</td>
 </tr>
 <tr>
 <td>recurrent state</td>
 <td>explicit: <code>h_in</code> → <code>h_out</code> (and <code>c_in</code> → <code>c_out</code> for an LSTM), shaped <code>(num_layers, batch, hidden)</code>; start from zeros and feed each output back as the next input</td>
-<td>inside the module, batch 1; call <code>reset()</code> at the start of each episode</td>
 </tr>
 </tbody>
 </table>
@@ -5295,34 +5290,33 @@ wheel the GPU extra overwrote). A missing package is reported before anything is
   observation normalizer is baked into the graph, so do not normalize the input yourself.</li>
 <li><strong><code>actions</code> is the raw policy output</strong>, before any action term scales it. The deterministic mean is exported, never
   a sample.</li>
-<li><strong>The ONNX batch axis is dynamic.</strong> TorchScript's is dynamic only for a non-recurrent policy.</li>
+<li><strong>The batch axis is dynamic.</strong></li>
 </ul>
 <h3 id="parity-check">Parity check<a class="headerlink" href="#parity-check" title="Permanent link">&para;</a></h3>
 <p>Before writing the spec, the export steps the env for a few control steps with the policy <code>eden inference</code> runs, then
-replays those observations through every exported graph, threading the recurrent state, and fails if any action
+replays those observations through the exported ONNX graph, threading the recurrent state, and fails if any action
 disagrees (tolerance <code>1e-4</code>, since the graph runs on the CPU and the reference on the env's device). This catches a
 learner whose export hook exports something other than what its model runs. The files are written to a staging
 directory and moved into <code>--out</code> only after the check passes, so a failed export leaves <code>--out</code> as it was. Keep the
 check on unless you have no <code>onnxruntime</code>.</p>
 <h3 id="learners-with-their-own-graph">Learners with their own graph<a class="headerlink" href="#learners-with-their-own-graph" title="Permanent link">&para;</a></h3>
-<p>The graph comes from the policy model's own <code>as_onnx()</code> and <code>as_jit()</code> hooks; rsl-rl-lib's <code>MLPModel</code> and <code>RNNModel</code>
-define them. (Before rsl-rl-lib 5.5.2 the ONNX hook was <code>as_onnx(verbose)</code>; the export passes <code>verbose=False</code> only to a
+<p>The graph comes from the policy model's own <code>as_onnx()</code> hook; rsl-rl-lib's <code>MLPModel</code> and <code>RNNModel</code>
+define it. (Before rsl-rl-lib 5.5.2 the ONNX hook was <code>as_onnx(verbose)</code>; the export passes <code>verbose=False</code> only to a
 hook that declares it, so a model written against either form exports.) A learner whose deployed policy is more than
-an MLP over the observation defines both hooks on its model, each returning a module that runs the deployed
+an MLP over the observation defines <code>as_onnx()</code> on its model, returning a module that runs the deployed
 composition on the flat observation, and sets <code>obs_groups</code> (the groups it concatenates). For an example see
 <code>RmaActorModel</code> in <code>eden/learning/wrappers/rsl_rl/rma/model.py</code>, which injects its estimator's prediction. A model
-with neither hook (HIMLoco's <code>HIMActorCritic</code>) is refused, and the error names what to define.</p>
+without <code>as_onnx()</code> (HIMLoco's <code>HIMActorCritic</code>) is refused, and the error names what to define.</p>
 <h2 id="policy_specjson"><code>policy_spec.json</code><a class="headerlink" href="#policy_specjson" title="Permanent link">&para;</a></h2>
 <p>Every per-DOF list in the spec is in the entity's <strong>column order</strong>: its configured <code>dofs_name</code>, given under
 <code>entities</code>, not the order of the asset file. The top-level keys are <code>schema_version</code>, <code>model</code>, <code>observations</code>,
 <code>actions</code>, <code>entities</code>, <code>rate</code> and <code>provenance</code>. <code>schema_version</code> changes whenever a consumer would have to change with
 it.</p>
 <h3 id="model"><code>model</code><a class="headerlink" href="#model" title="Permanent link">&para;</a></h3>
-<p>The exported files, with the ONNX graph's tensors as it declares them (a dynamic axis appears as <code>"batch"</code>):</p>
+<p>The exported ONNX graph with its tensors as it declares them (a dynamic axis appears as <code>"batch"</code>):</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p">{</span><span class="nt">"onnx"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"file"</span><span class="p">:</span><span class="w"> </span><span class="s2">"policy.onnx"</span><span class="p">,</span>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">          </span><span class="nt">"inputs"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"obs"</span><span class="p">,</span><span class="w"> </span><span class="nt">"shape"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"batch"</span><span class="p">,</span><span class="w"> </span><span class="mi">25</span><span class="p">]}],</span>
-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">          </span><span class="nt">"outputs"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"actions"</span><span class="p">,</span><span class="w"> </span><span class="nt">"shape"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"batch"</span><span class="p">,</span><span class="w"> </span><span class="mi">6</span><span class="p">]}]},</span>
-</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w"> </span><span class="nt">"jit"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"file"</span><span class="p">:</span><span class="w"> </span><span class="s2">"policy.pt"</span><span class="p">}}</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">          </span><span class="nt">"outputs"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"actions"</span><span class="p">,</span><span class="w"> </span><span class="nt">"shape"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"batch"</span><span class="p">,</span><span class="w"> </span><span class="mi">6</span><span class="p">]}]}}</span>
 </span></code></pre></div>
 <h3 id="observations"><code>observations</code><a class="headerlink" href="#observations" title="Permanent link">&para;</a></h3>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="p">{</span><span class="nt">"dim"</span><span class="p">:</span><span class="w"> </span><span class="mi">25</span><span class="p">,</span><span class="w"> </span><span class="nt">"groups"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"policy"</span><span class="p">,</span><span class="w"> </span><span class="nt">"slice"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">25</span><span class="p">],</span><span class="w"> </span><span class="nt">"history_length"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"backfill"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>

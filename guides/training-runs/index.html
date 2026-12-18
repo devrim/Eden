@@ -5953,7 +5953,8 @@ by using that class:</p>
 </tbody>
 </table>
 <p>FlashSAC's backend is not on PyPI; in a checkout install it with
-<code>uv sync --inexact --extra flashsac --group flashsac-git</code>. The ConTrack runner needs its rsl_rl fork, which the
+<code>uv sync --inexact --extra flashsac --group flashsac-git</code>. Run FlashSAC commands with
+<code>uv run --no-sync --with "rsl-rl-lib&gt;=5.4.2,&lt;6" eden ...</code>. The ConTrack runner needs its rsl_rl fork, which the
 <code>eden.learning.wrappers.rsl_rl_contrack</code> module docstring names.</p>
 <h3 id="what-the-runner-checks-and-calls">What the runner checks and calls<a class="headerlink" href="#what-the-runner-checks-and-calls" title="Permanent link">&para;</a></h3>
 <p>The class need not subclass rsl_rl's <code>PPO</code>: the runner calls only its <code>construct_algorithm(obs, env, cfg, device)</code> and
@@ -6085,7 +6086,7 @@ position history window plus a phase flag) that only the AMP discriminator reads
 <li><a href="../task-config/">Task Configuration</a>: where <code>runner_options</code> sits in a task config</li>
 <li><a href="../rl-libraries/">Using Eden with Another RL Library</a>: gymnasium, stable-baselines3, skrl, CleanRL</li>
 <li><a href="../ddp/">Multi-GPU Training</a>: <code>torchrun</code> and SLURM</li>
-<li><a href="../policy-export/">Exporting a Policy</a>: ONNX / TorchScript for your own runtime</li>
+<li><a href="../policy-export/">Exporting a Policy</a>: ONNX for your own runtime</li>
 <li><a href="../deployment/">Deployment</a>: running a checkpoint on a robot, and MuJoCo sim-to-sim</li>
 </ul>
 
