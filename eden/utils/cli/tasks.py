@@ -451,18 +451,31 @@ def _add_shared_policy_cli_args(parser, *, command: Literal["inference", "deploy
     add_if_absent("--motion_file", default=None, help=motion_help)
 
 
-def _apply_fast_training_flags(config) -> list[str]:
-    """Enable CUDA fast-path settings on ``config`` for ``eden train --fast``.
+def _apply_fast_training_flags(
+    config,
+    *,
+    cuda_available: bool | None = None,
+    bf16_supported: bool | None = None,
+) -> list[str]:
+    """Enable CUDA fast-path training settings on ``config`` by default for ``eden train``.
 
-    Returns human-readable descriptions of the fields that were enabled.
+    Leaves ``env_options.cuda_graph_options`` untouched (verified tasks enable it per-task;
+    unverified/Mochi/camera tasks intentionally keep it ``None``), disables per-step NaN host
+    syncs on CUDA, and enables CUDA-graphed PPO + bf16 mixed precision (on bf16-capable GPUs)
+    for stock ``PPO``. Returns human-readable descriptions of the fields that were changed.
     """
-    from eden.options.envs import CudaGraphOptions
+    if cuda_available is None:
+        import torch
+
+        cuda_available = torch.cuda.is_available()
+    if not cuda_available:
+        return []
+    if bf16_supported is None:
+        import torch
+
+        bf16_supported = bool(torch.cuda.is_bf16_supported())
 
     enabled: list[str] = []
-    if config.env_options.cuda_graph_options is None:
-        config.env_options.cuda_graph_options = CudaGraphOptions(require_cuda=False)
-        enabled.append("env_options.cuda_graph_options=CudaGraphOptions(require_cuda=False)")
-
     runner = config.runner_options
     if runner is None:
         return enabled
@@ -474,10 +487,37 @@ def _apply_fast_training_flags(config) -> list[str]:
         if hasattr(alg, "use_cuda_graph") and not alg.use_cuda_graph:
             alg.use_cuda_graph = True
             enabled.append("algorithm.use_cuda_graph=True")
-        if hasattr(alg, "use_mixed_precision") and not alg.use_mixed_precision:
+        if bf16_supported and hasattr(alg, "use_mixed_precision") and not alg.use_mixed_precision:
             alg.use_mixed_precision = True
             enabled.append("algorithm.use_mixed_precision=True")
     return enabled
+
+
+def _disable_fast_training_flags(config) -> list[str]:
+    """Disable CUDA fast-path training settings on ``config`` for ``eden train --no_fast``.
+
+    Returns human-readable descriptions of the fields that were changed.
+    """
+    disabled: list[str] = []
+    if config.env_options.cuda_graph_options is not None:
+        config.env_options.cuda_graph_options = None
+        disabled.append("env_options.cuda_graph_options=None")
+
+    runner = config.runner_options
+    if runner is None:
+        return disabled
+    if hasattr(runner, "check_for_nan") and not runner.check_for_nan:
+        runner.check_for_nan = True
+        disabled.append("runner_options.check_for_nan=True")
+    alg = getattr(runner, "algorithm", None)
+    if alg is not None:
+        if hasattr(alg, "use_cuda_graph") and alg.use_cuda_graph:
+            alg.use_cuda_graph = False
+            disabled.append("algorithm.use_cuda_graph=False")
+        if hasattr(alg, "use_mixed_precision") and alg.use_mixed_precision:
+            alg.use_mixed_precision = False
+            disabled.append("algorithm.use_mixed_precision=False")
+    return disabled
 
 
 def train_task(extra_args: list[str]) -> None:
@@ -527,10 +567,10 @@ def train_task(extra_args: list[str]) -> None:
         "a group are compared together in the wandb UI. Ignored unless --logger wandb.",
     )
     parser.add_argument(
-        "--fast",
+        "--no_fast",
         action="store_true",
-        help="Enable CUDA fast-path training: CudaGraphOptions(require_cuda=False) if unset, "
-        "PPO use_cuda_graph=True + use_mixed_precision=True (rsl_rl >= 6.0), and check_for_nan=False.",
+        help="Disable CUDA fast-path defaults (env CUDA graphs, PPO CUDA graphs + bf16 mixed precision) "
+        "and re-enable per-step NaN checks for debugging or eager FP32 baselines.",
     )
     args = parser.parse_args(extra_args)
     _validate_task_arg(args, parser)
@@ -573,10 +613,14 @@ def train_task(extra_args: list[str]) -> None:
         )
     if args.num_envs is not None:
         config.env_options.num_envs = args.num_envs
-    if args.fast:
+    if args.no_fast:
+        disabled = _disable_fast_training_flags(config)
+        if disabled:
+            en.logger.info(f"--no_fast: {', '.join(disabled)}")
+    elif not args.cpu:
         fast_changes = _apply_fast_training_flags(config)
         if fast_changes:
-            en.logger.info(f"⚡ --fast enabled: {', '.join(fast_changes)}")
+            en.logger.info(f"⚡ CUDA fast path: {', '.join(fast_changes)}")
     if hasattr(config.runner_options, "logger"):
         config.runner_options.logger = args.logger
     # Group runs in wandb (its natural home for ablation arms; the run_name folded into the

@@ -109,32 +109,72 @@ def test_sync_free_command_terms_opt_in_to_empty_mask_resample():
         assert cls._resample_accepts_empty_mask is True, f"{cls.__name__} missing _resample_accepts_empty_mask"
 
 
-def test_apply_fast_training_flags_enables_cuda_graph_ppo_and_disables_nan_check():
+def test_apply_and_disable_fast_training_flags():
+    from eden.options.envs import CudaGraphOptions
     from eden.options.learning.rsl_rl import (
         RslRlActorOptions,
         RslRlCriticOptions,
         RslRlOnPolicyRunnerOptions,
         RslRlPpoAlgorithmOptions,
     )
-    from eden.utils.cli.tasks import _apply_fast_training_flags
+    from eden.utils.cli.tasks import _apply_fast_training_flags, _disable_fast_training_flags
     from eden.utils.configs import EdenRLConfig, EnvOptions
 
-    cfg = EdenRLConfig(
-        env_options=EnvOptions(cuda_graph_options=None),
-        runner_options=RslRlOnPolicyRunnerOptions(
-            actor=RslRlActorOptions(),
-            critic=RslRlCriticOptions(),
-            check_for_nan=True,
-            algorithm=RslRlPpoAlgorithmOptions(use_cuda_graph=False, use_mixed_precision=False),
-        ),
-    )
-    changes = _apply_fast_training_flags(cfg)
-    assert cfg.env_options.cuda_graph_options is not None
-    assert cfg.env_options.cuda_graph_options.require_cuda is False
-    assert cfg.runner_options.check_for_nan is False
-    assert cfg.runner_options.algorithm.use_cuda_graph is True
-    assert cfg.runner_options.algorithm.use_mixed_precision is True
-    assert len(changes) == 4
+    def _make_cfg(*, cuda_graph_options=None, class_name="PPO"):
+        return EdenRLConfig(
+            env_options=EnvOptions(cuda_graph_options=cuda_graph_options),
+            runner_options=RslRlOnPolicyRunnerOptions(
+                actor=RslRlActorOptions(),
+                critic=RslRlCriticOptions(),
+                check_for_nan=True,
+                algorithm=RslRlPpoAlgorithmOptions(
+                    class_name=class_name,
+                    use_cuda_graph=False,
+                    use_mixed_precision=False,
+                ),
+            ),
+        )
+
+    # Non-CUDA: no-op
+    cfg_cpu = _make_cfg()
+    assert _apply_fast_training_flags(cfg_cpu, cuda_available=False, bf16_supported=False) == []
+    assert cfg_cpu.runner_options.check_for_nan is True
+    assert cfg_cpu.runner_options.algorithm.use_cuda_graph is False
+    assert cfg_cpu.runner_options.algorithm.use_mixed_precision is False
+
+    # CUDA without bf16 (e.g. V100/T4): enables PPO CUDA graph + disables NaN check, keeps FP32
+    cfg_no_bf16 = _make_cfg()
+    changes = _apply_fast_training_flags(cfg_no_bf16, cuda_available=True, bf16_supported=False)
+    assert cfg_no_bf16.env_options.cuda_graph_options is None  # leaves unverified/None tasks untouched
+    assert cfg_no_bf16.runner_options.check_for_nan is False
+    assert cfg_no_bf16.runner_options.algorithm.use_cuda_graph is True
+    assert cfg_no_bf16.runner_options.algorithm.use_mixed_precision is False
+    assert len(changes) == 2
+
+    # CUDA with bf16 (Ampere+): enables PPO CUDA graph + bf16 + disables NaN check
+    cfg_bf16 = _make_cfg(cuda_graph_options=CudaGraphOptions(require_cuda=False))
+    changes = _apply_fast_training_flags(cfg_bf16, cuda_available=True, bf16_supported=True)
+    assert cfg_bf16.env_options.cuda_graph_options is not None
+    assert cfg_bf16.runner_options.check_for_nan is False
+    assert cfg_bf16.runner_options.algorithm.use_cuda_graph is True
+    assert cfg_bf16.runner_options.algorithm.use_mixed_precision is True
+    assert len(changes) == 3
+
+    # Custom algorithm subclass: leaves algorithm flags untouched, only disables NaN check
+    cfg_custom = _make_cfg(class_name="CustomPPO")
+    changes_custom = _apply_fast_training_flags(cfg_custom, cuda_available=True, bf16_supported=True)
+    assert cfg_custom.runner_options.check_for_nan is False
+    assert cfg_custom.runner_options.algorithm.use_cuda_graph is False
+    assert cfg_custom.runner_options.algorithm.use_mixed_precision is False
+    assert len(changes_custom) == 1
+
+    # --no_fast disables all fast-path flags and re-enables NaN checks
+    disabled = _disable_fast_training_flags(cfg_bf16)
+    assert cfg_bf16.env_options.cuda_graph_options is None
+    assert cfg_bf16.runner_options.check_for_nan is True
+    assert cfg_bf16.runner_options.algorithm.use_cuda_graph is False
+    assert cfg_bf16.runner_options.algorithm.use_mixed_precision is False
+    assert len(disabled) == 4
 
 
 def test_observation_phase_graph_term_fingerprint_tracks_scale_and_clip():
