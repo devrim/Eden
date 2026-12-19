@@ -26,8 +26,7 @@ Every array a step reads before writing it is STATE: the bodies (:class:`~eden.e
 and the optimizer's history. ``scene.reset(state, envs_idx)`` restores the poses, ``q_prev`` (so the reset pose is
 no motion in the next step), the adaptive scale 1 and the start history of the environments together.
 
-The launches are each module's own kernels, one after the other: the bits are those the modules' tests check. Folding
-them into graph kernels is task S3.8.
+On CUDA, group the work before and after the rigid network into two bound graph launches.
 """
 
 from collections.abc import Callable
@@ -40,20 +39,82 @@ from genesis.utils.data import Config
 from genesis.utils.misc import qd_isfinite
 
 from eden.engine.solvers.nedo.checkpoint import NedoCheckpoint
-from eden.engine.solvers.nedo.collision.colliders import NedoBodyShapeContacts, owned_body_shape_mask
+from eden.engine.solvers.nedo.collision.colliders import (
+    NedoBodyShapeContacts,
+    owned_body_shape_mask,
+    kernel_nedo_body_shape_contact_forces,
+)
 from eden.engine.solvers.nedo.collision.rigid_pairs import (
     NedoRigidPairs,
     RigidShapeArrays,
     collider_shape_offsets,
     rigid_pair_table,
 )
-from eden.engine.solvers.nedo.data import NedoBodies
+from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoJointsInfo
+from eden.engine.solvers.nedo.launch import NedoBoundLaunch
+from eden.engine.solvers.nedo.optimizer import HISTORY_AT_STEP_START
 from eden.engine.solvers.nedo.network import NetworkTopology
-from eden.engine.solvers.nedo.rigid_forces import NedoRigidForcePass
-from eden.engine.solvers.nedo.rigid_optimizer import NedoRigidOptimizer
+from eden.engine.solvers.nedo.rigid_forces import (
+    NedoRigidForcePass,
+    NedoRigidForceBuffers,
+    NedoRigidForceParams,
+    func_nedo_rigid_forces,
+)
+from eden.engine.solvers.nedo.rigid_optimizer import (
+    NedoRigidOptimizer,
+    NedoRigidOptimizerGraph,
+    NedoRigidOptimizerHistory,
+    NedoRigidOptimizerScratch,
+    func_nedo_rigid_evaluate_inputs,
+    func_nedo_rigid_start_step,
+    func_nedo_rigid_evaluate_update,
+    func_nedo_rigid_apply_update,
+    func_nedo_rigid_commit,
+)
 
 if TYPE_CHECKING:
     from eden.engine.solvers.nedo.solver import NedoSolver
+
+
+@qd.kernel(graph=True)
+def kernel_rigid_inputs(
+    first: qd.template(),
+    clear: qd.template(),
+    reset: qd.template(),
+    sizes: qd.template(),
+    terms: qd.template(),
+    dt: qd.Tensor,
+    params: NedoRigidForceParams,
+    bodies: NedoBodies,
+    info: NedoBodiesInfo,
+    joints: NedoJointsInfo,
+    buffers: NedoRigidForceBuffers,
+    opt: qd.template(),
+    graph: NedoRigidOptimizerGraph,
+    history: NedoRigidOptimizerHistory,
+    scratch: NedoRigidOptimizerScratch,
+):
+    func_nedo_rigid_forces(sizes, terms, dt, params, bodies, info, joints, buffers)
+    if qd.static(first):
+        func_nedo_rigid_start_step(opt, clear, reset, graph, history)
+    func_nedo_rigid_evaluate_inputs(
+        opt, graph, history, scratch, info.inv_mass_effective, bodies.q, buffers.force, buffers.torque
+    )
+
+
+@qd.kernel(graph=True)
+def kernel_rigid_advance(
+    opt: qd.template(),
+    graph: NedoRigidOptimizerGraph,
+    history: NedoRigidOptimizerHistory,
+    scratch: NedoRigidOptimizerScratch,
+    inv_mass: qd.Tensor,
+    com: qd.Tensor,
+    q: qd.Tensor,
+):
+    func_nedo_rigid_evaluate_update(opt, graph, history, scratch, inv_mass)
+    func_nedo_rigid_apply_update(opt, scratch.update, com, q)
+    func_nedo_rigid_commit(opt, graph, history, scratch, scratch.update)
 
 
 class RigidStepSizes(Config):
@@ -175,6 +236,31 @@ class NedoRigidStep:
         )
         topology = NetworkTopology.from_pairs(model.graph_pairs, model.body_count, model.body_group)
         self.network = make_network(checkpoint, topology, self.optimizer)
+        self._inputs = None
+        self._contact = None
+        if gs.backend == gs.cuda and options.cuda_graph and options.bound_launches:
+            f, o = self.forces, self.optimizer
+            common = (o.sizes, o.graph, o.history, o.scratch)
+            self._inputs = {
+                first: NedoBoundLaunch(
+                    kernel_rigid_inputs,
+                    first,
+                    *HISTORY_AT_STEP_START[history_at_step_start],
+                    f.sizes,
+                    f.default_terms,
+                    solver.nedo_info.dt,
+                    f.params,
+                    solver.nedo_bodies,
+                    info.bodies,
+                    info.joints,
+                    f.buffers,
+                    *common,
+                )
+                for first in (True, False)
+            }
+            self._advance = NedoBoundLaunch(
+                kernel_rigid_advance, *common, info.bodies.inv_mass_effective, info.bodies.com, solver.nedo_bodies.q
+            )
 
     # ------------------------------------------------------------------------------------------------------------
     # Build
@@ -234,6 +320,33 @@ class NedoRigidStep:
         solver = self._solver
         options, bodies, particles = solver.options, solver.nedo_bodies, solver.nedo_state.particles
         buffers = self.forces.buffers
+        if self._inputs is not None:
+            if self._contact is None or self._contact.args[-3] is not particle_force:
+                law = (
+                    self._dt,
+                    options.friction_epsilon,
+                    options.soft_contact_ke,
+                    options.soft_contact_kd,
+                    options.soft_contact_mu,
+                )
+                self._contact = NedoBoundLaunch(
+                    kernel_nedo_body_shape_contact_forces,
+                    self.shape_contacts.cfg,
+                    *(float(np.float32(x)) for x in law),
+                    particles.pos,
+                    particles.pos_prev,
+                    solver.nedo_info.particles,
+                    bodies.q,
+                    bodies.q_prev,
+                    solver.nedo_rigid_info.bodies.com,
+                    solver.nedo_rigid_info.shapes,
+                    self.shape_contacts.records,
+                    particle_force,
+                    buffers.soft_contact_force,
+                    buffers.soft_contact_torque,
+                )
+            self._contact()
+            return
         self.shape_contacts.evaluate(
             particles.pos,
             particles.pos_prev,
@@ -252,7 +365,7 @@ class NedoRigidStep:
             options.soft_contact_mu,
         )
 
-    def iterate(self, first: bool) -> None:
+    def iterate(self, first: bool, paired=None) -> None:
         """P7, one iteration of the bodies: the force pass at the iterate, the optimizer, the update applied to the
         iterate and the commit of the history. ``first`` marks the step's first iteration.
         """
@@ -269,12 +382,17 @@ class NedoRigidStep:
                 buffers.body_contact_force,
                 buffers.body_contact_torque,
             )
+        if self._inputs is not None:
+            self._inputs[first]()
+            (paired or self.network)()
+            self._advance()
+            return
         self.forces.evaluate(bodies, info.bodies, info.joints, solver.nedo_info.dt)
         if first:
             optimizer.start_step()
         inv_mass = info.bodies.inv_mass_effective
         optimizer.evaluate_inputs(inv_mass, bodies.q, self.forces.force, self.forces.torque)
-        self.network()
+        (paired or self.network)()
         optimizer.evaluate_update(inv_mass)
         optimizer.apply_update(info.bodies.com, bodies.q)
         optimizer.commit()

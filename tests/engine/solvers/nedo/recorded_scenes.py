@@ -30,6 +30,7 @@ from genesis.engine.state_change import untracked_launches
 
 from eden.engine.solvers.nedo import NedoCloth, NedoColliderContact, NedoElastic, NedoOptions, create_nedo_scene
 from eden.engine.solvers.nedo.checkpoint import fetch_nedo_weights
+from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements, func_nedo_forces
 from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState
 from eden.engine.solvers.nedo.data import NedoParticles, NedoParticlesInfo
 from eden.engine.solvers.nedo.morphs import quat_rotate
@@ -46,6 +47,7 @@ from eden.engine.solvers.nedo.stepper import (
 #: compare against them skip unless ``NEDO_PR8_ROOT`` names the checkout and ``NEDO_RECORDINGS`` (or ``$NEDO_PROGRESS/recordings``) the
 #: recordings.
 PR8_ROOT = Path(os.environ.get("NEDO_PR8_ROOT", "<NEDO_PR8_ROOT unset>"))
+PR_WEIGHTS = PR8_ROOT / "newton_neural/_src/nedo/weights/nedo_deformable.pt"
 PR_PARITY = PR8_ROOT / "newton_neural/tests/reference/nedo_deformable_parity.pt"
 RECORDINGS = Path(
     os.environ.get("NEDO_RECORDINGS", Path(os.environ.get("NEDO_PROGRESS", "<NEDO_PROGRESS unset>")) / "recordings")
@@ -379,6 +381,22 @@ def max_distance(a, b) -> float:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+@qd.kernel(fastcache=True)
+def _kernel_fast_forces(
+    sizes: qd.template(),
+    terms: qd.template(),
+    dt: qd.f32,
+    pos: qd.Tensor,
+    pos_prev: qd.Tensor,
+    inertia_target: qd.Tensor,
+    particles_info: NedoParticlesInfo,
+    elements: NedoForceElements,
+    buffers: NedoForceBuffers,
+):
+    """Match the folded kernel’s fast math. The diagnostic force pass disables it."""
+    func_nedo_forces(sizes, terms, dt, pos, pos_prev, inertia_target, particles_info, elements, buffers)
+
+
 @qd.kernel
 def _kernel_add_update(
     sizes: qd.template(), update: qd.Tensor, pos: qd.Tensor, pos_before: qd.Tensor, displacement: qd.Tensor
@@ -434,9 +452,9 @@ def step_module_by_module(solver) -> None:
         scratch.inertia, displacement,
     )  # fmt: skip
     _kernel_pin(stepper.sizes, particles_info, particles, scratch.inertia, truncation.state, solver.pin_steps_left)
-    if self_contact is not None and options.dat_init_max_passes > 1:
+    if self_contact is not None and stepper._init_passes > 1:
         truncation.truncate_p4_pass(pos, truncation.state.refresh_b)
-        for pass_idx in range(1, options.dat_init_max_passes):
+        for pass_idx in range(1, stepper._init_passes):
             cur, nxt = (
                 (truncation.state.refresh_b, truncation.state.refresh_a)
                 if pass_idx % 2 == 1
@@ -458,14 +476,25 @@ def step_module_by_module(solver) -> None:
                 pos, pos_prev, forces.buffers.self_contact, dt=dt, ke=options.soft_contact_ke,
                 kd=options.soft_contact_kd, mu=options.soft_contact_mu, friction_epsilon=options.friction_epsilon,
             )  # fmt: skip
-        forces.evaluate(pos, pos_prev, scratch.inertia, particles_info, dt)
+        _kernel_fast_forces(
+            forces.sizes,
+            forces.default_terms,
+            dt,
+            pos,
+            pos_prev,
+            scratch.inertia,
+            particles_info,
+            forces.elements,
+            forces.buffers,
+        )
         if k == 0:
             optimizer.start_step()
         optimizer.evaluate_inputs(particles_info, forces.force, pos)
         stepper._network.forward()
         update = optimizer.evaluate_update(particles_info)
         _kernel_add_update(stepper.sizes, update, pos, scratch.pos_before, displacement)
-        if self_contact is not None:
+        incremental = self_contact is not None and (optimizer.sizes.inputs != 22 or stepper._init_passes > 1)
+        if incremental:
             truncation.truncate_incremental(pos, scratch.pos_before, update)
         else:
             truncation.truncate(pos)
@@ -473,7 +502,7 @@ def step_module_by_module(solver) -> None:
         optimizer.commit(
             particles_info,
             scratch.applied,
-            max_log_scale=math.log(truncation.max_displacement) if self_contact is not None else None,
+            max_log_scale=math.log(truncation.max_displacement) if incremental else None,
         )
     optimizer.update_adaptive_scale(info.dt, particles_info, info.gravity, pos_prev, pos, particles.vel)
     _kernel_finalize(stepper.sizes, info.dt, particles, solver.nedo_state.errno, stepper._non_finite_code)

@@ -115,10 +115,12 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         dat_conservative_bound_relaxation``; when fast motion hits that cap, each extra pass re-runs self-contact
         detection at the advanced iterate (only for environments that hit the cap, with no host readback) and
         continues toward the inertial target, matching original NeDO's 8-pass ``prepare()``. Set to 1 for single-pass
-        initialization. Defaults to 8.
+        initialization. The 22-input Newton model defaults to one pass and accumulates displacement
+        from the detection position. Other models and explicitly selected multi-pass runs use incremental
+        truncation. The default for other models is 8.
     history_at_step_start : str, optional
         What the first iteration of a step sees of the last step: "clear", "carry", "keep_scale" or "reset_scale" (see
-        ``LearnedOptimizer`` of the pull request). Defaults to "clear", what NeDO deformable trained with.
+        ``LearnedOptimizer`` of the pull request). Defaults to "clear" for the original 9 inputs and "carry" for the 22-input PR checkpoint.
     scale_by : str, optional
         The particles that share one gradient RMS and one step scale: "object" (one entity) or "world" (one
         environment). Defaults to "object".
@@ -128,8 +130,8 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         Exponential velocity decay rate per second for deformable particles.
     checkpoint : str, optional
         The NeDO deformable weights, a file in the selected checkpoint format, a local path, or a repo path of the
-        Hub dataset Kashu7100/eden_policies, downloaded on first use. Defaults to "nedo/nedo_deformable.pt", newton-neural
-        PR 8's file.
+        Hub dataset Kashu7100/eden_policies, downloaded on first use. Defaults to "nedo/nedo_deformable.pt",
+        the original 9-input file. Pass the latest PR 8 nedo_deformable.pt path for 22 inputs.
     network_backend : str, optional
         What runs the network: "quadrants" (float32 reference), "triton" (CUDA only) or "auto" (Triton on CUDA,
         quadrants elsewhere). Standalone checkpoints default to Quadrants even on CUDA.
@@ -173,6 +175,10 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         Damping of the position constraints of the joints in N s/m. Defaults to 0, the PR's value.
     rigid_joint_angular_kd : float, optional
         The same for the rotation constraints, in N m s/rad. Defaults to 0.
+    rigid_single_body_gemv : bool, optional
+        For a single body in a single CUDA environment, use full float32 matrix-vector products for the
+        rigid network alongside the Triton particle network. Disabled by default to preserve identical
+        rounding between one environment and a batch. Larger scenes keep the selected network backend.
     rigid_scale_by : str, optional
         The NeDO bodies that share one pair of step scales of NeDO rigid (``scale_by`` of ``NeDORigid``,
         ``PR/rigid:73-81``): "world", every body of an environment, the grouping the network of the package trained
@@ -180,7 +186,7 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         "world".
     rigid_checkpoint : str, optional
         The NeDO rigid weights, which move the NeDO bodies, in the format and from the places of ``checkpoint``.
-        Loaded only for a scene with NeDO bodies. Defaults to "nedo/nedo_rigid.pt", newton-neural PR 8's file.
+        Loaded only for a scene with NeDO bodies. Defaults to "nedo/nedo_rigid.pt", the PR 8 rigid weights.
     rigid_history_at_step_start : str, optional
         ``history_at_step_start`` of the NeDO bodies' optimizer (``NeDORigid``, ``PR/rigid:82``). Defaults to "carry",
         what NeDO rigid trained with: the history goes on from the last step, with the log step scales clamped to the
@@ -232,6 +238,7 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
     rigid_joint_angular_ke: PositiveFloat = 1.0e5
     rigid_joint_linear_kd: NonNegativeFloat = 0.0
     rigid_joint_angular_kd: NonNegativeFloat = 0.0
+    rigid_single_body_gemv: StrictBool = False
     rigid_scale_by: Literal["world", "articulation"] = "world"
     rigid_checkpoint: str = "nedo/nedo_rigid.pt"
     rigid_history_at_step_start: Literal["clear", "carry", "keep_scale", "reset_scale"] = "carry"

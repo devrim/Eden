@@ -13,7 +13,9 @@ import genesis as gs  # isort: skip
 import numpy as np
 import trimesh
 import yaml
+from genesis.engine.state_change import untracked_launches
 from genesis.utils.geom import euler_to_R
+from genesis.utils.misc import qd_to_torch
 
 from eden.engine.solvers.nedo import (
     ClothMesh,
@@ -527,6 +529,15 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
             and (motion is None or motion.joint is None or motion.deformable is not None)
             and bool(np.all(solver.model.particle_free))
         )
+        # This private, autonomous scene has no callbacks or other solvers to update.
+        direct = (
+            isinstance(simulation.mesh, SolidMesh)
+            and motion is None
+            and solver.stepper._free_iteration is not None
+            and solver.stepper.network_backend == "triton"
+            and simulation.plan.get("scene", {}).get("type") not in ("twist", "squishy_ball")
+        )
+        live_pos = qd_to_torch(solver.nedo_state.particles.pos, copy=False)[:, 0] if direct else None
         graph = None
         events = range(count + 1)
         if multi_step:
@@ -558,6 +569,10 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                         graph.advance(step - last)
                         solver.update_errno()
                         last = step
+                    elif step and direct:
+                        with untracked_launches(refresh=True):
+                            solver.substep_post_coupling()
+                        solver.update_errno()
                     elif step:
                         # This private scene has no state restores, edits or callbacks between steps.
                         solver.stepper._continuous = continuous and step > 1
@@ -567,7 +582,7 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                     if not (record or check):
                         continue
                     scene.nedo_solver.check_errno()
-                    pos = entity.get_particles_pos().cpu().numpy()
+                    pos = (live_pos if direct else entity.get_particles_pos()).cpu().numpy()
                     body = None
                     if motion is not None:
                         body = motion.body.pos.to_numpy()[:, 0]

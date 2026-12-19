@@ -702,6 +702,8 @@ def func_nedo_forces(
     particles_info: NedoParticlesInfo,
     elements: NedoForceElements,
     buffers: NedoForceBuffers,
+    gravity: qd.template() = None,
+    separate_gravity: qd.template() = False,
 ):
     """One force pass over every environment; see the module docstring. Writes ``buffers.slot`` and ``buffers.force``.
 
@@ -737,6 +739,8 @@ def func_nedo_forces(
         if qd.static(terms.inertia):  # noqa: SIM102 - a compile-time branch around a run-time one
             if not kinematic:
                 force = mass * (inertia_target[i_p, i_b] - pos[i_p, i_b]) / (dt * dt)
+                if qd.static(separate_gravity):
+                    force += mass * qd.cast(gravity[i_b], qd.f32)
         for j in range(elements.incidence_offsets[i_p], elements.incidence_offsets[i_p + 1]):
             force = force + buffers.slot[elements.incidence_slots[j], i_b]
         if qd.static(terms.body_contact):

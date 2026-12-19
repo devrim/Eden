@@ -1025,7 +1025,7 @@ def kernel_nedo_detect_body_shape_contacts(
     func_nedo_detect_body_shape_contacts(cfg, gap, overflow_code, pos, particles_info, body_q, shapes, records, errno)
 
 
-@qd.kernel(fastcache=True)
+@qd.kernel(graph=True)
 def kernel_nedo_body_shape_contact_forces(
     cfg: qd.template(),
     dt: qd.f32,

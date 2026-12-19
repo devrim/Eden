@@ -93,6 +93,9 @@ from genesis.utils.misc import qd_isfinite, qd_to_torch
 from eden.engine.solvers.nedo.checkpoint import NedoCheckpoint, fetch_nedo_weights, load_nedo_checkpoint
 from eden.engine.solvers.nedo.collision.colliders import (
     NedoBodyContactRecords,
+    NedoBodyShapeContactRecords,
+    func_nedo_body_shape_contact_forces,
+    func_nedo_body_shape_contact_reaction,
     NedoBodyContacts,
     func_nedo_body_contact_forces,
     func_nedo_detect_body_contacts,
@@ -122,6 +125,7 @@ from eden.engine.solvers.nedo.data import (
     PARTICLES,
     NedoColliderMeshes,
     NedoColliders,
+    NedoRigidShapesInfo,
     NedoCollidersInfo,
     NedoParticles,
     NedoParticlesInfo,
@@ -138,6 +142,14 @@ from eden.engine.solvers.nedo.optimizer import (
     NedoOptimizerHistory,
     NedoOptimizerScratch,
     func_nedo_commit,
+    TINY,
+    func_nedo_block_reduce,
+    func_nedo_at_least,
+    func_nedo_soft_clip,
+    func_nedo_group_rms,
+    func_nedo_is_finite,
+    func_nedo_is_free,
+    func_clear_particle_history,
     func_nedo_evaluate_inputs,
     func_nedo_evaluate_update,
     func_nedo_history_at_step_start,
@@ -625,9 +637,15 @@ def func_nedo_iteration_inputs(
     graph: NedoOptimizerGraph,
     history: NedoOptimizerHistory,
     scratch: NedoOptimizerScratch,
+    gravity: qd.template() = None,
 ):
     """The force pass, ``history_at_step_start`` (the first iteration's variant only) and the network's inputs."""
-    func_nedo_forces(force_sizes, terms, dt, pos, pos_prev, inertia, particles_info, elements, forces)
+    if qd.static(optimizer_sizes.separate_gravity):
+        func_nedo_forces(
+            force_sizes, terms, dt, pos, pos_prev, inertia, particles_info, elements, forces, gravity, True
+        )
+    else:
+        func_nedo_forces(force_sizes, terms, dt, pos, pos_prev, inertia, particles_info, elements, forces)
     if qd.static(clear_vectors or reset_scale):
         func_nedo_history_at_step_start(optimizer_sizes, clear_vectors, reset_scale, graph, history)
     func_nedo_evaluate_inputs(optimizer_sizes, True, graph, history, scratch, particles_info, forces.force, pos)
@@ -650,11 +668,12 @@ def kernel_nedo_iteration_inputs(
     graph: NedoOptimizerGraph,
     history: NedoOptimizerHistory,
     scratch: NedoOptimizerScratch,
+    gravity: qd.Tensor,
 ):
     """:func:`func_nedo_iteration_inputs`; fast math."""
     func_nedo_iteration_inputs(
         force_sizes, terms, optimizer_sizes, clear_vectors, reset_scale, dt[None], pos, pos_prev, inertia,
-        particles_info, elements, forces, graph, history, scratch,
+        particles_info, elements, forces, graph, history, scratch, gravity,
     )  # fmt: skip
 
 
@@ -693,6 +712,277 @@ def kernel_nedo_iteration_inputs_with_bodies(
         force_sizes, terms, optimizer_sizes, clear_vectors, reset_scale, dt[None], pos, pos_prev, inertia,
         particles_info, elements, forces, graph, history, scratch,
     )  # fmt: skip
+
+
+@_step_kernel
+def kernel_nedo_iteration_inputs_coupled(
+    shapes_cfg: qd.template(),
+    body_q: qd.Tensor,
+    body_prev: qd.Tensor,
+    com: qd.Tensor,
+    shapes: NedoRigidShapesInfo,
+    contacts: NedoBodyShapeContactRecords,
+    reaction: qd.Tensor,
+    torque: qd.Tensor,
+    body_config: qd.template(),
+    friction_epsilon: qd.Tensor,
+    soft_ke: qd.Tensor,
+    soft_kd: qd.Tensor,
+    soft_mu: qd.Tensor,
+    colliders: NedoColliders,
+    colliders_info: NedoCollidersInfo,
+    records: NedoBodyContactRecords,
+    force_sizes: qd.template(),
+    terms: qd.template(),
+    optimizer_sizes: qd.template(),
+    clear_vectors: qd.template(),
+    reset_scale: qd.template(),
+    dt: qd.Tensor,
+    pos: qd.Tensor,
+    pos_prev: qd.Tensor,
+    inertia: qd.Tensor,
+    particles_info: NedoParticlesInfo,
+    elements: NedoForceElements,
+    forces: NedoForceBuffers,
+    graph: NedoOptimizerGraph,
+    history: NedoOptimizerHistory,
+    scratch: NedoOptimizerScratch,
+):
+    """The body contact forces at the iterate, then :func:`func_nedo_iteration_inputs`; fast math."""
+    func_nedo_body_contact_forces(
+        body_config, dt[None], friction_epsilon[None], soft_ke[None], soft_kd[None], soft_mu[None], pos, pos_prev,
+        particles_info, colliders, colliders_info, records, forces.body_contact,
+    )  # fmt: skip
+    func_nedo_body_shape_contact_forces(
+        shapes_cfg,
+        dt[None],
+        friction_epsilon[None],
+        soft_ke[None],
+        soft_kd[None],
+        soft_mu[None],
+        pos,
+        pos_prev,
+        particles_info,
+        body_q,
+        body_prev,
+        com,
+        shapes,
+        contacts,
+        forces.body_contact,
+    )
+    func_nedo_body_shape_contact_reaction(shapes_cfg, shapes, contacts, reaction, torque)
+    func_nedo_iteration_inputs(
+        force_sizes, terms, optimizer_sizes, clear_vectors, reset_scale, dt[None], pos, pos_prev, inertia,
+        particles_info, elements, forces, graph, history, scratch,
+    )  # fmt: skip
+
+
+@qd.func
+def func_commit_free_motion(
+    sizes: qd.template(),
+    os: qd.template(),
+    graph: NedoOptimizerGraph,
+    history: NedoOptimizerHistory,
+    optimizer: NedoOptimizerScratch,
+    info: NedoParticlesInfo,
+    pos: qd.template(),
+    state: NedoTruncationState,
+    applied: qd.template(),
+    pos_before: qd.template() = None,
+    save_before: qd.template() = False,
+):
+    """Apply an uncapped update and retain the pre-update position for diagnostics."""
+    func_nedo_evaluate_update(os, graph, optimizer, info)
+    # Standalone NeDO adds the proposed update to the current iterate. Store the
+    # realized difference after rounding, especially important near equilibrium.
+    for i, b in qd.ndrange(sizes.particles, sizes.envs):
+        before = pos[i, b]
+        if qd.static(os.inputs == 22 and save_before):
+            pos_before[i, b] = before
+        after = before
+        if qd.static(os.separate_gravity):
+            after = before + optimizer.update[i, b]
+            state.displacement[i, b] = after - state.ref_pos[i, b]
+        else:
+            # Newton instead accumulates all increments relative to the substep start.
+            delta = state.displacement[i, b] + optimizer.update[i, b]
+            state.displacement[i, b] = delta
+            after = state.ref_pos[i, b] + delta
+        pos[i, b] = after
+        applied[i, b] = after - before
+    func_nedo_commit(os, graph, history, optimizer, info, applied)
+
+
+@_step_kernel
+def kernel_commit_uncapped(
+    sizes: qd.template(),
+    os: qd.template(),
+    graph: NedoOptimizerGraph,
+    history: NedoOptimizerHistory,
+    optimizer: NedoOptimizerScratch,
+    info: NedoParticlesInfo,
+    pos: qd.Tensor,
+    state: NedoTruncationState,
+    applied: qd.Tensor,
+):
+    func_commit_free_motion(sizes, os, graph, history, optimizer, info, pos, state, applied)
+
+
+@qd.func
+def func_small_world_commit(
+    os: qd.template(),
+    graph: NedoOptimizerGraph,
+    history: NedoOptimizerHistory,
+    scratch: NedoOptimizerScratch,
+    info: NedoParticlesInfo,
+    pos: qd.template(),
+    state: NedoTruncationState,
+    applied: qd.template(),
+):
+    """One block per small standalone world. The block shares the history reset decision."""
+    qd.loop_config(block_dim=os.threads)
+    for tid in range(qd.static(os.envs * os.threads)):
+        b, t = tid // os.threads, tid % os.threads
+        bad = 0
+        for r in qd.static(range(2)):
+            i = r * os.threads + t
+            if i < os.particles:
+                step = qd.Vector.zero(qd.f32, 3)
+                valid = 1
+                if func_nedo_is_free(info, i):
+                    for k in qd.static(range(3)):
+                        step[k] = qd.exp(scratch.new_log_scale[0, b, k]) * scratch.direction[i, b, k]
+                        if not func_nedo_is_finite(step[k]):
+                            valid = 0
+                scratch.proposed[i, b] = step
+                if valid == 0:
+                    step = qd.Vector.zero(qd.f32, 3)
+                    bad = 1
+                before = pos[i, b]
+                after = before + step
+                pos[i, b] = after
+                scratch.update[i, b] = step
+                state.displacement[i, b] = after - state.ref_pos[i, b]
+                applied[i, b] = after - before
+                for k in qd.static(range(3)):
+                    if not func_nedo_is_finite(scratch.gradient[i, b][k]) or not func_nedo_is_finite(applied[i, b][k]):
+                        bad = 1
+        bad = func_nedo_block_reduce(bad, t, os, qd.i32, "max")
+        for k in qd.static(range(3)):
+            if not func_nedo_is_finite(scratch.new_log_scale[0, b, k]):
+                bad = 1
+        for r in qd.static(range(2)):
+            i = r * os.threads + t
+            if i < os.particles:
+                history.last_gradient[i, b] = scratch.gradient[i, b]
+                history.last_update[i, b] = applied[i, b]
+                if bad != 0:
+                    func_clear_particle_history(os, history, i, b)
+        if t == 0:
+            scratch.flag[0, b] = bad
+            for k in qd.static(range(3)):
+                history.log_scale[0, k, b] = qd.select(
+                    bad != 0, graph.initial_log_scale[None], scratch.new_log_scale[0, b, k]
+                )
+
+
+@qd.func
+def func_small_world_inputs(
+    os: qd.template(),
+    history: NedoOptimizerHistory,
+    scratch: NedoOptimizerScratch,
+    info: NedoParticlesInfo,
+    forces: qd.template(),
+):
+    """Normalize a world-space gradient in one block, without frame or inter-block kernels."""
+    qd.loop_config(block_dim=os.threads)
+    for tid in range(qd.static(os.envs * os.threads)):
+        b, t = tid // os.threads, tid % os.threads
+        peak = qd.f32(0.0)
+        count = 0
+        for r in qd.static(range(2)):
+            i = r * os.threads + t
+            if i < os.particles:
+                g = qd.Vector.zero(qd.f32, 3)
+                if func_nedo_is_free(info, i):
+                    g = -forces[i, b]
+                    count += 1
+                scratch.gradient[i, b] = g
+                peak = qd.max(peak, qd.max(qd.abs(g[0]), qd.max(qd.abs(g[1]), qd.abs(g[2]))))
+        peak = func_nedo_block_reduce(peak, t, os, qd.f32, "max")
+        count = func_nedo_block_reduce(count, t, os, qd.i32, "sum")
+        divisor = qd.select(peak > 0.0, peak, 1.0)
+        total = qd.f32(0.0)
+        for r in qd.static(range(2)):
+            i = r * os.threads + t
+            if i < os.particles:
+                g = scratch.gradient[i, b] / divisor
+                total += g.dot(g)
+        total = func_nedo_block_reduce(total, t, os, qd.f32, "sum")
+        rms = func_nedo_group_rms(peak, total, count)
+        if t == 0:
+            scratch.rms[0, b] = rms
+            for k in qd.static(range(3)):
+                scratch.log_scale[0, b, k] = history.log_scale[0, k, b]
+        for r in qd.static(range(2)):
+            i = r * os.threads + t
+            if i < os.particles:
+                for k in qd.static(range(3)):
+                    scale = func_nedo_at_least(qd.exp(history.log_scale[0, k, b]), qd.f32(TINY))
+                    scratch.features[i, b, k] = func_nedo_soft_clip(scratch.gradient[i, b][k] / rms)
+                    scratch.features[i, b, k + 3] = func_nedo_soft_clip(history.last_gradient[i, b][k] / rms)
+                    scratch.features[i, b, k + 6] = func_nedo_soft_clip(history.last_update[i, b][k] / scale)
+
+
+@_step_kernel
+def kernel_free_iteration(
+    next_inputs: qd.template(),
+    sizes: qd.template(),
+    state: NedoTruncationState,
+    applied: qd.Tensor,
+    fs: qd.template(),
+    terms: qd.template(),
+    os: qd.template(),
+    dt: qd.Tensor,
+    pos: qd.Tensor,
+    pos_prev: qd.Tensor,
+    inertia: qd.Tensor,
+    info: NedoParticlesInfo,
+    elements: NedoForceElements,
+    forces: NedoForceBuffers,
+    graph: NedoOptimizerGraph,
+    history: NedoOptimizerHistory,
+    optimizer: NedoOptimizerScratch,
+    gravity: qd.Tensor,
+    pos_before: qd.Tensor,
+):
+    """Group all work between two Triton network calls in a single Quadrants graph."""
+    if qd.static(os.separate_gravity and os.groups == 1 and os.threads > 1 and os.particles <= 2 * os.threads):
+        func_small_world_commit(os, graph, history, optimizer, info, pos, state, applied)
+        if qd.static(next_inputs):
+            func_nedo_forces(fs, terms, dt[None], pos, pos_prev, inertia, info, elements, forces, gravity, True)
+            func_small_world_inputs(os, history, optimizer, info, forces.force)
+    else:
+        func_commit_free_motion(sizes, os, graph, history, optimizer, info, pos, state, applied, pos_before, True)
+        if qd.static(next_inputs):
+            func_nedo_iteration_inputs(
+                fs,
+                terms,
+                os,
+                False,
+                False,
+                dt[None],
+                pos,
+                pos_prev,
+                inertia,
+                info,
+                elements,
+                forces,
+                graph,
+                history,
+                optimizer,
+                gravity,
+            )
 
 
 @_step_kernel
@@ -762,6 +1052,7 @@ def kernel_nedo_iteration_commit_with_self_contact(
     self_contact_sizes: qd.template(),
     next_force: qd.template(),
     refresh_contacts: qd.template(),
+    accumulated: qd.template(),
     query_radius: qd.Tensor,
     exclusion_radius: qd.Tensor,
     inv_cell: qd.Tensor,
@@ -795,25 +1086,40 @@ def kernel_nedo_iteration_commit_with_self_contact(
     pos_before: qd.Tensor,
     applied: qd.Tensor,
 ):
-    """Incremental planar truncation from ``pos_before`` along ``scratch.update`` (clamped to the detection ball around
-    ``truncation.ref_pos``), applied change and optimizer commit (clamping ``log_scale`` to ``max_log_scale`` =
-    ``log(max_displacement)`` to prevent runaway scale feedback), and unless this is the last iteration
-    (``next_force``) the self-contact force of the next one at the new iterate; without fast math.
+    """Newton's 22-feature model truncates accumulated motion from the detection pose.
+    The older model and standalone solver use incremental DAT with a scale cap.
     """
-    func_planar_truncation_from(
-        self_contact_sizes, topology, pairs, pos_before, scratch.update, truncation.ts_bits, gamma[None]
-    )
-    func_apply_incremental_truncation(
-        truncation_sizes,
-        truncation,
-        pos_before,
-        scratch.update,
-        pos,
-        max_displacement[None],
-        qd.static(refresh_contacts),
-    )
-    func_nedo_applied(sizes, pos, pos_before, applied)
-    func_nedo_commit(optimizer_sizes, graph, history, scratch, particles_info, applied, True, max_log_scale[None])
+    if qd.static(accumulated):
+        func_planar_truncation(self_contact_sizes, topology, pairs, truncation, gamma[None])
+        func_nedo_iteration_commit(
+            sizes,
+            truncation_sizes,
+            optimizer_sizes,
+            truncation,
+            max_displacement[None],
+            graph,
+            history,
+            scratch,
+            particles_info,
+            pos,
+            pos_before,
+            applied,
+        )
+    else:
+        func_planar_truncation_from(
+            self_contact_sizes, topology, pairs, pos_before, scratch.update, truncation.ts_bits, gamma[None]
+        )
+        func_apply_incremental_truncation(
+            truncation_sizes,
+            truncation,
+            pos_before,
+            scratch.update,
+            pos,
+            max_displacement[None],
+            qd.static(refresh_contacts),
+        )
+        func_nedo_applied(sizes, pos, pos_before, applied)
+        func_nedo_commit(optimizer_sizes, graph, history, scratch, particles_info, applied, True, max_log_scale[None])
     if qd.static(refresh_contacts):
         # Rebuild only lanes whose accepted update exhausted the DAT search radius.
         # The next force evaluation must see the new pairs and the new reference together.
@@ -928,11 +1234,16 @@ class _TritonNetwork:
 
     def __init__(
         self, checkpoint: NedoCheckpoint, topology, n_envs: int, precision: str, features, log_scale, direction,
-        new_log_scale,
+        new_log_scale, *, single_body=False,
     ):  # fmt: skip
         from eden.engine.solvers.nedo.network_triton import NedoTritonNetwork  # needs triton, CUDA only
 
-        self.network = NedoTritonNetwork(checkpoint, topology, n_envs, precision=precision, device=gs.device)
+        if single_body and topology.node_count == n_envs == topology.edge_count == 1:
+            from eden.engine.solvers.nedo.network_single import SingleBodyNetwork
+
+            self.network = SingleBodyNetwork(checkpoint, gs.device)
+        else:
+            self.network = NedoTritonNetwork(checkpoint, topology, n_envs, precision=precision, device=gs.device)
         vectors, scales = checkpoint.settings["vector_size"], checkpoint.settings["scale_size"]
         inputs = checkpoint.settings["input_size"]
         nodes, groups = topology.node_count, topology.group_count
@@ -1054,7 +1365,7 @@ class NedoLearnedStepper(NedoStepper):
             self.rigid = NedoRigidStep(
                 solver,
                 weights,
-                self._rigid_network_factory(backend, precision),
+                self._rigid_network_factory(backend, precision, options),
                 history_at_step_start=options.rigid_history_at_step_start,
                 non_finite_code=self._non_finite_code,
             )
@@ -1077,6 +1388,12 @@ class NedoLearnedStepper(NedoStepper):
             weights = load_standalone_checkpoint(fetch_nedo_weights(options.checkpoint))
         else:
             weights = self._load_checkpoint(options.checkpoint, "NeDODeformable", "checkpoint")
+        if (
+            not standalone
+            and weights.settings["input_size"] == 22
+            and "dat_init_max_passes" not in options.model_fields_set
+        ):
+            self._init_passes = 1
         self._shape_contacts = self._shape_contacts or (
             self.rigid is not None and self.rigid.shape_contacts is not None
         )
@@ -1094,8 +1411,21 @@ class NedoLearnedStepper(NedoStepper):
             weights.initial_log_scale[0],
             initialization=options.initialization,
             scales=weights.settings["scale_size"],
+            inputs=weights.settings["input_size"],
+            separate_gravity=(
+                standalone
+                and not options.enable_self_contact
+                and not solver.n_colliders
+                and self.rigid is None
+                and type(self) is NedoLearnedStepper
+            ),
             velocity_decay=math.exp(-options.damping_rate * self._dt),
-            history_at_step_start="carry" if standalone else options.history_at_step_start,
+            history_at_step_start=(
+                "carry"
+                if standalone
+                or (weights.settings["history_window"] == 3 and "history_at_step_start" not in options.model_fields_set)
+                else options.history_at_step_start
+            ),
         )
         if solver.n_colliders > 0:
             self.body_contacts = NedoBodyContacts(solver)
@@ -1165,16 +1495,18 @@ class NedoLearnedStepper(NedoStepper):
         return network
 
     @staticmethod
-    def _rigid_network_factory(backend: str, precision: str):
+    def _rigid_network_factory(backend: str, precision: str, options):
         """``make_network`` of :class:`NedoRigidStep`: the network of the rigid optimizer's arrays on this backend."""
 
         def make(weights: NedoCheckpoint, topology, optimizer) -> "_QuadrantsNetwork | _TritonNetwork":
             if backend == "triton":
                 scratch = optimizer.scratch
-                return _TritonNetwork(
+                network = _TritonNetwork(
                     weights, topology, optimizer.n_envs, precision, scratch.features, scratch.log_scale,
-                    scratch.network_direction, scratch.new_log_scale,
+                    scratch.network_direction, scratch.new_log_scale, single_body=options.rigid_single_body_gemv,
                 )  # fmt: skip
+                network.use_graph = options.cuda_graph
+                return network
             return _QuadrantsNetwork(weights, topology, optimizer.n_envs, optimizer)
 
         return make
@@ -1243,6 +1575,24 @@ class NedoLearnedStepper(NedoStepper):
             forces.sizes, forces.default_terms, optimizer.sizes, dt, pos, pos_prev, scratch.inertia, particles_info,
             forces.elements, forces.buffers, optimizer.graph, optimizer.history, optimizer.scratch,
         )  # fmt: skip
+        self._gravity = info.gravity
+        self._free_iteration = None
+        if (
+            (optimizer.sizes.separate_gravity or (self.network_backend == "triton" and optimizer.sizes.inputs == 22))
+            and type(self) is NedoLearnedStepper
+            and self.rigid is None
+            and self.body_contacts is None
+            and self.self_contact is None
+            and truncation.max_displacement == math.inf
+        ):
+            self._free_iteration = (
+                self.sizes,
+                truncation.state,
+                scratch.applied,
+                *inputs,
+                info.gravity,
+                scratch.pos_before,
+            )
         # The first iteration applies `history_at_step_start`; the template flags make it a kernel of its own
         self._inputs = {first: (*inputs[:3], clear_vectors and first, reset_scale and first, *inputs[3:]) for first in
                         (True, False)}  # fmt: skip
@@ -1314,12 +1664,52 @@ class NedoLearnedStepper(NedoStepper):
             )  # fmt: skip
             max_log_scale = _constant(math.log(truncation.max_displacement))
             self._self_contact_commit = {
-                next_force: (sc.sizes, next_force, options.checkpoint_format == "standalone", *detection,
+                next_force: (sc.sizes, next_force, options.checkpoint_format == "standalone",
+                             optimizer.sizes.inputs == 22 and self._init_passes == 1, *detection,
                              sc.topology_data, sc.pairs, relaxation, *force_law,
                              pos_prev, forces.buffers.self_contact, max_log_scale)
                 for next_force in (True, False)
             }  # fmt: skip
 
+        self._uncapped = None
+        if (
+            self.rigid is not None
+            and self.self_contact is None
+            and truncation.max_displacement == math.inf
+            and self.network_backend == "triton"
+            and options.cuda_graph
+            and options.bound_launches
+        ):
+            self._uncapped = NedoBoundLaunch(
+                kernel_commit_uncapped,
+                self.sizes,
+                optimizer.sizes,
+                optimizer.graph,
+                optimizer.history,
+                optimizer.scratch,
+                particles_info,
+                pos,
+                truncation.state,
+                scratch.applied,
+            )
+        self._coupled = None
+        if self._shape_contacts and self.rigid is not None and self.body_contacts is not None and gs.backend == gs.cuda:
+            shapes = self.rigid.shape_contacts
+            b, rb = solver.nedo_bodies, solver.nedo_rigid_info
+            forces_rb = self.rigid.forces.buffers
+            self._coupled = (
+                shapes.cfg,
+                b.q,
+                b.q_prev,
+                rb.bodies.com,
+                rb.shapes,
+                shapes.records,
+                forces_rb.soft_contact_force,
+                forces_rb.soft_contact_torque,
+            )
+        self._paired = None
+        if options.cuda_graph and self.rigid is not None and isinstance(self._network, _TritonNetwork):
+            self._paired = self._network.paired_graph(self.rigid.network)
         self._cuda_graph = options.cuda_graph
         # A multi-launch eager kernel does not have a single replayable launch context.
         self._bind_launches(options.bound_launches and self._cuda_graph)
@@ -1344,9 +1734,18 @@ class NedoLearnedStepper(NedoStepper):
         self._launch_inputs = {
             first: launch(kernel_nedo_iteration_inputs_with_bodies, *self._body_forces, *self._inputs[first])
             if bodies
-            else launch(kernel_nedo_iteration_inputs, *self._inputs[first])
+            else launch(kernel_nedo_iteration_inputs, *self._inputs[first], self._gravity)
             for first in (True, False)
         }
+        if self._coupled is not None:
+            self._launch_inputs = {
+                first: launch(kernel_nedo_iteration_inputs_coupled, *self._coupled, *self._body_forces, *args)
+                for first, args in self._inputs.items()
+            }
+        if self._free_iteration is not None:
+            self._launch_free = {
+                more: launch(kernel_free_iteration, more, *self._free_iteration) for more in (True, False)
+            }
         self._launch_update = launch(kernel_nedo_iteration_update, *self._update)
         self._launch_end = launch(kernel_nedo_step_end, *self._end)
         if self_contact and self._dat:
@@ -1385,18 +1784,29 @@ class NedoLearnedStepper(NedoStepper):
             rigid.start()
         if particles:
             self._particles_start(solver)
+            if self._free_iteration is not None:
+                self._launch_inputs[True]()
+                for k in range(self._iterations):
+                    self._network()
+                    self._launch_free[k + 1 < self._iterations]()
+                self._launch_end()
+                return
 
         # P7: the iterations. Both updates of an iteration start from its iterate: the bodies' update and the
         # particles' read the same force evaluation, and neither reads the other's
         for k in range(self._iterations):
             if particles:
-                if self._shape_contacts:
+                if self._shape_contacts and self._coupled is None:
                     self._particle_contact_forces()
                 self._launch_inputs[k == 0]()
             if rigid is not None:
-                rigid.iterate(k == 0)
+                rigid.iterate(k == 0, self._paired if particles else None)
             if particles:
-                self._network()
+                if self._paired is None:
+                    self._network()
+                if self._uncapped is not None:
+                    self._uncapped()
+                    continue
                 self._launch_update()
                 with without_fast_math():
                     self._launch_commit[k + 1 < self._iterations]()

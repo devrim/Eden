@@ -673,3 +673,58 @@ def test_refit_graph_tracks_moving_components():
         old = new
     assert not torch.equal(planes[0], planes[1])
     assert not torch.equal(planes[1], planes[2])
+
+
+def test_free_iteration_matches_separate_launches(weights):
+    """Exercise both graph variants with the CPU network so this regression also runs without CUDA."""
+    from eden.engine.solvers.nedo.stepper import kernel_free_iteration
+
+    mesh = SolidMesh(np.vstack([np.zeros(3), np.eye(3)]), np.array([[0, 1, 2, 3]]))
+    scene = create_nedo_scene(
+        nedo_options=NedoOptions(
+            checkpoint=str(weights), checkpoint_format="standalone", iterations=3, enable_self_contact=False
+        ),
+        show_viewer=False,
+    )
+    scene.add_entity(NedoMesh(mesh=mesh), material=NedoElastic())
+    scene.build()
+    try:
+        solver = scene.nedo_solver
+        engine = solver.stepper
+        engine.step(solver)
+        expected = solver.get_particles_pos().clone()
+        history = engine.optimizer.history.last_update.to_numpy().copy()
+        scene.reset()
+        engine._particles_start(solver)
+        engine._launch_inputs[True]()
+        optimizer = engine.optimizer
+        for iteration in range(3):
+            engine._network()
+            kernel_free_iteration(
+                False,
+                engine.sizes,
+                engine.truncation.state,
+                engine.scratch.applied,
+                engine.forces.sizes,
+                engine.forces.default_terms,
+                optimizer.sizes,
+                solver.nedo_info.dt,
+                solver.nedo_state.particles.pos,
+                solver.nedo_state.particles.pos_prev,
+                engine.scratch.inertia,
+                solver.nedo_info.particles,
+                engine.forces.elements,
+                engine.forces.buffers,
+                optimizer.graph,
+                optimizer.history,
+                optimizer.scratch,
+                solver.nedo_info.gravity,
+                engine.scratch.pos_before,
+            )
+            if iteration < 2:
+                engine._launch_inputs[False]()
+        engine._launch_end()
+        torch.testing.assert_close(solver.get_particles_pos(), expected, rtol=0, atol=0)
+        np.testing.assert_array_equal(optimizer.history.last_update.to_numpy(), history)
+    finally:
+        scene.destroy()

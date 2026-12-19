@@ -21,6 +21,7 @@ from eden.engine.solvers.nedo.specs import NedoClothGrid
 from eden.engine.solvers.nedo.stepper import NedoLearnedStepper
 from tests.engine.solvers.nedo.recorded_scenes import (
     GRAVITY,
+    PR_WEIGHTS,
     assert_drag_follows_targets,
     assert_folded_step_matches_module_by_module,
     build_scene,
@@ -404,3 +405,38 @@ def test_commit_clamps_log_scale_to_dat_max_displacement_when_given():
         np.testing.assert_array_equal(committed[:, :, 1], np.float32(cap - 2.0))
     finally:
         scene.destroy()
+
+
+@pytest.mark.parametrize("override", [None, "clear"])
+def test_pr_checkpoint_history_across_scene_reset(override):
+    if not PR_WEIGHTS.is_file():
+        pytest.skip("Set NEDO_PR8_ROOT to the Newton PR 8 checkout.")
+    kwargs = {} if override is None else {"history_at_step_start": override}
+    stepper = NedoLearnedStepper()
+    scene = _hang_scene(stepper, checkpoint=str(PR_WEIGHTS), iterations=4, **kwargs)
+    scene.build()
+    try:
+        opt = stepper.optimizer
+        expected = "carry" if opt.sizes.inputs == 22 else "clear"
+        assert opt.history_at_step_start == (override or expected)
+        scene.step()
+        state = scene.get_state()
+        older = opt.history.older.to_numpy().copy()
+        if opt.sizes.inputs == 22:
+            assert older.any()
+        scene.step()
+        expected_pos = scene.nedo_solver.get_particles_pos().clone()
+        scene.reset(state)
+        np.testing.assert_array_equal(opt.history.older.to_numpy(), older)
+        scene.step()
+        torch.testing.assert_close(scene.nedo_solver.get_particles_pos(), expected_pos, atol=0, rtol=0)
+    finally:
+        scene.destroy()
+
+
+def test_pr_self_contact_matches_separate_modules(tmp_path):
+    if not PR_WEIGHTS.is_file():
+        pytest.skip("Set NEDO_PR8_ROOT to the Newton PR 8 checkout.")
+    assert_folded_step_matches_module_by_module(
+        "two_layer", 2, tmp_path=tmp_path, checkpoint=str(PR_WEIGHTS), iterations=4
+    )

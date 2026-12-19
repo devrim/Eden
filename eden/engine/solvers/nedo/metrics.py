@@ -142,7 +142,8 @@ def measure(example, solver, motion, step, seconds, x, body):
     prev = solver.nedo_state.particles.pos_prev.to_numpy()[:, 0].astype(float)
     target = engine.scratch.inertia.to_numpy()[:, 0].astype(float)
     gravity = example.plan["physics"]["gravity"]
-    target[:, 1] += gravity * example.dt**2 * model.particle_free
+    if not engine.optimizer.sizes.separate_gravity:
+        target[:, 1] += gravity * example.dt**2 * model.particle_free
     energy = _elastic(model, x)
     energy["gravity"] = gravity * (model.particle_mass * x[:, 1]).sum()
     energy["inertia"] = 0.5 * (model.particle_mass * _dot(x - target, x - target)).sum() / example.dt**2

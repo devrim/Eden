@@ -637,6 +637,9 @@ def tile_rows_for(
     # policy independent of the batch so a row's reductions stay identical.
     if precision == "fp16" and width == 96 and (gpu.major, gpu.minor) == (8, 9):
         tiles = int(np.sum((topology.group_size + 63) // 64))
+        # Small Ada meshes otherwise leave most SMs idle. Use the same tile for every batch.
+        if topology.node_count <= 256:
+            return 4, 4
         if tiles >= 2 * sms:
             return 64, 2
     choices = tuple(choice for choice in TILE_CHOICES[precision] if choice[0] <= max_program_rows(width))

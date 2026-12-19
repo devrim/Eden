@@ -1,8 +1,10 @@
 """Quadrants multi-step launch for autonomous, contact-free standalone solids."""
 
+import math
+
 import quadrants as qd
 
-from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState, func_apply_truncation, func_reset_ts
+from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState
 from eden.engine.solvers.nedo.data import NedoParticles, NedoParticlesInfo
 from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements
 from eden.engine.solvers.nedo.network import NetworkBuffers, NetworkGraph, NetworkWeights, func_forward
@@ -11,14 +13,12 @@ from eden.engine.solvers.nedo.optimizer import (
     NedoOptimizerGraph,
     NedoOptimizerHistory,
     NedoOptimizerScratch,
-    func_nedo_evaluate_update,
     func_nedo_update_adaptive_scale,
 )
 from eden.engine.solvers.nedo.stepper import (
     NedoStepperScratch,
-    func_nedo_add_update,
+    func_commit_free_motion,
     func_nedo_finalize,
-    func_nedo_iteration_commit,
     func_nedo_iteration_inputs,
     func_nedo_step_start,
 )
@@ -36,7 +36,6 @@ def _advance(
     terms: qd.template(),
     ns: qd.template(),
     mode: qd.template(),
-    limit: qd.Tensor,
     dt: qd.Tensor,
     gravity: qd.Tensor,
     info: NedoParticlesInfo,
@@ -56,8 +55,8 @@ def _advance(
 ):
     while qd.graph.do_while(steps):
         func_nedo_step_start(sizes, ts, os, mode, dt, history, info, gravity, particles, scratch.inertia, state, 1)
-        func_reset_ts(ts, state)
-        func_apply_truncation(ts, state, particles.pos, limit[None])
+        for i, b in qd.ndrange(sizes.particles, sizes.envs):
+            particles.pos[i, b] = state.ref_pos[i, b] + state.displacement[i, b]
         inner[None] = iterations
         while qd.graph.do_while(inner):
             func_nedo_iteration_inputs(
@@ -76,6 +75,7 @@ def _advance(
                 graph,
                 history,
                 optimizer,
+                gravity,
             )
             func_forward(
                 ns,
@@ -87,22 +87,7 @@ def _advance(
                 optimizer.direction,
                 optimizer.new_log_scale,
             )
-            func_nedo_evaluate_update(os, graph, optimizer, info)
-            func_nedo_add_update(sizes, optimizer.update, particles.pos, scratch.pos_before, state.displacement)
-            func_nedo_iteration_commit(
-                sizes,
-                ts,
-                os,
-                state,
-                limit[None],
-                graph,
-                history,
-                optimizer,
-                info,
-                particles.pos,
-                scratch.pos_before,
-                scratch.applied,
-            )
+            func_commit_free_motion(sizes, os, graph, history, optimizer, info, particles.pos, state, scratch.applied)
             inner[None] -= 1
         if qd.static(mode == 1):
             func_nedo_update_adaptive_scale(
@@ -117,6 +102,8 @@ class SolidGraph:
 
     def __init__(self, solver):
         engine = solver.stepper
+        if engine.truncation.max_displacement != math.inf or engine.self_contact is not None:
+            raise ValueError("SolidGraph requires uncapped motion without self-contact.")
         network = engine._network.network
         optimizer = engine.optimizer
         info, state = solver.nedo_info, solver.nedo_state
@@ -135,7 +122,6 @@ class SolidGraph:
             engine.forces.default_terms,
             network.sizes,
             INITIALIZATIONS[optimizer.initialization],
-            engine._truncate[-1],
             info.dt,
             info.gravity,
             info.particles,

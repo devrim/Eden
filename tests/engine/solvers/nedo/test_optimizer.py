@@ -29,7 +29,7 @@ import eden as en
 from eden.engine.solvers.nedo.data import NedoParticlesInfo
 from eden.engine.solvers.nedo.network import NedoNetwork
 from eden.engine.solvers.nedo.optimizer import CHUNK_ROWS, NedoOptimizer
-from tests.engine.solvers.nedo.recorded_scenes import PR_PARITY, RECORDINGS, weights_path
+from tests.engine.solvers.nedo.recorded_scenes import PR_PARITY, PR_WEIGHTS, RECORDINGS, weights_path
 
 RUN_RECORDINGS = Path(os.environ.get("NEDO_RUN_RECORDINGS", RECORDINGS))
 SCENES = ("cloth_hang", "cloth_sphere", "tet_drop", "two_layer")
@@ -247,11 +247,14 @@ def test_frame_fit_matches_the_training_recording(parity):
         assert np.abs(frames - iteration["frames"].numpy()).max() < 1.0e-4
 
 
-def test_update_and_log_scale_match_the_training_recording(parity, network_checkpoint):
+def test_update_and_log_scale_match_the_training_recording(parity):
     """S1.6 acceptance: with the quadrants network, the update within 1e-4 of the largest recorded one, the new log
     scale within 1e-4, and no update on a pinned particle, as the PR's ``test_deformable_network_parity``.
     """
-    opt = parity_optimizer(parity)
+    from eden.engine.solvers.nedo.checkpoint import load_nedo_checkpoint
+
+    network_checkpoint = load_nedo_checkpoint(PR_WEIGHTS)
+    opt = parity_optimizer(parity, inputs=network_checkpoint.settings["input_size"])
     info = parity_info(parity)
     network = NedoNetwork(network_checkpoint, opt.topology, 1)
     pinned = parity["pinned"].numpy()
@@ -259,6 +262,9 @@ def test_update_and_log_scale_match_the_training_recording(parity, network_check
         # the recording holds the history of every particle; the optimizer stores none on a pinned one
         opt.history.last_gradient.from_numpy(iteration["last_gradient"].numpy()[:, None] * ~pinned[:, None, None])
         opt.history.last_update.from_numpy(iteration["last_update"].numpy()[:, None] * ~pinned[:, None, None])
+        if opt.sizes.inputs == 22:
+            older = iteration["older"].numpy() * ~pinned[:, None]
+            opt.history.older.from_numpy(older.reshape(-1, 1, 3))
         opt.history.log_scale.from_numpy(iteration["log_scale"][:, 0, :1].numpy()[:, :, None])
         opt.scratch.frames.from_numpy(iteration["frames"].numpy()[:, None])
         forces = vectors(-iteration["gradient"].numpy()[:, None])
@@ -628,14 +634,16 @@ def test_pinning_half_a_cloth_mid_run_matches_a_fresh_optimizer_with_those_flags
         assert abs(opt.scratch.rms.to_numpy()[g, 0] - rms) <= 1.0e-6 * rms
 
 
-def test_every_history_array_has_the_environment_last():
+@pytest.mark.parametrize("inputs", [9, 22])
+def test_every_history_array_has_the_environment_last(inputs):
     """``scene.reset(state, envs_idx)`` selects the environments of a STATE array on its last axis."""
-    opt = _line(4, n_envs=3)
+    opt = _line(4, n_envs=3, inputs=inputs)
     holder = types.SimpleNamespace(optimizer=opt.data)
     states = [item for item in iter_data(holder, "optimizer") if item.kind == DataKind.STATE]
     assert {item.name.rsplit(".", 1)[-1] for item in states} == {
         "last_gradient",
         "last_update",
+        "older",
         "log_scale",
         "adaptive_scale",
     }
@@ -764,3 +772,29 @@ def test_log_scale_underflow_does_not_produce_nan_features():
     feats = opt.scratch.features.to_numpy()
     assert np.isfinite(feats).all()
     assert np.all(feats[:, :, 6:9] == 0.0)
+
+
+def test_three_iteration_history_shifts_and_resets():
+    opt = _line(3, n_envs=2, inputs=22, history_at_step_start="carry")
+    info = particles_info([1, 1, 0], [1.0] * 3)
+    opt.scratch.proposed.fill(0)
+    opt.scratch.new_log_scale.fill(-8)
+    for k in (1, 2, 3, 4):
+        gradients = np.full((3, 2, 3), k, dtype=np.float32)
+        gradients[2] = 0
+        opt.scratch.gradient.from_numpy(gradients)
+        opt.commit(info, vectors(-gradients))
+    opt.start_step()
+    older = opt.history.older.to_numpy().reshape(3, 4, 2, 3)
+    np.testing.assert_array_equal(
+        older[:2], np.broadcast_to(np.array([3, -3, 2, -2])[None, :, None, None], (2, 4, 2, 3))
+    )
+    assert not older[2].any()
+    mask = qd.tensor(qd.i32, (2,), backend=_backend())
+    mask.from_numpy(np.array([0, 1], dtype=np.int32))
+    opt.reset(mask)
+    after = opt.history.older.to_numpy()
+    assert not after[:, 1].any()
+    np.testing.assert_array_equal(after[:, 0], older.reshape(-1, 2, 3)[:, 0])
+    opt.notify_flags_changed()
+    assert not opt.history.older.to_numpy().any()

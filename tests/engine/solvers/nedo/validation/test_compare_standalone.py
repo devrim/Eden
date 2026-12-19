@@ -77,3 +77,25 @@ def test_benchmark_uses_matching_diagnostic_boundaries(tmp_path):
     path.write_text('{"step":60,"seconds":11}\n{"step":180,"seconds":14,"ee_dropped_last_query":1}\n')
     with pytest.raises(ValueError, match="Dropped contacts"):
         throughput(tmp_path, 60, None)
+
+
+def test_benchmark_repeats_use_medians_and_worst_error():
+    from tests.engine.solvers.nedo.validation.benchmark_standalone import summarize
+
+    def result(speed, error):
+        return {
+            "scene": "beam-mass-ratio",
+            "warmup": 120,
+            "stop": None,
+            "steps_per_second": {"upstream": 800, "triton": speed},
+            "triton": {"frames": 61, "steps": 240, "positions": {"peak_rms_mm": error, "final_rms_mm": 0.01}},
+        }
+
+    runs = [result(900, 0.02), result(100, 0.05), result(1000, 0.03)]
+    report = summarize(runs)
+    assert report["median_steps_per_second"]["triton"] == 900
+    assert report["comparison"]["triton"]["speedup_over_upstream"] == 1.125
+    assert report["comparison"]["triton"]["worst_peak_rms_mm"] == 0.05
+    runs[0]["warmup"] = 30
+    with pytest.raises(ValueError, match="timing boundaries"):
+        summarize(runs)
