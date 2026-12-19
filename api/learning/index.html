@@ -6274,17 +6274,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;as_jit
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -14875,17 +14864,6 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;get_latent
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;as_jit
       
     </span>
   </a>
@@ -28052,35 +28030,6 @@ the task's terms carry hand-tuned fixed scales, and the chunks are sliced by pos
 <div class="doc doc-object doc-function">
 
 
-<h4 id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">as_jit</span>
-
-
-<a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">as_jit</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n"><span title="torch.nn.Module">Module</span></span>
-</span></code></pre></div>
-
-    <div class="doc doc-contents ">
-
-        <p>A TorchScript-compatible deployment policy over the flat observation.</p>
-
-
-            <details class="mkdocstrings-source">
-              <summary>Source code in <code>eden/learning/wrappers/rsl_rl/rma/model.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__codelineno-0-173">173</a></span>
-<span class="normal"><a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__codelineno-0-174">174</a></span>
-<span class="normal"><a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__codelineno-0-175">175</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__span-0-173"><a id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__codelineno-0-173" name="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__codelineno-0-173"></a><span class="k">def</span><span class="w"> </span><span class="nf">as_jit</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">:</span>
-</span><span id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__span-0-174"><a id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__codelineno-0-174" name="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__codelineno-0-174"></a><span class="w">    </span><span class="sd">"""A TorchScript-compatible deployment policy over the flat observation."""</span>
-</span><span id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__span-0-175"><a id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__codelineno-0-175" name="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_jit--source--__codelineno-0-175"></a>    <span class="k">return</span> <span class="n">_ExportedRmaActor</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
-</span></code></pre></div></td></tr></table></div>
-            </details>
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
 <h4 id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">as_onnx</span>
 
@@ -28096,11 +28045,11 @@ the task's terms carry hand-tuned fixed scales, and the chunks are sliced by pos
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>eden/learning/wrappers/rsl_rl/rma/model.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-177">177</a></span>
-<span class="normal"><a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-178">178</a></span>
-<span class="normal"><a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-179">179</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__span-0-177"><a id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-177" name="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-177"></a><span class="k">def</span><span class="w"> </span><span class="nf">as_onnx</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">:</span>
-</span><span id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__span-0-178"><a id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-178" name="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-178"></a><span class="w">    </span><span class="sd">"""An ONNX-exportable deployment policy over the flat observation."""</span>
-</span><span id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__span-0-179"><a id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-179" name="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-179"></a>    <span class="k">return</span> <span class="n">_ExportedRmaActor</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-173">173</a></span>
+<span class="normal"><a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-174">174</a></span>
+<span class="normal"><a href="#eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-175">175</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__span-0-173"><a id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-173" name="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-173"></a><span class="k">def</span><span class="w"> </span><span class="nf">as_onnx</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">:</span>
+</span><span id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__span-0-174"><a id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-174" name="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-174"></a><span class="w">    </span><span class="sd">"""An ONNX-exportable deployment policy over the flat observation."""</span>
+</span><span id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__span-0-175"><a id="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-175" name="eden.learning.wrappers.rsl_rl.rma.model.RmaActorModel.as_onnx--source--__codelineno-0-175"></a>    <span class="k">return</span> <span class="n">_ExportedRmaActor</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>

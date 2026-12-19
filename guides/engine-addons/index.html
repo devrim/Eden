@@ -5338,52 +5338,46 @@ module is imported:</p>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="k">assert</span> <span class="n">SensorManager</span><span class="o">.</span><span class="n">SENSOR_TYPES_MAP</span><span class="p">[</span><span class="n">SpatialAudio</span><span class="p">]</span> <span class="ow">is</span> <span class="n">SpatialAudioSensor</span>  <span class="c1"># no Genesis edit</span>
 </span></code></pre></div>
-<div class="admonition warning">
-<p class="admonition-title"><code>scene.read_sensors()</code> raises <code>AttributeError</code> in a scene with an out-of-tree sensor</p>
-<p>The <code>gs.sensors.types.&lt;Name&gt;</code> tag namespace resolves names out of <code>genesis.options.sensors</code>, so it cannot see an
-Eden-side options class, and <code>scene.read_sensors()</code> / <code>entity.read_sensors()</code> label their results through it.
-They therefore raise <code>AttributeError</code> in any scene that holds an out-of-tree sensor. Nothing in Eden uses that
-path: <code>env.sensors[name].read()</code> and the <code>SensorRead</code> observation term go through <code>sensor.read()</code>, which works.
-<code>tests/engine/sensors/test_spatial_audio.py</code> pins the limitation, so a Genesis fix is noticed at the pin bump.</p>
-</div>
-<p>A sensor subclasses <code>SimpleSensor</code>, declaring its options, shared-context and metadata classes as type parameters.
+<p>A sensor splits into a per-sensor handle (<code>SimpleSensor</code>) and a batched per-type array (<code>SimpleSensorArray</code>), declaring its options and array classes as type parameters.
 Genesis reads them off <code>__orig_bases__</code>, so the parameterization is the registration:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">MySensor</span><span class="p">(</span><span class="n">SimpleSensor</span><span class="p">[</span><span class="n">MyOptions</span><span class="p">,</span> <span class="n">MyContext</span><span class="p">,</span> <span class="n">MyMetadata</span><span class="p">]):</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>    <span class="n">_anchor_entity_cls</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">({</span><span class="kc">None</span><span class="p">,</span> <span class="n">RigidEntity</span><span class="p">})</span>  <span class="c1"># what it may be attached to; None admits a static sensor</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">options</span><span class="p">):</span> <span class="o">...</span>          <span class="c1"># takes the options alone, and calls super().__init__(options) first</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span> <span class="o">...</span>                      <span class="c1"># resolve handles, grow per-class metadata</span>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">_get_return_format</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span> <span class="o">...</span>         <span class="c1"># read() shape; runs at construction</span>
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    <span class="nd">@classmethod</span>
-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">_update_raw_data</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">ctx</span><span class="p">,</span> <span class="n">meta</span><span class="p">,</span> <span class="n">raw_data_T</span><span class="p">):</span> <span class="o">...</span>   <span class="c1"># per step, batched over all instances</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">MySensorArray</span><span class="p">(</span><span class="n">SimpleSensorArray</span><span class="p">[</span><span class="n">MyOptions</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]):</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">n_envs</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>               <span class="c1"># resolve handles, allocate batched buffers</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">_get_field_specs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">FieldSpec</span><span class="p">:</span> <span class="o">...</span>    <span class="c1"># read() shape &amp; dtype for each sensor</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">_update_raw_data</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">raw_data</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>       <span class="c1"># per step, batched over all instances</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="k">class</span><span class="w"> </span><span class="nc">MySensor</span><span class="p">(</span><span class="n">SimpleSensor</span><span class="p">[</span><span class="n">MyOptions</span><span class="p">,</span> <span class="n">MySensorArray</span><span class="p">]):</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>    <span class="n">_anchor_entity_cls</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">({</span><span class="kc">None</span><span class="p">,</span> <span class="n">RigidEntity</span><span class="p">})</span>     <span class="c1"># what it may be attached to; None admits a static sensor</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">options</span><span class="p">,</span> <span class="n">idx_local</span><span class="p">,</span> <span class="n">array</span><span class="p">,</span> <span class="n">anchor</span><span class="p">):</span> <span class="o">...</span>  <span class="c1"># validate options/anchor, call super().__init__(...)</span>
 </span></code></pre></div>
-<p>Seven things to know before you write one:</p>
+<p>Six things to know before you write one:</p>
 <ul>
-<li><strong><code>_get_return_format()</code> runs during <code>__init__</code>, not <code>build()</code>.</strong> The read cache is sized from it, so anything the
-  shape depends on has to be resolvable at construction. Eden creates entities before sensors, so resolving names
-  against the scene is fine (see <code>ActuationAudioSensor._resolve_dofs</code>).</li>
-<li><strong>The per-step hooks are classmethods.</strong> One call updates every instance of the class, which is why per-instance
-  state goes in the shared <em>metadata</em> (grown one column per sensor in <code>build()</code>) and not on <code>self</code>.</li>
+<li><strong><code>_get_field_specs(sensor)</code> runs during <code>SimpleSensorArray.build()</code>.</strong> The read cache is sized from it, so
+  anything the shape depends on has to be resolvable at build (or construction). Eden creates entities before sensors,
+  so resolving names against the scene is fine (see <code>ActuationAudioSensor._resolve_dofs</code>).</li>
+<li><strong>Per-step updates live on the <code>SimpleSensorArray</code>.</strong> One <code>_update_raw_data(raw_data)</code> call updates every instance
+  of the sensor type at once, so shared/batched state belongs on the array (sized in <code>build(n_envs)</code>), while
+  per-sensor handles stay thin wrappers.</li>
 <li><strong>The attachment is not in the options.</strong> <code>eden.entities.sensor.Sensor.pre_build</code> resolves
   <code>SensorOptions.attach_entity_name</code> / <code>attach_link_name</code> into an anchor (the entity, or one of its links) and calls
   <code>scene.add_sensor(anchor, options)</code>. The constructor reads it back as <code>self.entity</code> / <code>self.link</code> once
-  <code>super().__init__(options)</code> returns; the deprecated <code>entity_idx</code> / <code>link_idx_local</code> fields stay at their defaults.
-  <code>_anchor_entity_cls</code> decides which anchors Genesis accepts. A sensor that needs an entity but tolerates the static
-  default checks <code>self.entity is None</code> in its constructor and names <code>attach_entity_name</code> in the error: that is the
-  knob the caller set. The options have no <code>_validate(sim)</code> hook any more; scene-wide checks (a material name that
-  must exist) go in the constructor too, through <code>self._manager.sim</code>.</li>
+  <code>super().__init__(options, idx_local, array, anchor)</code> returns; the deprecated <code>entity_idx</code> / <code>link_idx_local</code> fields
+  stay at their defaults. <code>_anchor_entity_cls</code> decides which anchors Genesis accepts. A sensor that needs an entity
+  but tolerates the static default checks <code>self.entity is None</code> in its constructor and names <code>attach_entity_name</code> in
+  the error: that is the knob the caller set. The options have no <code>_validate(sim)</code> hook any more; scene-wide checks (a
+  material name that must exist) go in the constructor too, through <code>self._manager.sim</code>.</li>
 <li><strong>A whole-entity sensor refuses a link anchor.</strong> An entity anchor stands for its base link, so <code>self.link_idx</code> is
   the base link's index unless <code>attach_link_name</code> named another one. A sensor that voices a whole entity
   (<code>ActuationAudio</code>, <code>PianoAudio</code>) raises when <code>self.link_idx != self.entity.base_link.idx</code> rather than ignore the
   link.</li>
-<li><strong>A link-attached sensor must use Genesis' attachment mixins.</strong> Subclass <code>KinematicSensorMixin</code> (or
-  <code>RigidSensorMixin</code>) and mix <code>KinematicSensorMetadataMixin</code> into the metadata, as <code>SpatialAudioSensor</code> does. Eden's
-  <code>Sensor.get_pos()</code> / <code>get_quat()</code> / <code>set_pos_offset()</code> read the <code>offsets_pos</code> / <code>offsets_quat</code> those mixins
-  maintain, so a sensor that resolves its own link breaks all three, and gets <code>pos_offset</code> wrong unless it rotates it
-  into the link's frame. Conversely, an options base brings fields with it: if the sensor has no use for an inherited
-  one (<code>ActuationAudio</code> ignores <code>euler_offset</code>), refuse a non-default value in <code>model_post_init</code> rather than drop it.</li>
-<li><strong>A <code>build()</code> override calls <code>super().build()</code> first.</strong> The base build marks the sensor built, which its guarded
-  accessors read.</li>
-<li><strong>Use a <code>SharedSensorContext</code> for anything scene-level</strong>, as the next section explains.</li>
+<li><strong>A link-attached sensor must use Genesis' attachment mixins.</strong> Subclass <code>LinkPoseSensorMixin</code> (or
+  <code>RigidSensorMixin</code>) on the handle and <code>KinematicSensorArrayMixin</code> (or <code>RigidSensorArrayMixin</code>) on the array, as
+  <code>SpatialAudioSensor</code> / <code>SpatialAudioSensorArray</code> do. Eden's <code>Sensor.get_pos()</code> / <code>get_quat()</code> / <code>set_pos_offset()</code>
+  read the <code>attachment_info.offsets_pos</code> / <code>offsets_quat</code> those mixins maintain, so a sensor that resolves its own
+  link breaks all three, and gets <code>pos_offset</code> wrong unless it rotates it into the link's frame. Conversely, an
+  options base brings fields with it: if the sensor has no use for an inherited one (<code>ActuationAudio</code> ignores
+  <code>euler_offset</code>), refuse a non-default value in <code>model_post_init</code> rather than drop it.</li>
+<li><strong>A <code>build(n_envs)</code> override calls <code>super().build(n_envs)</code> first</strong>, and use a <code>SharedSensorContext</code> for anything
+  scene-level, as the next section explains.</li>
 </ul>
 <h3 id="sharedsensorcontext-the-seam-that-avoids-a-fork"><code>SharedSensorContext</code>: the seam that avoids a fork<a class="headerlink" href="#sharedsensorcontext-the-seam-that-avoids-a-fork" title="Permanent link">&para;</a></h3>
 <p>A <code>SharedSensorContext</code> is a resource shared across sensor <em>types</em>, and <code>SensorManager</code> gives it a full lifecycle:
@@ -5432,7 +5426,7 @@ when upstream moves, and one ported from a <em>closed</em> upstream pull request
 has to reach whoever decides whether to use it.</p>
 <p>Each module then declares the Genesis class members it overrides, calls or reads beyond what its imports already
 guarantee:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">require_members</span><span class="p">(</span><span class="vm">__name__</span><span class="p">,</span> <span class="p">{</span><span class="n">SimpleSensor</span><span class="p">:</span> <span class="p">(</span><span class="s2">"_update_raw_data"</span><span class="p">,</span> <span class="s2">"_get_return_format"</span><span class="p">),</span> <span class="n">RigidJoint</span><span class="p">:</span> <span class="p">(</span><span class="s2">"dof_start"</span><span class="p">,)})</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">require_members</span><span class="p">(</span><span class="vm">__name__</span><span class="p">,</span> <span class="p">{</span><span class="n">SimpleSensorArray</span><span class="p">:</span> <span class="p">(</span><span class="s2">"_update_raw_data"</span><span class="p">,</span> <span class="s2">"_get_field_specs"</span><span class="p">),</span> <span class="n">RigidJoint</span><span class="p">:</span> <span class="p">(</span><span class="s2">"dof_start"</span><span class="p">,)})</span>
 </span></code></pre></div>
 <p><code>eden.engine._surface.require_members</code> raises at import, naming the module, every missing member and the installed
 Genesis version. It checks <em>structure</em>, which catches a rename or a removal. It cannot check <em>behaviour</em>, such as

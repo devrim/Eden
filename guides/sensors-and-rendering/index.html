@@ -6126,11 +6126,6 @@ comment in <code>EnvBase._scene_step_with_sensor_gating</code> records about 2.3
 every simulation step. Set <code>update_sensors_every_substep=True</code> to update on every step unconditionally. Eden's audio
 sensors advance their per-step state outside this loop, so they keep time either way (see
 <a href="../engine-addons/">Engine add-ons</a>).</p>
-<div class="admonition warning">
-<p class="admonition-title"><code>scene.read_sensors()</code> raises in a scene with an Eden sensor</p>
-<p>Genesis' <code>scene.read_sensors()</code> / <code>entity.read_sensors()</code> label results through <code>gs.sensors.types</code>, which cannot
-name a sensor defined outside Genesis. Read sensors through <code>env.sensors[name].read()</code> or <code>SensorRead</code> instead.</p>
-</div>
 <h2 id="the-viewer-and-browser-recordings">The viewer and browser recordings<a class="headerlink" href="#the-viewer-and-browser-recordings" title="Permanent link">&para;</a></h2>
 <p><code>show_viewer=True</code> (on <code>EnvBase</code> or <code>from_config</code>) opens Genesis' interactive viewer, which always rasterizes. These
 <code>EnvOptions</code> fields change what it draws: <code>show_link_frame</code>, <code>show_world_frame</code>, <code>show_camera_frustums</code>, <code>show_FPS</code>

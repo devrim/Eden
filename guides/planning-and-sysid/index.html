@@ -1794,34 +1794,6 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Motion planning">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#curobo" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        cuRobo
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#ompl" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        OMPL
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
 </li>
       
         <li class="md-nav__item">
@@ -4960,34 +4932,6 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Motion planning">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#curobo" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        cuRobo
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#ompl" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        OMPL
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
 </li>
       
         <li class="md-nav__item">
@@ -5192,115 +5136,51 @@
 
 
 <h1 id="planning-and-system-identification">Planning and system identification<a class="headerlink" href="#planning-and-system-identification" title="Permanent link">&para;</a></h1>
-<p>Three extensions sit beside the RL stack: motion planners that compute collision-free joint paths for an arm
-(cuRobo, OMPL), offline motion optimization that adapts a recorded clip to terrain (TCRS), and system
+<p>Three extensions sit beside the RL stack: motion planning that computes collision-free, time-parametrized joint paths
+for an arm (<code>GenesisPlanner</code>), offline motion optimization that adapts a recorded clip to terrain (TCRS), and system
 identification that fits a robot's joint dynamics in simulation to measurements from the real robot. This page
 covers what each one does, how to call it, and its limits.</p>
 <h2 id="motion-planning">Motion planning<a class="headerlink" href="#motion-planning" title="Permanent link">&para;</a></h2>
-<p>A motion planner takes a built env and the name of an entity, and returns joint-space waypoints that you feed to a
-joint-position action term. Both planners subclass <a href="../../api/extensions/motion-planning/"><code>MotionPlannerBase</code></a> (<code>eden/extensions/motion_planning/base.py</code>),
-register in <code>MOTION_PLANNER_REGISTRY</code>, and are configured through <code>PlannerOptions</code> (<code>entity_name</code>, default
-<code>"robot"</code>; backend fields arrive as extras).</p>
-<table>
-<thead>
-<tr>
-<th></th>
-<th><code>CuroboPlanner</code></th>
-<th><code>OMPLPlanner</code></th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Module</td>
-<td><code>eden.extensions.motion_planning.curobo</code></td>
-<td><code>eden.extensions.motion_planning.ompl</code></td>
-</tr>
-<tr>
-<td>Goal</td>
-<td>end-effector pose (<code>ee_goal_pos</code>, <code>ee_goal_quat</code>, wxyz)</td>
-<td>joint configuration (<code>qpos_goal</code>)</td>
-</tr>
-<tr>
-<td>Batched over envs</td>
-<td>yes</td>
-<td>no (one env per call, <code>envs_idx</code>)</td>
-</tr>
-<tr>
-<td>Collision world</td>
-<td>meshes of the entities in <code>collision_entities_name</code></td>
-<td>the entity's own contacts in the live scene (<code>detect_collision</code>)</td>
-</tr>
-<tr>
-<td>Install</td>
-<td>cuRobo (see <a href="https://curobo.org/get_started/1_install_instructions.html">cuRobo's install guide</a>); no Eden extra</td>
-<td><code>pip install ompl</code> (OMPL 1.7 or 2.x; see <a href="https://github.com/ompl/ompl/releases">OMPL releases</a>); not available on Windows; no Eden extra</td>
-</tr>
-<tr>
-<td>Recipe</td>
-<td><code>examples/recipes/planning/path_planning_curobo.py</code></td>
-<td><code>examples/recipes/planning/path_planning_ompl.py</code></td>
-</tr>
-</tbody>
-</table>
-<p>Both raise an <code>ImportError</code> with the install pointer when their library is missing.</p>
-<h3 id="curobo">cuRobo<a class="headerlink" href="#curobo" title="Permanent link">&para;</a></h3>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># excerpt from examples/recipes/planning/path_planning_curobo.py</span>
+<p><code>GenesisPlanner</code> (<code>eden.extensions.motion_planning.genesis</code>) wraps Genesis 1.7.0's batched, GPU-first rigid motion
+planner (<code>RigidEntity.plan_path</code>). It subclasses <a href="../../api/extensions/motion-planning/"><code>MotionPlannerBase</code></a>,
+registers in <code>MOTION_PLANNER_REGISTRY</code>, is configured through <code>PlannerOptions</code>, and needs no extra dependencies.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># excerpt from examples/recipes/planning/path_planning_genesis.py</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">curobo.util_file</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_robot_configs_path</span><span class="p">,</span> <span class="n">join_path</span>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.extensions.motion_planning.curobo</span><span class="w"> </span><span class="kn">import</span> <span class="n">CuroboPlanner</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.options.extensions.motion_planning</span><span class="w"> </span><span class="kn">import</span> <span class="n">PlannerOptions</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="n">planner</span> <span class="o">=</span> <span class="n">CuroboPlanner</span><span class="p">(</span>
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    <span class="n">env</span><span class="p">,</span>
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    <span class="n">PlannerOptions</span><span class="p">(</span>
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>        <span class="n">entity_name</span><span class="o">=</span><span class="s2">"robot"</span><span class="p">,</span>
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>        <span class="n">robot_config_file</span><span class="o">=</span><span class="n">join_path</span><span class="p">(</span><span class="n">get_robot_configs_path</span><span class="p">(),</span> <span class="s2">"franka.yml"</span><span class="p">),</span>  <span class="c1"># cuRobo's own Franka config</span>
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>        <span class="n">ee_link_name</span><span class="o">=</span><span class="s2">"hand"</span><span class="p">,</span>
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>        <span class="n">collision_entities_name</span><span class="o">=</span><span class="p">[</span><span class="s2">"table"</span><span class="p">,</span> <span class="s2">"plate"</span><span class="p">],</span>
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>    <span class="p">),</span>
-</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="p">)</span>
-</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="n">target_pos</span> <span class="o">=</span> <span class="n">env</span><span class="o">.</span><span class="n">entities</span><span class="p">[</span><span class="s2">"plate"</span><span class="p">]</span><span class="o">.</span><span class="n">get_pos</span><span class="p">()</span>
-</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="n">target_pos</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">]</span> <span class="o">+=</span> <span class="mf">0.2</span>
-</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="n">waypoints</span> <span class="o">=</span> <span class="n">planner</span><span class="o">.</span><span class="n">plan_motion</span><span class="p">(</span>
-</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>    <span class="n">ee_goal_pos</span><span class="o">=</span><span class="n">target_pos</span><span class="p">,</span>
-</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>    <span class="n">ee_goal_quat</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">]]</span> <span class="o">*</span> <span class="n">env</span><span class="o">.</span><span class="n">num_envs</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">env</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="p">)</span>
-</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a><span class="c1"># waypoints: one (num_waypoints, n_dof) tensor per env</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.extensions.motion_planning.genesis</span><span class="w"> </span><span class="kn">import</span> <span class="n">GenesisPlanner</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.options.extensions.motion_planning</span><span class="w"> </span><span class="kn">import</span> <span class="n">PlannerOptions</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="n">planner</span> <span class="o">=</span> <span class="n">GenesisPlanner</span><span class="p">(</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    <span class="n">env</span><span class="p">,</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    <span class="n">PlannerOptions</span><span class="p">(</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>        <span class="n">entity_name</span><span class="o">=</span><span class="s2">"robot"</span><span class="p">,</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>        <span class="n">ee_link_name</span><span class="o">=</span><span class="s2">"hand"</span><span class="p">,</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>        <span class="n">safety_margin</span><span class="o">=</span><span class="mf">0.01</span><span class="p">,</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="p">),</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="p">)</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="n">target_pos</span> <span class="o">=</span> <span class="n">env</span><span class="o">.</span><span class="n">entities</span><span class="p">[</span><span class="s2">"plate"</span><span class="p">]</span><span class="o">.</span><span class="n">get_pos</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="n">target_pos</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">]</span> <span class="o">+=</span> <span class="mf">0.20</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="n">down_quat</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">device</span><span class="o">=</span><span class="n">env</span><span class="o">.</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">env</span><span class="o">.</span><span class="n">num_envs</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="n">path</span> <span class="o">=</span> <span class="n">planner</span><span class="o">.</span><span class="n">plan_motion</span><span class="p">(</span><span class="n">goal_pos</span><span class="o">=</span><span class="n">target_pos</span><span class="p">,</span> <span class="n">goal_quat</span><span class="o">=</span><span class="n">down_quat</span><span class="p">)</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a><span class="c1"># path.qpos: (num_waypoints, num_envs, n_qs); path.is_valid: (num_envs,)</span>
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a><span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">path</span><span class="o">.</span><span class="n">qpos</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]):</span>
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>    <span class="n">env</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="n">path</span><span class="o">.</span><span class="n">qpos</span><span class="p">[</span><span class="n">t</span><span class="p">,</span> <span class="p">:,</span> <span class="p">:</span><span class="mi">7</span><span class="p">])</span>
 </span></code></pre></div>
-<p><code>CuroboPlanner</code> fields: <code>robot_config_file</code> (a cuRobo robot YAML; its <code>cspace</code> joints minus <code>lock_joints</code> are the
-planned DOFs), <code>ee_link_name</code>, <code>collision_entities_name</code> (default none) and <code>interpolation_dt</code> (default <code>0.05</code> s).</p>
 <ul>
-<li>The collision world is built on the first <code>plan_motion</code> call. When the scene has changed since, call
-  <code>planner.update_world(carried_entities=[...], num_envs=..., envs_idx=...)</code> first; entities in
-  <code>carried_entities</code> (an object in the gripper) are left out of the obstacles.</li>
-<li>The goal pose is in the world frame; the planner converts it into the robot's base frame.</li>
-<li>Per env, a failed plan returns the start configuration as its single waypoint. Different envs return different
-  waypoint counts, so the recipe pads the shorter paths while stepping.</li>
-</ul>
-<h3 id="ompl">OMPL<a class="headerlink" href="#ompl" title="Permanent link">&para;</a></h3>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1"># excerpt from examples/recipes/planning/path_planning_ompl.py</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.extensions.motion_planning.ompl</span><span class="w"> </span><span class="kn">import</span> <span class="n">OMPLPlanner</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.options.extensions.motion_planning</span><span class="w"> </span><span class="kn">import</span> <span class="n">PlannerOptions</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="c1"># robot = env.entities["robot"]; target_pos (num_envs, 3) and target_quat (num_envs, 4, wxyz) are the hand's goal</span>
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="n">planner</span> <span class="o">=</span> <span class="n">OMPLPlanner</span><span class="p">(</span><span class="n">env</span><span class="p">,</span> <span class="n">PlannerOptions</span><span class="p">(</span><span class="n">entity_name</span><span class="o">=</span><span class="s2">"robot"</span><span class="p">))</span>
-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="n">qpos_goal</span> <span class="o">=</span> <span class="n">robot</span><span class="o">.</span><span class="n">inverse_kinematics</span><span class="p">(</span><span class="n">links_name</span><span class="o">=</span><span class="s2">"hand"</span><span class="p">,</span> <span class="n">poss</span><span class="o">=</span><span class="n">target_pos</span><span class="p">,</span> <span class="n">quats</span><span class="o">=</span><span class="n">target_quat</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
-</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="n">waypoints</span> <span class="o">=</span> <span class="n">planner</span><span class="o">.</span><span class="n">plan_motion</span><span class="p">(</span><span class="n">qpos_goal</span><span class="o">=</span><span class="n">qpos_goal</span><span class="p">,</span> <span class="n">envs_idx</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="k">for</span> <span class="n">waypoint</span> <span class="ow">in</span> <span class="n">waypoints</span><span class="p">:</span>            <span class="c1"># each an (n_qs,) tensor</span>
-</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>    <span class="n">env</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="n">waypoint</span><span class="p">[:</span><span class="mi">7</span><span class="p">]</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">env</span><span class="o">.</span><span class="n">num_envs</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
-</span></code></pre></div>
-<p><code>plan_motion(qpos_goal, qpos_start=None, resolution=0.01, timeout=5.0, max_retry=1, smooth_path=True,
-num_waypoints=100, ignore_collision=False, planner="RRTConnect", envs_idx=0)</code>. <code>planner</code> is the name of any
-<code>ompl.geometric</code> planner class.</p>
-<ul>
-<li><strong>The return shape differs from cuRobo's</strong>: a list of waypoints for the one env, each an <code>(n_qs,)</code> tensor, not a
-  list per env. An infeasible problem returns an empty list (with a warning); one that does not converge within
-  <code>max_retry</code> attempts returns the approximate path, or an empty list.</li>
-<li>Collision checking moves the entity: each sampled state is written with <code>set_qpos</code> and checked with
-  <code>detect_collision</code>. Contacts already present at the start configuration (a gripper welded to its flange, an
-  object resting in the hand) are ignored. The entity is put back at <code>qpos_start</code> when planning ends.</li>
-<li>Start or goal outside the joint limits relaxes the limits to contain them, with a warning.</li>
+<li><strong>Joint-space or Cartesian goals.</strong> Pass either <code>qpos_goal</code> (<code>(n_qs,)</code> or <code>(B, n_qs)</code>) or <code>goal_pos</code> and/or
+  <code>goal_quat</code> (world frame, wxyz) with <code>goal_link_name</code> (defaults to <code>PlannerOptions.ee_link_name</code>).</li>
+<li><strong>Batched and non-destructive.</strong> Plans all environments in parallel (<code>envs_idx=None</code>, or a subset) on scratch
+  buffers, leaving the live scene state untouched.</li>
+<li><strong>Continuous-time collision certification &amp; retiming.</strong> Returns a Genesis <code>PlannerPath</code> holding <code>qpos</code>, <code>dofs_vel</code>,
+  <code>dofs_acc</code> of shape <code>(num_waypoints, B, n_qs)</code>, per-env step spacing <code>dt</code>, and boolean certification mask <code>is_valid</code>.
+  When <code>num_waypoints=None</code> (default), waypoints are time-parametrized at the scene <code>dt</code> with zero boundary velocity;
+  failed environments hold their start configuration with <code>is_valid[i] == False</code>.</li>
+<li><strong>Held / carried entities.</strong> Entities squeezed between robot links are auto-detected and carried along when
+  <code>attach_held_entities=True</code> (default). To attach a specific non-articulated scene entity explicitly, pass
+  <code>with_entity_name="..."</code> (and <code>ee_link_name</code> if not set in <code>PlannerOptions</code>).</li>
+<li><strong>Recipe:</strong> <code>examples/recipes/planning/path_planning_genesis.py</code>. You can also call <code>robot.plan_path(...)</code> directly
+  on any Eden <code>RigidEntity</code>.</li>
 </ul>
 <h2 id="motion-optimization-tcrs">Motion optimization (TCRS)<a class="headerlink" href="#motion-optimization-tcrs" title="Permanent link">&para;</a></h2>
 <p><code>eden.extensions.motion_optimization.tcrs</code> is Eden's port of the TCRS terrain-adaptive motion optimizer: it turns
@@ -5326,16 +5206,16 @@ action the action manager received, which the replay re-injects), <code>dofs_pos
 <code>base_quat</code>, <code>base_ang_vel</code>, <code>base_lin_acc</code>, plus <code>dof_names</code> and an <code>initial_state</code> (<code>qpos</code>, <code>dofs_vel</code>, and
 optionally <code>pos</code>, <code>quat</code>). Fields the measurement lacks are <code>None</code> and skipped. <code>save(path)</code> / <code>load(path)</code> use NPZ.</p>
 <p>From a real robot, drive a connected <code>eden deploy</code> backend with an excitation:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.extensions.sysid</span><span class="w"> </span><span class="kn">import</span> <span class="n">ChirpExcitation</span><span class="p">,</span> <span class="n">DeploymentRecorder</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="c1"># deployer: a connected DeploymentBase at its start pose; safety_limits: (num_dofs,) offset clamp in rad</span>
-</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="n">excitation</span> <span class="o">=</span> <span class="n">ChirpExcitation</span><span class="p">(</span>
-</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>    <span class="n">num_dofs</span><span class="o">=</span><span class="n">deployer</span><span class="o">.</span><span class="n">num_dofs</span><span class="p">,</span> <span class="n">dof_indices</span><span class="o">=</span><span class="nb">range</span><span class="p">(</span><span class="n">deployer</span><span class="o">.</span><span class="n">num_dofs</span><span class="p">),</span>
-</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>    <span class="n">f_start</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span> <span class="n">f_end</span><span class="o">=</span><span class="mf">3.0</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mf">30.0</span><span class="p">,</span> <span class="n">amplitude</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span>
-</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="p">)</span>
-</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="n">recorder</span> <span class="o">=</span> <span class="n">DeploymentRecorder</span><span class="p">(</span><span class="n">deployer</span><span class="p">,</span> <span class="n">excitation</span><span class="p">,</span> <span class="n">kp_scale</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">safety_limits</span><span class="o">=</span><span class="n">safety_limits</span><span class="p">)</span>
-</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="n">trajectory</span> <span class="o">=</span> <span class="n">recorder</span><span class="o">.</span><span class="n">run</span><span class="p">()</span>
-</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="n">trajectory</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"data/chirp.npz"</span><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.extensions.sysid</span><span class="w"> </span><span class="kn">import</span> <span class="n">ChirpExcitation</span><span class="p">,</span> <span class="n">DeploymentRecorder</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="c1"># deployer: a connected DeploymentBase at its start pose; safety_limits: (num_dofs,) offset clamp in rad</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="n">excitation</span> <span class="o">=</span> <span class="n">ChirpExcitation</span><span class="p">(</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>    <span class="n">num_dofs</span><span class="o">=</span><span class="n">deployer</span><span class="o">.</span><span class="n">num_dofs</span><span class="p">,</span> <span class="n">dof_indices</span><span class="o">=</span><span class="nb">range</span><span class="p">(</span><span class="n">deployer</span><span class="o">.</span><span class="n">num_dofs</span><span class="p">),</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    <span class="n">f_start</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span> <span class="n">f_end</span><span class="o">=</span><span class="mf">3.0</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mf">30.0</span><span class="p">,</span> <span class="n">amplitude</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="p">)</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="n">recorder</span> <span class="o">=</span> <span class="n">DeploymentRecorder</span><span class="p">(</span><span class="n">deployer</span><span class="p">,</span> <span class="n">excitation</span><span class="p">,</span> <span class="n">kp_scale</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">safety_limits</span><span class="o">=</span><span class="n">safety_limits</span><span class="p">)</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="n">trajectory</span> <span class="o">=</span> <span class="n">recorder</span><span class="o">.</span><span class="n">run</span><span class="p">()</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="n">trajectory</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"data/chirp.npz"</span><span class="p">)</span>
 </span></code></pre></div>
 <ul>
 <li><code>deployer</code> must be connected and already at its start pose (its INIT finished). The recorder writes the wire
@@ -5371,23 +5251,23 @@ writing <code>initial_state</code> into the entity.</p>
   <code>parallel_fd</code> least-squares.</li>
 </ul>
 <h3 id="3-fit-the-parameters">3. Fit the parameters<a class="headerlink" href="#3-fit-the-parameters" title="Permanent link">&para;</a></h3>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.extensions.sysid</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterSet</span><span class="p">,</span> <span class="n">SciPyLeastSquares</span><span class="p">,</span> <span class="n">Trajectory</span><span class="p">,</span> <span class="n">make_parameter_from_default</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.extensions.sysid.report</span><span class="w"> </span><span class="kn">import</span> <span class="n">write_summary</span>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.options.extensions.sysid</span><span class="w"> </span><span class="kn">import</span> <span class="n">SystemIdentificationOptions</span>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="c1"># env: the built sim twin (step 2); dof_names: the joints to fit, in the trajectory's column order</span>
-</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">trajectories</span> <span class="o">=</span> <span class="p">[</span><span class="n">Trajectory</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"data/chirp.npz"</span><span class="p">),</span> <span class="n">Trajectory</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"data/prbs.npz"</span><span class="p">)]</span>
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">params</span> <span class="o">=</span> <span class="n">ParameterSet</span><span class="p">([</span>
-</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>    <span class="n">make_parameter_from_default</span><span class="p">(</span><span class="n">env</span><span class="p">,</span> <span class="n">prop</span><span class="p">,</span> <span class="n">prop</span><span class="p">,</span> <span class="n">dof_names</span><span class="p">,</span> <span class="n">per_dof</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>   <span class="c1"># name, property, DOFs</span>
-</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>    <span class="k">for</span> <span class="n">prop</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"damping"</span><span class="p">,</span> <span class="s2">"armature"</span><span class="p">,</span> <span class="s2">"kp"</span><span class="p">,</span> <span class="s2">"kd"</span><span class="p">)</span>
-</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="p">])</span>
-</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="n">sysid</span> <span class="o">=</span> <span class="n">SciPyLeastSquares</span><span class="p">(</span>
-</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>    <span class="n">env</span><span class="o">=</span><span class="n">env</span><span class="p">,</span>
-</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>    <span class="n">options</span><span class="o">=</span><span class="n">SystemIdentificationOptions</span><span class="p">(</span><span class="n">entity_name</span><span class="o">=</span><span class="s2">"robot"</span><span class="p">,</span> <span class="n">signals</span><span class="o">=</span><span class="p">(</span><span class="s2">"dofs_pos"</span><span class="p">,),</span> <span class="n">max_iters</span><span class="o">=</span><span class="mi">200</span><span class="p">,</span> <span class="n">diff_step</span><span class="o">=</span><span class="mf">1e-2</span><span class="p">),</span>
-</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="p">)</span>
-</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="n">initial</span> <span class="o">=</span> <span class="n">params</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
-</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a><span class="n">identified</span><span class="p">,</span> <span class="n">result</span> <span class="o">=</span> <span class="n">sysid</span><span class="o">.</span><span class="n">fit</span><span class="p">(</span><span class="n">params</span><span class="p">,</span> <span class="n">trajectories</span><span class="p">)</span>
-</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="n">write_summary</span><span class="p">(</span><span class="s2">"results/sysid"</span><span class="p">,</span> <span class="n">initial</span><span class="p">,</span> <span class="n">identified</span><span class="p">,</span> <span class="n">result</span><span class="p">)</span>   <span class="c1"># params_identified.yaml, params_initial.yaml, summary.txt</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.extensions.sysid</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterSet</span><span class="p">,</span> <span class="n">SciPyLeastSquares</span><span class="p">,</span> <span class="n">Trajectory</span><span class="p">,</span> <span class="n">make_parameter_from_default</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.extensions.sysid.report</span><span class="w"> </span><span class="kn">import</span> <span class="n">write_summary</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">eden.options.extensions.sysid</span><span class="w"> </span><span class="kn">import</span> <span class="n">SystemIdentificationOptions</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="c1"># env: the built sim twin (step 2); dof_names: the joints to fit, in the trajectory's column order</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="n">trajectories</span> <span class="o">=</span> <span class="p">[</span><span class="n">Trajectory</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"data/chirp.npz"</span><span class="p">),</span> <span class="n">Trajectory</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"data/prbs.npz"</span><span class="p">)]</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">params</span> <span class="o">=</span> <span class="n">ParameterSet</span><span class="p">([</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>    <span class="n">make_parameter_from_default</span><span class="p">(</span><span class="n">env</span><span class="p">,</span> <span class="n">prop</span><span class="p">,</span> <span class="n">prop</span><span class="p">,</span> <span class="n">dof_names</span><span class="p">,</span> <span class="n">per_dof</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>   <span class="c1"># name, property, DOFs</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>    <span class="k">for</span> <span class="n">prop</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"damping"</span><span class="p">,</span> <span class="s2">"armature"</span><span class="p">,</span> <span class="s2">"kp"</span><span class="p">,</span> <span class="s2">"kd"</span><span class="p">)</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="p">])</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="n">sysid</span> <span class="o">=</span> <span class="n">SciPyLeastSquares</span><span class="p">(</span>
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>    <span class="n">env</span><span class="o">=</span><span class="n">env</span><span class="p">,</span>
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>    <span class="n">options</span><span class="o">=</span><span class="n">SystemIdentificationOptions</span><span class="p">(</span><span class="n">entity_name</span><span class="o">=</span><span class="s2">"robot"</span><span class="p">,</span> <span class="n">signals</span><span class="o">=</span><span class="p">(</span><span class="s2">"dofs_pos"</span><span class="p">,),</span> <span class="n">max_iters</span><span class="o">=</span><span class="mi">200</span><span class="p">,</span> <span class="n">diff_step</span><span class="o">=</span><span class="mf">1e-2</span><span class="p">),</span>
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a><span class="p">)</span>
+</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a><span class="n">initial</span> <span class="o">=</span> <span class="n">params</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a><span class="n">identified</span><span class="p">,</span> <span class="n">result</span> <span class="o">=</span> <span class="n">sysid</span><span class="o">.</span><span class="n">fit</span><span class="p">(</span><span class="n">params</span><span class="p">,</span> <span class="n">trajectories</span><span class="p">)</span>
+</span><span id="__span-2-17"><a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a><span class="n">write_summary</span><span class="p">(</span><span class="s2">"results/sysid"</span><span class="p">,</span> <span class="n">initial</span><span class="p">,</span> <span class="n">identified</span><span class="p">,</span> <span class="n">result</span><span class="p">)</span>   <span class="c1"># params_identified.yaml, params_initial.yaml, summary.txt</span>
 </span></code></pre></div>
 <ul>
 <li><strong>Parameters.</strong> A <code>Parameter(name, property, dof_names, entity_name="robot", per_dof=False, nominal, min_value,
