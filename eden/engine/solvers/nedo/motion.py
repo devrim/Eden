@@ -392,6 +392,7 @@ class MotionStepper(NedoLearnedStepper):
             if self._scatter_contacts or "body_motion" in self.plan or not solver.options.dat:
                 raise ValueError("scatter_contacts requires a prescribed body with DAT.")
             self._scatter_contacts = True
+            self._prescribed_cloth = True
         super().build(solver)
         if self.plan["solver"].get("scatter_contacts", False) and (
             self.self_contact is None or not self.self_contact.sizes.scatter
@@ -405,13 +406,27 @@ class MotionStepper(NedoLearnedStepper):
             np.asarray(self.display_faces, dtype=gs.np_int),
             self.body.pos,
         )
-        self.contact = AnimatedContact(
-            self.vertices,
-            self.faces,
-            solver.n_particles,
-            gs.device,
-            graph=solver.options.cuda_graph,
-        )
+        if self.plan["solver"].get("warp_body", False):
+            if self.deformable is not None or not gs.use_ndarray:
+                raise ValueError("warp_body requires a prescribed triangle body and Quadrants ndarrays.")
+            try:
+                from eden.engine.solvers.nedo.collision.warp_body import WarpBodyContact
+            except ModuleNotFoundError as exc:
+                if exc.name != "warp":
+                    raise
+                raise ImportError("Install warp-lang or disable solver.warp_body to use Quadrants.") from exc
+
+            self.contact = WarpBodyContact(
+                self.faces, self._pos, self.body.previous, self.body.pos, graph=solver.options.cuda_graph
+            )
+        else:
+            self.contact = AnimatedContact(
+                self.vertices,
+                self.faces,
+                solver.n_particles,
+                gs.device,
+                graph=solver.options.cuda_graph,
+            )
         physics = self.plan["physics"]
         self.radius = float(physics["body_contact_radius"])
         self.query_reach = max(0.05, self.radius + self.plan["solver"]["query_radius"])

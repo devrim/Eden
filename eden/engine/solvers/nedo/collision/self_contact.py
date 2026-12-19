@@ -1520,6 +1520,52 @@ def _block_exclusive_scan(counts: qd.template(), offsets: qd.template(), n: qd.t
         offsets[n, b] = prefix
 
 
+SCAN_TILE = 256
+
+
+@qd.func
+def _tiled_scan(
+    counts: qd.template(),
+    offsets: qd.template(),
+    sums: qd.template(),
+    n: qd.template(),
+    masked: qd.template(),
+    active: qd.template(),
+):
+    """Single-scene CUDA scan. Adjacent lanes read adjacent cells, even for large grids.
+
+    Use one block per tile, then scan the tile totals in one block. All
+    threads participate in each block scan, including the padded tail.
+    """
+    tiles = qd.static((n + SCAN_TILE - 1) // SCAN_TILE)
+    qd.loop_config(block_dim=SCAN_TILE)
+    for i in range(tiles * SCAN_TILE):
+        if _env_active(masked, active, 0):
+            count = 0
+            if i < n:
+                count = counts[i, 0]
+                counts[i, 0] = 0
+            prefix = qd.simt.block.exclusive_add(count, SCAN_TILE, qd.i32)
+            if i < n:
+                offsets[i, 0] = prefix
+            if i % SCAN_TILE == SCAN_TILE - 1:
+                sums[i // SCAN_TILE, 0] = prefix + count
+    qd.loop_config(block_dim=SCAN_THREADS)
+    for t in range(SCAN_THREADS):
+        if _env_active(masked, active, 0):
+            count = 0
+            if t < tiles:
+                count = sums[t, 0]
+            prefix = qd.simt.block.exclusive_add(count, SCAN_THREADS, qd.i32)
+            if t < tiles:
+                sums[t, 0] = prefix
+            if t == SCAN_THREADS - 1:
+                offsets[n, 0] = prefix + count
+    for i in range(n):
+        if _env_active(masked, active, 0):
+            offsets[i, 0] += sums[i // SCAN_TILE, 0]
+
+
 @qd.func
 def func_scan_buckets(
     sizes: qd.template(),
@@ -1527,18 +1573,32 @@ def func_scan_buckets(
     masked: qd.template() = False,
     active_envs: qd.template() = None,
 ):
-    """The bucket starts of the triangles and of the edges, one GPU block per array and environment (one launch)."""
-    qd.loop_config(block_dim=SCAN_THREADS)
-    for i in range(2 * sizes.envs * SCAN_THREADS):
-        tid = i % SCAN_THREADS
-        block = i // SCAN_THREADS
-        b = block // 2
-        # Every thread of a block takes the same branch, so the block barriers of the scan see all of them
-        if _env_active(masked, active_envs, b):
-            if block % 2 == 0:
-                _block_exclusive_scan(pairs.tri_bucket_count, pairs.tri_bucket_offsets, sizes.tri_buckets, b, tid)
-            else:
-                _block_exclusive_scan(pairs.edge_bucket_count, pairs.edge_bucket_offsets, sizes.edge_buckets, b, tid)
+    """Scan large standalone grids in tiles. Keep one block per array for batched scenes."""
+    if qd.static(
+        sizes.standalone
+        and sizes.envs == 1
+        and 32768 <= max(sizes.tri_buckets, sizes.edge_buckets) <= SCAN_TILE * SCAN_THREADS
+    ):
+        _tiled_scan(
+            pairs.tri_bucket_count, pairs.tri_bucket_offsets, pairs.scan_sums, sizes.tri_buckets, masked, active_envs
+        )
+        _tiled_scan(
+            pairs.edge_bucket_count, pairs.edge_bucket_offsets, pairs.scan_sums, sizes.edge_buckets, masked, active_envs
+        )
+    else:
+        qd.loop_config(block_dim=SCAN_THREADS)
+        for i in range(2 * sizes.envs * SCAN_THREADS):
+            tid = i % SCAN_THREADS
+            block = i // SCAN_THREADS
+            b = block // 2
+            # Every thread of a block takes the same branch, so the block barriers of the scan see all of them
+            if _env_active(masked, active_envs, b):
+                if block % 2 == 0:
+                    _block_exclusive_scan(pairs.tri_bucket_count, pairs.tri_bucket_offsets, sizes.tri_buckets, b, tid)
+                else:
+                    _block_exclusive_scan(
+                        pairs.edge_bucket_count, pairs.edge_bucket_offsets, sizes.edge_buckets, b, tid
+                    )
 
 
 @qd.func
@@ -2834,6 +2894,7 @@ class SelfContact:
         bilateral: bool = False,
         standalone: bool = False,
         scatter: bool = False,
+        prescribed_cloth: bool = False,
         distance_bins: bool = False,
         body_self_contact: bool = False,
         surface_only: bool = False,
@@ -2863,7 +2924,7 @@ class SelfContact:
         single_cuda_scatter = scatter and gs.backend == gs.cuda and n_envs == 1
         # The prescribed cloth grid contains no body triangles. These shorter
         # rows benefit from fewer lanes than the coupled mesh on CUDA.
-        prescribed = single_cuda_scatter and not cross_split and not distance_bins
+        prescribed = single_cuda_scatter and prescribed_cloth
         contact_lanes = 4 if prescribed else (16 if single_cuda_scatter else 32)
         if query_lanes is None:
             query_lanes = 1
@@ -3007,7 +3068,12 @@ class SelfContact:
             "ee_slots": int(ee_capacity),
             "tri_buckets": tri_buckets,
             "edge_buckets": edge_buckets,
-            "scan_blocks": max(blocks for _, _, blocks in self._scans.values()),
+            "scan_blocks": max(
+                max(blocks for _, _, blocks in self._scans.values()),
+                min(SCAN_THREADS, (max(tri_buckets, edge_buckets) + SCAN_TILE - 1) // SCAN_TILE)
+                if standalone and n_envs == 1
+                else 0,
+            ),
         }
         self.topology_data = NedoSelfContactTopology(sizes=topology_sizes)
         gather = force_storage == "gather"

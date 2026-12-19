@@ -66,6 +66,9 @@ def main():
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--warmup", type=int, default=120, help="First timing sample, on a diagnostic boundary")
     parser.add_argument("--stop", type=int, help="Last timing sample, defaults to the final step")
+    parser.add_argument(
+        "--warp-body", action="store_true", help="Include an otherwise identical trial using Warp body queries."
+    )
     parser.add_argument("--fp16", action="store_true", help="Also benchmark the Triton FP16 network")
     parser.add_argument("--repeats", type=int, default=1, help="Number of independent runs of every backend")
     args = parser.parse_args()
@@ -86,6 +89,8 @@ def main():
     }
     if args.fp16:
         commands["triton"] = [*eden, "--network-backend", "triton", "--precision", "fp16"]
+    if args.warp_body:
+        commands["warp_body"] = [*commands["triton" if args.fp16 else "quadrants"], "--warp-body"]
     if args.repeats == 1:
         run_once(args, commands, cfg, weights, args.output)
     else:

@@ -15,12 +15,18 @@ from eden.engine.solvers.nedo.collision.self_contact import _array, func_triangl
 from eden.engine.solvers.nedo.forces import func_contact_load, func_standalone_friction
 
 
+def body_components(vertex_count, faces):
+    """Label connected surfaces in original body vertex order."""
+    edges = faces[:, [1, 2, 0]]
+    adjacency = sparse.coo_matrix((np.ones(faces.size), (faces.ravel(), edges.ravel())), shape=(vertex_count,) * 2)
+    _, labels = sparse.csgraph.connected_components(adjacency, directed=False)
+    return labels
+
+
 def _forest(vertices, faces):
     """Preorder nodes (end, first triangle, count), roots, reordered faces and refit levels."""
     centers = vertices[faces].mean(axis=1)
-    edges = faces[:, [1, 2, 0]]
-    adjacency = sparse.coo_matrix((np.ones(faces.size), (faces.ravel(), edges.ravel())), shape=(len(vertices),) * 2)
-    _, labels = sparse.csgraph.connected_components(adjacency, directed=False)
+    labels = body_components(len(vertices), faces)
     components = labels[faces[:, 0]]
     nodes, order, levels = [], [], []
 

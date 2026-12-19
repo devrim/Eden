@@ -1,6 +1,6 @@
 # Standalone NeDO inference in Eden
 
-The runner reads the 15 example plans from [zhojyu/nedo at 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants by default. The optional Triton network requires CUDA. Inference needs neither Warp nor training code. Existing Newton checkpoints keep the default one-scale deformable path.
+The runner reads the 15 example plans from [zhojyu/nedo at 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants by default. The optional Triton network requires CUDA. The default path needs neither Warp nor training code. Existing Newton checkpoints keep the default one-scale deformable path.
 
 ## Run one scene
 
@@ -41,7 +41,20 @@ The stair climb uses two garments on a prescribed body. Basketball uses three ga
 
 By default, all components come from the sequence's `garment.npz`. To combine archives fitted to the same body, add e.g. `garment_files: [skirt.npz, shirt.npz]` at the top level of a recorded YAML plan. Each path is relative to the sequence directory. Each archive uses local cloth indices and the same `body.npz` vertex order. Supply the fitted starting positions, rest geometry, triangles and integer component labels. Velocities default to zero. All layers share the plan's material and collide with each other. With several files, IDs start at zero and follow file order and then sorted local label order. A single archive retains its labels. The optional YAML field `component_ids` uses these IDs and the CLI overrides it.
 
-For an experimental CUDA variant of the stair climb, copy `two-layers.yaml` beside the original and add `scatter_contacts: true` under `solver`. Pass the copy to `--config` and add `--morton`. This accumulates forces from unordered pairs with atomics. It needs a prescribed body, counting self-contact, DAT and no rest exclusions. The ordering can affect the timing of a garment slipping off. The default keeps the ordered calculation for prescribed bodies. Basketball already uses the coupled contact path. It takes `--morton` alone.
+For an experimental CUDA variant of the stair climb, add `--scatter-contacts --morton` to the command above. The equivalent YAML field under `solver` is `scatter_contacts: true` for unordered contacts. This accumulates forces from unordered pairs with atomics. It needs a prescribed body, counting self-contact, DAT and no rest exclusions. The ordering can affect the timing of a garment slipping off. The default keeps the ordered calculation for prescribed bodies. Basketball already uses the coupled contact path. It takes `--morton` alone.
+
+### Optional Warp body search
+
+With `warp-lang==1.20.1` installed, add `--warp-body` to the stair-climb command or set `solver.warp_body: true`. The body query shares the Quadrants particle buffers and uses Warp to refit one bounding volume hierarchy per connected component. Quadrants evaluates forces, friction and contact projection. The flag requires ndarray storage. It does not apply to the deformable body in basketball, which uses two-way contact pairs. Keep the upstream configuration unchanged when comparing the solvers.
+
+To time upstream, Quadrants and the optional paths side by side, run
+
+```bash
+uv run --with warp-lang==1.20.1 python -m tests.engine.solvers.nedo.validation.benchmark_standalone \
+    ../nedo two-layers outputs/layer-benchmark --fp16 --warp-body --repeats 3
+```
+
+The benchmark compares the Warp query with the same Triton network, precision, mesh ordering and self-contact settings. Omit `--fp16` to use the Quadrants network for the Warp trial.
 
 Render with the upstream renderer in its own environment. To compare against a matching upstream export, run the following from Eden.
 

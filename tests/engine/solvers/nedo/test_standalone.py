@@ -802,3 +802,38 @@ def test_prescribed_scatter(recorded, weights, tmp_path):
     rollout(example, weights, tmp_path / "scatter", steps=2)
     with np.load(tmp_path / "ordered/rollout.npz") as a, np.load(tmp_path / "scatter/rollout.npz") as b:
         np.testing.assert_allclose(a["positions"], b["positions"], atol=1e-6)
+
+
+def test_warp_body_queries_moving_components():
+    pytest.importorskip("warp")
+    from eden.engine.solvers.nedo.collision.warp_body import WarpBodyContact
+
+    first = trimesh.creation.box()
+    second = first.copy()
+    second.apply_translation([2, 0, 0])
+    mesh = trimesh.util.concatenate([first, second])
+    particles = vectors(np.array([[0.52, 0.1, 0.04], [2.49, 0.01, 0.1]])[:, None])
+    vertices = np.array(mesh.vertices, dtype=np.float32)[:, None]
+    old, body = vectors(vertices), vectors(vertices)
+    warp = WarpBodyContact(mesh.faces, particles, old, body)
+    quadrants = AnimatedContact(mesh.vertices, mesh.faces, 2, "cpu")
+    for shift in (0.0, 0.05, 1.2, 0.0):
+        old.from_numpy(body.to_numpy())
+        body.from_numpy(vertices + np.array([shift, 0.0, 0.0], dtype=np.float32))
+        for contact in (warp, quadrants):
+            contact.query(particles, old, body, 0.1)
+        # Outside the component box the zero normal disables the plane.
+        torch.testing.assert_close(warp.planes[:, :, 3:], quadrants.planes[:, :, 3:], atol=2e-5, rtol=0)
+        active = torch.any(warp.planes[:, :, 3:6] != 0, dim=-1)
+        torch.testing.assert_close(warp.planes[active], quadrants.planes[active], atol=2e-5, rtol=0)
+
+
+def test_warp_body_rollout(recorded, weights, tmp_path):
+    pytest.importorskip("warp")
+    example, _, _ = recorded
+    example.plan.pop("body_motion")
+    example.plan["solver"]["warp_body"] = True
+    rollout(example, weights, tmp_path / "warp", steps=2)
+    with np.load(tmp_path / "warp/rollout.npz") as data:
+        assert np.isfinite(data["positions"]).all()
+        np.testing.assert_allclose(data["body_positions"][-1], example.body_at(2 * example.dt))

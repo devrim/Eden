@@ -93,6 +93,12 @@ class Example:
 
     def build(self, weights, *, camera=None, compact=False, **overrides):
         ph, m, c = (self.plan[k] for k in ("physics", "material", "solver"))
+        if (c.get("warp_body") or c.get("scatter_contacts")) and (
+            self.body_at is None
+            or self.plan.get("scene", {}).get("type") == "squishy_ball"
+            or self.plan.get("deformable_body") not in (None, False)
+        ):
+            raise ValueError("Warp body queries and scatter contacts require a prescribed triangle body.")
         margin = ph["cloth_contact_radius"]
         if c.get("contact_graph") and (
             self.body_at is None or self.plan.get("scene", {}).get("type") == "squishy_ball"
@@ -684,6 +690,9 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                     "cuda_graph": solver.options.cuda_graph,
                     "collision_backend": solver.options.collision_backend,
                     "contact_graph": motion is not None and motion.contact_graph is not None,
+                    "scatter_contacts": solver.stepper.self_contact is not None
+                    and solver.stepper.self_contact.sizes.scatter,
+                    "warp_body": motion is not None and bool(simulation.plan["solver"].get("warp_body")),
                     "deformable_body": example.plan.get("deformable_body", False),
                     "dat": solver.options.dat,
                     "reuse_contacts": solver.options.reuse_contacts,
@@ -737,6 +746,10 @@ def main():
         "--reuse-contacts", dest="reuse", action="store_true", help="Force reuse even for moving attachments."
     )
     parser.set_defaults(reuse=None)
+    parser.add_argument("--warp-body", action="store_true", help="Use Warp BVH queries for prescribed body contact.")
+    parser.add_argument(
+        "--scatter-contacts", action="store_true", help="Use unordered self-contact rows for prescribed cloth."
+    )
     parser.add_argument("--steps", type=int)
     parser.add_argument("--network-backend", choices=("quadrants", "triton"), default="quadrants")
     parser.add_argument("--precision", choices=("auto", "fp32", "tf32", "fp16"), default="auto")
@@ -759,6 +772,10 @@ def main():
     eden.init(backend=gs.cpu if args.backend == "cpu" else gs.cuda)
     try:
         example = load_example(args.config, args.assets, component_ids=args.component_ids)
+        if args.scatter_contacts:
+            example.plan["solver"]["scatter_contacts"] = True
+        if args.warp_body:
+            example.plan["solver"]["warp_body"] = True
         if args.contact_graph:
             example.plan["solver"]["contact_graph"] = True
         settings = {
