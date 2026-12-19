@@ -4904,9 +4904,13 @@ at the current worktree; and <code>uv pip install</code> without <code>--python 
 whatever <code>VIRTUAL_ENV</code> names. Check with <code>.venv/bin/python -c "import eden; print(eden.__file__)"</code>.</p>
 </details>
 <h2 id="lint-and-format">Lint and format<a class="headerlink" href="#lint-and-format" title="Permanent link">&para;</a></h2>
-<p><code>.pre-commit-config.yaml</code> runs four hooks: <code>ruff-check</code> and <code>ruff-format</code> (ruff 0.14.11), <code>yamlfmt</code> for YAML files
-and <code>toml-sort-fix</code> for TOML files. CI runs the same hooks on every file (<code>uvx pre-commit run --all-files</code>), so a
-pull request that skips them fails the lint job.</p>
+<p><code>.pre-commit-config.yaml</code> runs five hooks: <code>ruff-check</code> and <code>ruff-format</code> (ruff 0.14.11), <code>ty</code> (ty 1.5.0) for static
+type checking, <code>yamlfmt</code> for YAML files and <code>toml-sort-fix</code> for TOML files. CI runs the same hooks on every file
+(<code>uvx pre-commit run --all-files</code>), so a pull request that skips them fails the lint job.</p>
+<p>Type checking (<code>uv run ty check</code>) is configured in <code>[tool.ty]</code> of <code>pyproject.toml</code> in two tiers: high-signal rules
+(unresolved references, invalid calls/defaults/generics, incompatible attribute overrides) run across all of <code>eden/</code>,
+while strict type checking runs on clean packages listed under <code>[[tool.ty.overrides]]</code> (starting with <code>eden/options/**</code>
+and <code>eden/tasks/supermimic/**</code>).</p>
 <p>Ruff is configured in <code>pyproject.toml</code>:</p>
 <ul>
 <li>the line length is 120;</li>
