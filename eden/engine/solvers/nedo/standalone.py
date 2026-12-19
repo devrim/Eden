@@ -267,6 +267,29 @@ def _sphere(sc):
     return cloth, duration, sample, np.vstack((sphere.faces, ground.faces + len(sphere.vertices)))
 
 
+@dataclass(frozen=True)
+class _RecordedTrajectory:
+    times: np.ndarray
+    frames: np.ndarray
+
+    def __call__(self, t):
+        times, frames = self.times, self.frames
+        i = np.searchsorted(times, t)
+        if i == 0 or i == len(times):
+            return frames[0 if i == 0 else -1]
+        return frames[i - 1] + np.float32((t - times[i - 1]) / (times[i] - times[i - 1])) * (frames[i] - frames[i - 1])
+
+    def sample_batch(self, t, frames):
+        """Interpolate a batch on the device holding the recording."""
+        if len(self.times) == 1:
+            return frames[:1].expand(len(t), -1, -1)
+        i = (np.searchsorted(self.times, t, side="right") - 1).clip(0, len(self.times) - 2)
+        weight = ((t - self.times[i]) / (self.times[i + 1] - self.times[i])).clip(0, 1)
+        ids = torch.as_tensor(i, device=frames.device)
+        w = torch.as_tensor(weight, device=frames.device, dtype=frames.dtype)
+        return torch.lerp(frames[ids], frames[ids + 1], w[:, None, None])
+
+
 def _trajectory(body, plan):
     times = body["timestamps"].astype(float)
     if times.ndim != 1 or not len(times) or not np.isfinite(times).all():
@@ -276,13 +299,7 @@ def _trajectory(body, plan):
     if len(times) != len(frames) or not np.all(np.diff(times) > 0):
         raise ValueError("Body timestamps must increase and match the number of frames.")
 
-    def sample(t):
-        i = np.searchsorted(times, t)
-        if i == 0 or i == len(times):
-            return frames[0 if i == 0 else -1]
-        return frames[i - 1] + np.float32((t - times[i - 1]) / (times[i] - times[i - 1])) * (frames[i] - frames[i - 1])
-
-    return times[-1] + plan.get("hold_seconds", 0), sample
+    return times[-1] + plan.get("hold_seconds", 0), _RecordedTrajectory(times, frames)
 
 
 def _cloth(plan, path):
@@ -529,6 +546,39 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
     if stride <= 0 or example.plan.get("check_stride", stride) <= 0:
         raise ValueError("save_stride and check_stride must be positive.")
     saved = np.unique(np.append(np.arange(0, count, stride, dtype=int), count))
+    if overrides.pop("warp_contacts", False):
+        cfg = example.plan["solver"]
+        if (
+            not count
+            or gs.backend != gs.cuda
+            or multi_step
+            or compact
+            or example.garment is None
+            or not isinstance(example.body_at, _RecordedTrajectory)
+            or not example.mesh.active.all()
+            or "body_motion" in example.plan
+            or not example.plan.get("check_stride")
+            or any(cfg.get(key) for key in ("warp_body", "scatter_contacts", "contact_graph"))
+            or not cfg.get("dat")
+            or not cfg.get("reuse_contacts")
+            or not cfg.get("cuda_graph", True)
+            or cfg.get("collision_backend") != "counting"
+            or cfg.get("iterations", 0) <= 0
+            or overrides.keys() - {"collision_backend", "reuse_contacts", "network_backend", "precision"}
+            or overrides.get("collision_backend", "counting") != "counting"
+            or not overrides.get("reuse_contacts", True)
+            or overrides.get("network_backend", "triton") != "triton"
+            or overrides.get("precision", "auto") not in ("auto", "fp16")
+            or cfg.get("vt_buffer_size") is not None
+            or cfg.get("ee_buffer_size") is not None
+        ):
+            raise ValueError("warp_contacts requires recorded CUDA cloth, Triton FP16, counting DAT and contact reuse.")
+        try:
+            from eden.engine.solvers.nedo.warp_garment import run
+        except ModuleNotFoundError as exc:
+            raise ImportError("Install the pinned NeDO Warp dependencies or disable --warp-contacts.") from exc
+        simulation, inverse = _morton_order(example)
+        return run(example, simulation, inverse, weights, output, count, saved)
     simulation, inverse = _morton_order(example) if morton else (example, None)
     scene, entity, motion = simulation.build(weights, compact=compact, **overrides)
     try:
@@ -746,6 +796,7 @@ def main():
         "--reuse-contacts", dest="reuse", action="store_true", help="Force reuse even for moving attachments."
     )
     parser.set_defaults(reuse=None)
+    parser.add_argument("--warp-contacts", action="store_true", help="Use the optional NeDO Warp garment backend.")
     parser.add_argument("--warp-body", action="store_true", help="Use Warp BVH queries for prescribed body contact.")
     parser.add_argument(
         "--scatter-contacts", action="store_true", help="Use unordered self-contact rows for prescribed cloth."
@@ -795,6 +846,7 @@ def main():
             args.weights,
             args.output,
             args.steps,
+            warp_contacts=args.warp_contacts,
             morton=args.morton,
             multi_step=args.multi_step,
             compact=args.compact,

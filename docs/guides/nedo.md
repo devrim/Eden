@@ -143,6 +143,38 @@ Each JSON line gives the RMS difference at one learned iteration. Origins, propo
 
 ## Inference options
 
+### Optional Warp backend for recorded outfits
+
+The `--warp-contacts` flag runs the recorded cloth rollout with a specialized CUDA graph. It supports the released two-layers and basketball plans, including the latter's deformable body, attachment springs and hand exclusions. Omit the flag to use the native Eden scene with Quadrants. The flag changes the complete standalone stepping backend. Interactive scenes and rigid coupling keep their existing implementations.
+
+This backend requires the [NeDO source at 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) on the Python path. It uses private operator and graph APIs from that revision, including the counting grid, predictor, forces, learned updates and body coupling. Eden loads and orders the garment, stages the animation, schedules graph replay, refreshes the contact snapshot, fuses the DAT filter and clipping passes, and exports the trajectory in source order. Report results as a shared NeDO backend when comparing performance.
+
+With the pinned checkout at `../nedo`, the matching recording assets at `../nedo-examples`, and a CUDA environment with Triton, run from the Eden root.
+
+```bash
+export PYTHONPATH="$PWD:$PWD/../nedo"
+for scene in two-layers basketball; do
+    uv run --with warp-lang==1.20.1 python -m eden.engine.solvers.nedo.standalone \
+        --config "../nedo/examples/configs/$scene.yaml" \
+        --weights ../nedo/checkpoints/2026-12-05.pt \
+        --output "outputs/$scene-warp" --backend cuda --network-backend triton \
+        --precision fp16 --warp-contacts
+done
+```
+
+The flag enables Morton ordering automatically. It requires unpinned cloth, counting contact, graph replay, DAT and contact reuse. The separate `--warp-body`, `--scatter-contacts`, `--multi-step`, `--contact-graph` and `--compact` options apply to the native backend. A contact overflow invalidates the rollout. Increase the relevant buffer reservation and rerun from the beginning. Check repeated original runs for drift as well as comparing both solvers with the same weights and frame schedule.
+
+To check the kernels independently, provide a full original NeDO recording made with the same config. The following command checks both pair lists, the projection refresh flag and the projected coordinates on three poses. It reports median CUDA timings in microseconds with the original first in each array. It estimates a single-step displacement from adjacent saved frames, so these timings measure the sampled contact workloads. Use the complete runs to measure solver throughput.
+
+```bash
+uv run --with warp-lang==1.20.1 python -m tests.engine.solvers.nedo.validation.benchmark_warp_contacts \
+    --config ../nedo/examples/configs/basketball.yaml \
+    --weights ../nedo/checkpoints/2026-12-05.pt \
+    --reference outputs/basketball-original/rollout.npz
+```
+
+### Native options
+
 - Leave the backend at Quadrants FP32 for reference comparisons. On CUDA with ndarray storage, `--network-backend triton` selects the fused network with TF32 products. Use `--precision fp32` for IEEE products. The optional `--precision fp16` path uses half-precision matrix operands and hidden state, FP32 accumulation, folded normalization and an FP32 scale head. This matches the precision choices of the released fused network. Floating-point reductions and geometry can still cause drift. Mechanics and contact stay in Quadrants.
 - `solver.cuda_graph` controls replay of the particle step kernels and network. When false, the kernels use ordinary launches. With graphs enabled, `--multi-step` batches steps between export and diagnostic events for the two beams and two teapots. It uses a private scene without callbacks, changing targets or contacts. The CLI rejects unsupported scenes. Other plans use the normal scene loop.
 - `--contact-graph` (or `solver.contact_graph: true`) uses two Quadrants graphs per learned iteration for cloth with a prescribed triangle body. The first combines contact contributions with element forces, runs the network and computes the proposed displacement. The second applies DAT, refreshes contact pairs as needed and gathers self-contact forces. Frame upload, body-plane forces and garment constraints remain outside these two graphs. A separate graph refits the body BVH from leaves to roots once per query. It requires DAT, self-contact, ndarray storage, graph replay and the Quadrants network. Use Sphere or Two Layers to try it.

@@ -123,6 +123,12 @@ def test_panel_fit_and_hold():
     assert duration == 4
     np.testing.assert_allclose(sample(1), (rest + start) / 2)
     np.testing.assert_allclose(sample(4), start)
+    times = np.array([0, 0.5, 1, 2, 4])
+    batch = sample.sample_batch(times, torch.as_tensor(sample.frames))
+    np.testing.assert_allclose(batch.numpy(), np.stack([sample(t) for t in times]))
+    _, still = _trajectory({"timestamps": np.array([3.0]), "vertices": rest[None]}, {})
+    repeated = still.sample_batch(times, torch.as_tensor(still.frames))
+    np.testing.assert_array_equal(repeated.numpy(), np.stack([rest] * len(times)))
 
 
 def test_flat_bending_and_mesh_validation():
@@ -837,3 +843,11 @@ def test_warp_body_rollout(recorded, weights, tmp_path):
     with np.load(tmp_path / "warp/rollout.npz") as data:
         assert np.isfinite(data["positions"]).all()
         np.testing.assert_allclose(data["body_positions"][-1], example.body_at(2 * example.dt))
+
+
+def test_warp_contacts_require_cuda(recorded, weights, tmp_path):
+    example, _, _ = recorded
+    example.plan.pop("body_motion")
+    example.plan["solver"].update(dat=True, reuse_contacts=True, collision_backend="counting")
+    with pytest.raises(ValueError, match="CUDA"):
+        rollout(example, weights, tmp_path / "unsupported", steps=2, warp_contacts=True)
