@@ -1,4 +1,4 @@
-"""Checks for the optional, pinned NeDO CUDA backend."""
+"""Checks for the optional Eden garment CUDA backend."""
 
 from types import SimpleNamespace
 
@@ -8,7 +8,6 @@ import torch
 
 def test_overflow_latches_across_steps():
     wp = pytest.importorskip("warp")
-    pytest.importorskip("nedo")
     from eden.engine.solvers.nedo.warp_garment import _begin, _snapshot
 
     status = wp.zeros(8, dtype=wp.int32, device="cpu")
@@ -37,11 +36,9 @@ def test_overflow_latches_across_steps():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="DAT uses native CUDA half2 ballot kernels")
 def test_warp_dat_matches_unfused():
     wp = pytest.importorskip("warp")
-    pytest.importorskip("nedo")
-    from nedo.collision.dat import DAT
-    from nedo.state import ContactPairs, ContactSnapshot
-    from nedo.warp_utils import stream_from_torch
-
+    from eden.engine.solvers.nedo._warp.collision.dat import DAT
+    from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
+    from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
     from eden.engine.solvers.nedo.collision.warp_dat import GarmentDAT
 
     def ids(values):

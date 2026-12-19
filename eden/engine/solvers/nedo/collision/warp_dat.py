@@ -6,8 +6,9 @@ Uses the conservative box, bucket and separating plane functions from NeDO
 
 import torch
 import warp as wp
-from nedo.collision import dat
-from nedo.warp_utils import from_torch
+
+from eden.engine.solvers.nedo._warp.collision import dat
+from eden.engine.solvers.nedo._warp.warp_utils import from_torch
 
 
 @wp.kernel(grid_stride=False, module="unique", module_options={"enable_backward": False, "fuse_fp": False})

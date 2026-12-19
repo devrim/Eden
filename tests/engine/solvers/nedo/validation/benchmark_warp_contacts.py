@@ -1,4 +1,4 @@
-"""Compare CUDA contact operators on identical poses from an original NeDO rollout.
+"""Compare CUDA contact operators on identical poses from an recorded rollout.
 
 The forward displacement is the secant over a saved frame divided by its
 step count. This deliberately stresses the projector with larger motions
@@ -14,13 +14,11 @@ import genesis as gs  # isort: skip
 import numpy as np
 import torch
 import warp as wp
-from nedo.solver.deformable_body import _DeformableBodyGraph
-from nedo.solver.graph import IterationGraph
-from nedo.state import Control
-from nedo.warp_utils import stream_from_torch
 
+from eden.engine.solvers.nedo._warp.solver.deformable_body import _DeformableBodyGraph
+from eden.engine.solvers.nedo._warp.solver.graph import IterationGraph
+from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
 from eden.engine.solvers.nedo.standalone import _morton_order, load_example
-from eden.engine.solvers.nedo.warp_garment import _build
 
 
 def _time_us(launch, stream, warp_stream):
@@ -59,8 +57,8 @@ def _pairs(graph):
 def benchmark(args):
     example = load_example(args.config, args.assets)
     simulation, inverse = _morton_order(example)
-    control = Control(*(torch.tensor(example.body_at(t), device="cuda", dtype=torch.float32) for t in (0, example.dt)))
-    solver, owner, graph = _build(simulation, args.weights, control)
+    scene, _, motion = simulation.build(args.weights, warp_contacts=True)
+    solver, owner, graph = motion.warp.operators, motion.warp.owner, motion.warp.graph
     projector = owner.joint.dat if owner else solver.dat
     base = _DeformableBodyGraph if owner else IterationGraph
     stream = torch.cuda.Stream()
@@ -117,6 +115,8 @@ def benchmark(args):
                 "max_abs_m": float((projected - out).abs().max()),
             }
             print(json.dumps(row, allow_nan=False), flush=True)
+
+    scene.destroy()
 
 
 if __name__ == "__main__":

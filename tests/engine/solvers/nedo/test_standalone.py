@@ -277,6 +277,7 @@ def test_coupled_body(recorded, weights, regularization):
     example.plan["solver"].update(collision_backend="counting", iterations=2)
     scene, entity, motion = example.build(weights)
     try:
+        assert motion.warp is None
         db = motion.deformable
         assert db.joint.contacts.sizes.bilateral
         assert motion.self_contact.sizes.scatter
@@ -851,3 +852,9 @@ def test_warp_contacts_require_cuda(recorded, weights, tmp_path):
     example.plan["solver"].update(dat=True, reuse_contacts=True, collision_backend="counting")
     with pytest.raises(ValueError, match="CUDA"):
         rollout(example, weights, tmp_path / "unsupported", steps=2, warp_contacts=True)
+
+
+def test_warp_rejects_ignored_material_overrides(recorded, weights):
+    example, _, _ = recorded
+    with pytest.raises(ValueError, match="soft_contact_ke"):
+        example.build(weights, warp_contacts=True, soft_contact_ke=300)

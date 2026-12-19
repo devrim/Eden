@@ -151,7 +151,8 @@ class Example:
             "cuda_graph": c.get("cuda_graph", True),
             "checkpoint": str(Path(weights).resolve()),
             "checkpoint_format": "standalone",
-            "network_backend": "quadrants",
+            "network_backend": "triton" if overrides.get("warp_contacts", c.get("warp_contacts")) else "quadrants",
+            "warp_contacts": c.get("warp_contacts", False),
             "scale_by": "world",
             "iterations": c["iterations"],
             "damping_rate": ph.get("damping_rate", 0),
@@ -172,6 +173,23 @@ class Example:
                 ke=ph["body_contact_stiffness"] or 1000, mu=m["friction"], margin=0
             ),
         }
+        if overrides.get("warp_contacts", opts["warp_contacts"]):
+            # The captured energy and detector use the recorded material
+            # and contact settings. Never silently discard scene overrides.
+            unsupported = overrides.keys() - {
+                "warp_contacts",
+                "iterations",
+                "network_backend",
+                "precision",
+                "dat",
+                "reuse_contacts",
+                "cuda_graph",
+                "edge_parallel_epsilon",
+                "topological_contact_filter_threshold",
+                "dat_conservative_bound_relaxation",
+            }
+            if unsupported:
+                raise ValueError(f"Set {sorted(unsupported)} in the garment plan or disable warp_contacts.")
         scene = create_nedo_scene(
             nedo_options=NedoOptions(**(opts | overrides)),
             sim_options=gs.options.SimOptions(dt=self.dt, gravity=(0.0, -ph["gravity"], 0.0)),
@@ -546,7 +564,7 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
     if stride <= 0 or example.plan.get("check_stride", stride) <= 0:
         raise ValueError("save_stride and check_stride must be positive.")
     saved = np.unique(np.append(np.arange(0, count, stride, dtype=int), count))
-    if overrides.pop("warp_contacts", False):
+    if overrides.pop("warp_contacts", False) or example.plan["solver"].get("warp_contacts"):
         cfg = example.plan["solver"]
         if (
             not count
@@ -576,9 +594,13 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
         try:
             from eden.engine.solvers.nedo.warp_garment import run
         except ModuleNotFoundError as exc:
-            raise ImportError("Install the pinned NeDO Warp dependencies or disable --warp-contacts.") from exc
+            raise ImportError("Install warp-lang and Triton or disable --warp-contacts.") from exc
         simulation, inverse = _morton_order(example)
-        return run(example, simulation, inverse, weights, output, count, saved)
+        scene, _, motion = simulation.build(weights, warp_contacts=True, **overrides)
+        try:
+            return run(scene, motion, example, inverse, weights, output, count, saved)
+        finally:
+            scene.destroy()
     simulation, inverse = _morton_order(example) if morton else (example, None)
     scene, entity, motion = simulation.build(weights, compact=compact, **overrides)
     try:
@@ -802,7 +824,7 @@ def main():
         "--scatter-contacts", action="store_true", help="Use unordered self-contact rows for prescribed cloth."
     )
     parser.add_argument("--steps", type=int)
-    parser.add_argument("--network-backend", choices=("quadrants", "triton"), default="quadrants")
+    parser.add_argument("--network-backend", choices=("quadrants", "triton"))
     parser.add_argument("--precision", choices=("auto", "fp32", "tf32", "fp16"), default="auto")
     parser.add_argument(
         "--morton", action="store_true", help="Spatially order unpinned meshes while preserving exported vertex order."
@@ -850,7 +872,8 @@ def main():
             morton=args.morton,
             multi_step=args.multi_step,
             compact=args.compact,
-            network_backend=args.network_backend,
+            network_backend=args.network_backend
+            or ("triton" if args.warp_contacts or example.plan["solver"].get("warp_contacts") else "quadrants"),
             precision=args.precision,
             **({"collision_backend": args.collision_backend} if args.collision_backend else {}),
             **({"reuse_contacts": args.reuse} if args.reuse is not None else {}),

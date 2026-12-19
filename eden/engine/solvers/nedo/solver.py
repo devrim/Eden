@@ -466,6 +466,13 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                 data.weights.from_numpy(np.ascontiguousarray(skin["skin_weights"], dtype=np.float32))
                 self.register_struct(f"render_skin_{entity.idx}", data)
                 self.render_skins[entity.idx] = data
+        if self.options.warp_contacts:
+            from eden.engine.solvers.nedo.motion import MotionStepper
+
+            if not isinstance(self._stepper, MotionStepper):
+                raise ValueError(
+                    "warp_contacts needs a recorded MotionStepper. Disable it for regular cloth or rigid scenes."
+                )
         self._stepper.build(self)
         self._is_built = True
         # The arrays are tracked once they exist (see `ChangeLog.register_arrays`)
@@ -912,6 +919,10 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             yield from iter_data(self, "render_vgeoms_quat", DataKind.SCRATCH)
             yield from iter_data(self, "render_vgeoms_body", DataKind.CONSTANT)
             yield from iter_data(self, "render_vgeoms_local", DataKind.CONSTANT)
+        warp = getattr(self._stepper, "warp", None)
+        if warp is not None:
+            for name, tensor in warp.state_arrays():
+                yield ArrayItem(f"motion_warp.{name}", DataKind.STATE, tensor)
         for name in vars(self._structs):
             yield from iter_data(self._structs, name)
 
@@ -982,6 +993,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         """
         particles = self.nedo_state.particles
         self._write_particles(particles.pos, pos, particles_idx, envs_idx)
+        if self.options.warp_contacts:
+            self._stepper.warp.invalidate_positions()
         # A pin put somewhere stays there until its target is set
         self._write_particles(particles.pin_target, pos, particles_idx, envs_idx)
         self.clear_errno(envs_idx)
@@ -996,6 +1009,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
     @mutates(differentiable=False)
     def set_particles_external_force(self, force, particles_idx=None, envs_idx=None) -> None:
         """Set the external force on some particles in N, held until it is set again (see :meth:`set_particles_pos`)."""
+        if self.options.warp_contacts:
+            raise ValueError("External force overrides require the Quadrants backend. Disable warp_contacts.")
         self._write_particles(self.nedo_state.particles.external_force, force, particles_idx, envs_idx)
 
     def get_pin_targets(self, particles_idx=None, envs_idx=None) -> torch.Tensor:
@@ -1059,6 +1074,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         particles_idx : None | int | array_like, shape (N,), optional
             Indices of the particles among the solver's, all of them if None. Defaults to None.
         """
+        if self.options.warp_contacts:
+            raise ValueError("Dynamic pins require the Quadrants backend. Disable warp_contacts.")
         idx = self._host_particles_idx(particles_idx)
         info = self.nedo_info.particles
         flags = info.flags.to_numpy()

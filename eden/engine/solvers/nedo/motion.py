@@ -361,6 +361,7 @@ class MotionStepper(NedoLearnedStepper):
         self.joint = None
         self.deformable = None
         self.contact_graph = None
+        self.warp = None
 
     def _build_auxiliary_optimizer(self, solver, weights):
         if self.plan.get("deformable_body") not in (None, False):
@@ -387,6 +388,19 @@ class MotionStepper(NedoLearnedStepper):
             raise ValueError(
                 "Recorded NeDO motion needs one unbatched scene, one substep, one subcycle and no other colliders."
             )
+        if solver.options.warp_contacts:
+            if gs.backend != gs.cuda or not gs.use_ndarray or not solver.model.particle_free.all():
+                raise ValueError("warp_contacts requires CUDA ndarrays and unpinned cloth.")
+            from eden.engine.solvers.nedo.warp_garment import WarpMotion
+
+            self.body = MotionState(sizes={"motion_vertices": len(self.vertices), "envs": 1}, env_first=False)
+            self.body.pos.from_numpy(self.vertices[:, None, :].copy())
+            self.set_target(self.vertices)
+            solver.register_struct("motion_body", self.body)
+            solver.render_body = (np.asarray(self.display_faces, dtype=gs.np_int), self.body.pos)
+            self.network_backend, self.precision = "triton", "fp16"
+            self.warp = WarpMotion(solver, self)
+            return
         self.constraints = GarmentConstraints(self.garment, solver.n_particles, len(self.vertices), self.plan)
         if self.plan["solver"].get("scatter_contacts", False):
             if self._scatter_contacts or "body_motion" in self.plan or not solver.options.dat:
@@ -466,6 +480,9 @@ class MotionStepper(NedoLearnedStepper):
         self.constraints.apply(self._pos, self.body.pos, out)
 
     def step(self, solver):
+        if self.warp is not None:
+            self.warp.step()
+            return
         _advance(
             self.body,
             len(self.vertices),

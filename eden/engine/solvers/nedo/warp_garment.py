@@ -1,4 +1,4 @@
-"""Optional recorded garment backend using NeDO's Warp operator library."""
+"""CUDA garment graph and state bridge for Eden's MotionStepper."""
 
 import json
 import time
@@ -9,18 +9,23 @@ import numpy as np
 import torch
 import warp as wp
 import yaml
-from nedo.collision.counting import _bucket_prefix_impl, _k_scatter_bucketed
-from nedo.config import Material, PhysicsConfig, SolverConfig, inference_weights, load_checkpoint, resolve_device
-from nedo.energy import StitchEnergy, scalar_terms
-from nedo.model import ModelBuilder
-from nedo.nn.network import LearnedOptimizer
-from nedo.scene import attachment_targets
-from nedo.solver.deformable_body import DeformableBody, DeformableBodyConfig, _DeformableBodyGraph
-from nedo.solver.graph import IterationGraph
-from nedo.solver.solver import Solver
-from nedo.state import Control, State
-from nedo.warp_utils import from_torch, stream_from_torch
+from genesis.utils.misc import qd_to_torch
 
+from eden.engine.solvers.nedo._warp.collision.counting import _bucket_prefix_impl, _k_scatter_bucketed
+from eden.engine.solvers.nedo._warp.config import Material, PhysicsConfig, SolverConfig
+from eden.engine.solvers.nedo._warp.energy import StitchEnergy, scalar_terms
+from eden.engine.solvers.nedo._warp.model import ModelBuilder
+from eden.engine.solvers.nedo._warp.nn.network import LearnedOptimizer
+from eden.engine.solvers.nedo._warp.solver.deformable_body import (
+    DeformableBody,
+    DeformableBodyConfig,
+    _DeformableBodyGraph,
+)
+from eden.engine.solvers.nedo._warp.solver.graph import IterationGraph
+from eden.engine.solvers.nedo._warp.solver.solver import ClothOperators
+from eden.engine.solvers.nedo._warp.state import Control, State
+from eden.engine.solvers.nedo._warp.warp_utils import from_torch, stream_from_torch
+from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
 from eden.engine.solvers.nedo.collision.warp_dat import GarmentDAT
 
 
@@ -220,39 +225,46 @@ class _Coupled(_RecordedGraph, _DeformableBodyGraph):
         return self.cloth_prev, owner.positions, {}
 
 
-def _build(example, weights, control):
-    device = resolve_device()
-    plan = example.plan
-    cfg = SolverConfig(**plan["solver"])
+def _build(model_data, start_positions, body_faces, garment, plan, options, control):
+    device = control.body_current.device
+    settings = plan["solver"].copy()
+    settings.pop("warp_contacts", None)
+    cfg = SolverConfig(**settings)
+    cfg = replace(
+        cfg,
+        iterations=options.iterations,
+        dat_gamma=options.dat_conservative_bound_relaxation,
+        edge_eps=options.edge_parallel_epsilon,
+        filter_rings=options.topological_contact_filter_threshold,
+    )
     if plan.get("deformable_body") is not None and plan["deformable_body"] is not False:
         # A joint query also sees cloth against the body. Reserve roughly
         # twice the counting grid's per-vertex allowance before capture.
-        vertices = len(example.start) + len(control.body_current)
+        vertices = len(start_positions) + len(control.body_current)
         reserve = 1 << (128 * vertices - 1).bit_length()
         vt, ee = cfg.grid_row_reserve or (0, 0)
         cfg = replace(cfg, grid_row_reserve=(max(vt, reserve), max(ee, 2 * reserve)))
-    tensors = example.garment
+    tensors = garment
 
     def tensor(value, dtype=torch.float32):
         return torch.as_tensor(np.array(value, copy=True), dtype=dtype, device=device)
 
-    net = inference_weights(load_checkpoint(Path(weights)))
-    network = LearnedOptimizer(**net["config"]["network"]).to(device).eval()
-    network.load_state_dict(net["network"])
-    mesh = example.mesh
+    checkpoint = load_standalone_checkpoint(options.checkpoint)
+    network = LearnedOptimizer(initial_scale=checkpoint.settings["initial_scale"]).to(device).eval()
+    network.load_state_dict(checkpoint.state)
     stitches = tensor(tensors.get("stitch_indices", np.empty((0, 3))), torch.long)
     ratios = tensor(tensors.get("stitch_ratio", []))
-    model = ModelBuilder(tensor(mesh.positions), tensor(mesh.faces, torch.long), stitches=(stitches, ratios)).build(
-        Material(**plan["material"]), PhysicsConfig(**plan["physics"]), filter_rings=cfg.filter_rings
-    )
-    faces = tensor(example.collision_faces if example.collision_faces is not None else example.body_faces, torch.long)
-    solver = Solver(model, network, faces, config=cfg)
+    model = ModelBuilder(
+        tensor(model_data.particle_q), tensor(model_data.tri_indices, torch.long), stitches=(stitches, ratios)
+    ).build(Material(**plan["material"]), PhysicsConfig(**plan["physics"]), filter_rings=cfg.filter_rings)
+    faces = tensor(body_faces, torch.long)
+    solver = ClothOperators(model, network, faces, config=cfg)
     # The captured predictor handles step one as well. Initialize at rest
     # in the animation's first pose without projecting that step twice.
-    start = tensor(example.start)
+    start = start_positions.clone()
     state = State(
         start,
-        tensor(mesh.velocity),
+        tensor(model_data.particle_qd),
         history=network.initial_history(start[None]),
         candidate=start.clone(),
         inertial=start.clone(),
@@ -275,7 +287,6 @@ def _build(example, weights, control):
             control.body_current,
             faces,
             DeformableBodyConfig(**plan["deformable_body"]),
-            (lambda x: attachment_targets(x, *attachments)) if attachments else None,
             attachments=attachments,
         )
         if attachments and owner._att_surf_ids_wp is None:
@@ -290,6 +301,100 @@ def _build(example, weights, control):
         state.body_contact = solver.body_query.allocate_planes(len(start), device)
         graph = _Prescribed(solver, state, control, body_stiffness=None, cloth_stiffness=None)
     return solver, owner, graph
+
+
+class WarpMotion:
+    """Replay one learned step and expose the result through regular Eden state."""
+
+    @torch.no_grad()
+    def __init__(self, solver, motion):
+        opts = solver.options
+        if (
+            opts.checkpoint_format != "standalone"
+            or not opts.cuda_graph
+            or not opts.dat
+            or not opts.reuse_contacts
+            or opts.collision_backend != "counting"
+            or not opts.enable_self_contact
+            or opts.network_backend == "quadrants"
+            or opts.precision not in ("auto", "fp16")
+            or "body_motion" in motion.plan
+            or len(solver.model.tri_indices) == 0
+            or opts.rest_shape_contact_exclusion_radius
+        ):
+            raise ValueError(
+                "Warp motion requires standalone cloth, Triton FP16, graph replay and counting DAT with contact reuse."
+            )
+
+        def view(field):
+            return qd_to_torch(field, copy=False)[:, 0]
+
+        particles = solver.nedo_state.particles
+        self.position = view(particles.pos)
+        self.velocity = view(particles.vel)
+        self.body = view(motion.body.pos)
+        self.target = view(motion.body.target)
+        self.control = Control(self.body.clone(), self.target)
+        self.operators, self.owner, self.graph = _build(
+            solver.model, self.position, motion.faces, motion.garment, motion.plan, opts, self.control
+        )
+        graph = self.graph
+        self.live = [self.position, self.velocity]
+        self.internal = (
+            [graph.cloth_prev, graph.cloth_vel] if self.owner else [graph.state.positions, graph.state.velocity]
+        )
+        self.measure = False
+        self.defer_checks = False
+        self.terms = {}
+
+    def state_arrays(self):
+        # The snapshot, iteration history and previous animation frame affect
+        # the next step. Keep their addresses stable across checkpoint restores.
+        g = self.graph
+        yield "previous_target", self.control.body_current
+        yield "status", g.status
+        yield "reference", g.snapshot.reference
+        yield "bins", g.bucket_ends
+        yield from zip(("vertex", "face", "edge_a", "edge_b"), g.pairs.tensors(), strict=True)
+        if self.owner:
+            yield "body_surface", g.x_prev[self.owner.nv :]
+            yield "previous_velocity", g.cloth_prev_vel
+            histories = (g.cloth_history, g.body_history)
+        else:
+            yield "previous_velocity", g.state.previous_velocity
+            yield "previous_faces", g.body_prev_faces
+            histories = (g.state.history,)
+        for i, history in enumerate(histories):
+            yield f"gradient_{i}", history.last_gradient
+            yield f"update_{i}", history.last_update
+            yield f"scale_{i}", history.log_scale
+
+    @torch.no_grad()
+    def invalidate_positions(self):
+        g = self.graph
+        if self.owner:
+            g.x_curr.copy_(g.x_prev)
+            g.cloth_curr.copy_(self.position)
+        else:
+            g.state.candidate.copy_(self.position)
+            g.body_prev_faces.fill_(-1)
+        g.status[6].zero_()
+        with wp.ScopedStream(stream_from_torch(torch.cuda.current_stream())):
+            g.refresh()
+        if g.status[6].item():
+            raise RuntimeError("Warp contact capacity exceeded after particle repositioning.")
+
+    @torch.no_grad()
+    def step(self):
+        graph = self.graph
+        torch._foreach_copy_(self.internal, self.live)
+        graph.advance(self.control, self.measure)
+        if not self.defer_checks or self.measure:
+            graph.check()
+        _, actual, self.terms = graph.read(self.control, self.measure)
+        torch._foreach_copy_(self.live + [self.body, self.control.body_current], self.internal + [actual, self.target])
+        if not self.defer_checks and not torch.isfinite(self.position).all().item():
+            raise FloatingPointError("Non-finite particle position in Warp garment step.")
 
 
 def _metrics(solver, owner, step, x, body, terms, elapsed):
@@ -324,9 +429,14 @@ def _metrics(solver, owner, step, x, body, terms, elapsed):
 
 
 @torch.no_grad()
-def run(example, simulation, inverse, weights, output, count, saved):
+def run(scene, motion, example, inverse, weights, output, count, saved):
     output = Path(output)
-    device = resolve_device()
+    backend = motion.warp
+    device = backend.position.device
+    solver, owner, graph = backend.operators, backend.owner, backend.graph
+    # Only this private export loop batches status reads. Errors are sticky
+    # across graph replays and checked before any frame or metric is consumed.
+    backend.defer_checks = True
     stride = example.plan["check_stride"]
     if not np.isfinite(example.body_at.frames).all():
         raise ValueError("Recorded motion contains non-finite body targets.")
@@ -345,16 +455,15 @@ def run(example, simulation, inverse, weights, output, count, saved):
             if not offset:
                 times = np.arange(step, min(count + 1, step + 64)) * example.dt
                 targets = example.body_at.sample_batch(times, frames)
-            control = Control(body, targets[offset])
-            body = control.body_next
-            if step == 1:
-                solver, owner, graph = _build(simulation, weights, control)
+            backend.target.copy_(targets[offset])
             measure = step % stride == 0 or step == count
-            graph.advance(control, measure)
+            backend.measure = measure
+            scene.nedo_solver.substep_post_coupling()
             if step != saved[index] and not measure:
                 continue
-            graph.check()
-            cloth, actual, terms = graph.read(control, measure)
+            if not measure:
+                graph.check()
+            cloth, actual, terms = backend.position, backend.body, backend.terms
             if step == saved[index]:
                 positions[index].copy_(cloth[order], non_blocking=True)
                 bodies[index].copy_(actual, non_blocking=True)
@@ -376,7 +485,7 @@ def run(example, simulation, inverse, weights, output, count, saved):
         "iterations": solver.config.iterations,
         "checkpoint": str(weights),
         "morton": True,
-        "network_backend": "nedo-triton",
+        "network_backend": "triton",
         "precision": "fp16",
         "grid_row_reserve": solver.config.grid_row_reserve,
         "deformable_body": example.plan.get("deformable_body", False),

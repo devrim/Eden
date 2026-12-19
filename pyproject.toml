@@ -100,6 +100,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Optional CUDA cloth graph. Linux CUDA PyTorch provides the matching Triton build.
+nedo-warp = ["warp-lang>=1.20.1"]
+
 # Human pose estimation from video (`eden pose gvhmr`). Installs additively next to Eden — no
 # downgrades. Checkpoints are a separate download (`gvhmr-download-checkpoints`) and the
 # SMPL/SMPL-X body models are licence-gated. Capped below 2.0 because GVHMR's estimate is
@@ -376,6 +379,7 @@ convention = "numpy"
 "eden.resources" = ["*.md"]
 # Vendored code ships with its license: MIT and Apache-2.0 both require the notice in every copy.
 "eden.extensions.retargeting.flashdexretarget" = ["LICENSE"]
+"eden.engine.solvers.nedo._warp" = ["LICENSE"]
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -99,6 +99,8 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         Self-contact pairs closer than this distance in m in the rest shape are ignored. Defaults to 0.
     dat_conservative_bound_relaxation : float, optional
         Scale in (0, 1) of the bound Divide and Truncate puts on a displacement. Defaults to 0.85.
+    warp_contacts : bool, optional
+        Use the CUDA garment graph for an unbatched MotionStepper. Defaults to False.
     collision_backend : str, optional
         Use fixed grid rows or a counted contact pool. The standalone solver uses gather storage for both.
         Coupled counting runs with symmetric contacts and no rest exclusion scatter each force to its four
@@ -202,6 +204,7 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
     initialization: Literal["inertia-adaptive", "inertia-full", "inertia-velocity-only"] = "inertia-adaptive"
     contact_penalty: Literal["cubic", "quadratic"] = "cubic"
     enable_self_contact: StrictBool = False
+    warp_contacts: StrictBool = False
     collision_backend: Literal["grid", "counting"] = "grid"
     dat: StrictBool = True
     reuse_contacts: StrictBool = False
