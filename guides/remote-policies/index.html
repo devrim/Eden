@@ -5842,7 +5842,7 @@ stateful <code>LiberoPandaGripperController</code> (<code>+1</code> closes, <cod
 which construction requires by exact type. OpenPI forwards robosuite's command as it is; GR00T's <code>[0, 1]</code> openness
 becomes <code>-sign(2g - 1)</code>, as Isaac-GR00T's LIBERO client maps it.</p>
 <h2 id="writing-a-new-client">Writing a new client<a class="headerlink" href="#writing-a-new-client" title="Permanent link">&para;</a></h2>
-<p>The <code>/wire-vla</code> skill (<code>.claude/skills/wire-vla/SKILL.md</code>) walks a coding agent through analyzing a policy server's
+<p>The <code>wire-vla</code> skill (<code>.agents/skills/wire-vla/SKILL.md</code>) walks a coding agent through analyzing a policy server's
 repository and generating the client files. By hand, the checklist is:</p>
 <ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> <code>class MyPolicy(ClientMixin, PolicyBase, ConfigurableMixin[RemotePolicyOptions])</code> (or <code>SetupClientMixin</code> for
