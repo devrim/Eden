@@ -171,7 +171,17 @@ def _project(
     radius: qd.template(),
 ):
     """Intersect both DAT limits before advancing either surface. One strict graph replay."""
-    func_joint_limits(cloth, combined, cloth_topology, cloth_pairs, topology, pairs, state, joint, gamma)
+    func_joint_limits(
+        cloth,
+        combined,
+        cloth_topology,
+        cloth_pairs,
+        topology,
+        pairs,
+        state,
+        joint,
+        gamma,
+    )
     func_apply_incremental_truncation(combined, state, joint.origin, joint.delta, joint.projected, radius, True)
     for i in range(combined.particles):
         x = joint.projected[i, 0]
@@ -267,7 +277,12 @@ class JointProjection:
         if self.contacts.sizes.bilateral and not self.device_refresh and not initial and not self.refresh_pending():
             return
         cloth.detect(pos, *errors, active_envs=state.refresh_a, graph=self.device_refresh)
-        self.contacts.detect(self.data.origin, *errors, active_envs=state.refresh_a, graph=self.device_refresh)
+        self.contacts.detect(
+            self.data.origin,
+            *errors,
+            active_envs=state.refresh_a,
+            graph=self.device_refresh,
+        )
 
     def project(self, body, pos, update, initial, cloth, applied):
         with without_fast_math():
@@ -373,14 +388,29 @@ class MotionStepper(NedoLearnedStepper):
                 "Recorded NeDO motion needs one unbatched scene, one substep, one subcycle and no other colliders."
             )
         self.constraints = GarmentConstraints(self.garment, solver.n_particles, len(self.vertices), self.plan)
+        if self.plan["solver"].get("scatter_contacts", False):
+            if self._scatter_contacts or "body_motion" in self.plan or not solver.options.dat:
+                raise ValueError("scatter_contacts requires a prescribed body with DAT.")
+            self._scatter_contacts = True
         super().build(solver)
+        if self.plan["solver"].get("scatter_contacts", False) and (
+            self.self_contact is None or not self.self_contact.sizes.scatter
+        ):
+            raise ValueError("scatter_contacts requires counting self-contact without rest exclusions.")
         self.body = MotionState(sizes={"motion_vertices": len(self.vertices), "envs": 1}, env_first=False)
         self.body.pos.from_numpy(self.vertices[:, None, :].copy())
         self.set_target(self.vertices)
         solver.register_struct("motion_body", self.body)
-        solver.render_body = (np.asarray(self.display_faces, dtype=gs.np_int), self.body.pos)
+        solver.render_body = (
+            np.asarray(self.display_faces, dtype=gs.np_int),
+            self.body.pos,
+        )
         self.contact = AnimatedContact(
-            self.vertices, self.faces, solver.n_particles, gs.device, graph=solver.options.cuda_graph
+            self.vertices,
+            self.faces,
+            solver.n_particles,
+            gs.device,
+            graph=solver.options.cuda_graph,
         )
         physics = self.plan["physics"]
         self.radius = float(physics["body_contact_radius"])
@@ -410,12 +440,22 @@ class MotionStepper(NedoLearnedStepper):
     def _particle_contact_forces(self):
         out = self.forces.buffers.body_contact
         self.contact.evaluate(
-            self._pos, self._pos_prev, out, self.radius, self.stiffness, self.friction, self.epsilon * self._dt
+            self._pos,
+            self._pos_prev,
+            out,
+            self.radius,
+            self.stiffness,
+            self.friction,
+            self.epsilon * self._dt,
         )
         self.constraints.apply(self._pos, self.body.pos, out)
 
     def step(self, solver):
-        _advance(self.body, len(self.vertices), self.joint is not None and self.deformable is None)
+        _advance(
+            self.body,
+            len(self.vertices),
+            self.joint is not None and self.deformable is None,
+        )
         if self.deformable is not None:
             self.deformable.step(self, solver)
             return
@@ -430,7 +470,11 @@ class MotionStepper(NedoLearnedStepper):
             return
 
         joint = self.joint
-        errors = (solver.nedo_state.errno, self._vt_overflow_code, self._ee_overflow_code)
+        errors = (
+            solver.nedo_state.errno,
+            self._vt_overflow_code,
+            self._ee_overflow_code,
+        )
         self._start_kernel(*self._start, solver.pin_steps_left)
         cloth = self.self_contact
         state = self.truncation.state
@@ -458,5 +502,9 @@ class MotionStepper(NedoLearnedStepper):
             update = self.optimizer.evaluate_update(solver.nedo_info.particles)
             joint.project(self.body, self._pos, update, False, cloth, applied)
             with without_fast_math():
-                self.optimizer.commit(solver.nedo_info.particles, applied, math.log(joint.trunc.max_displacement))
+                self.optimizer.commit(
+                    solver.nedo_info.particles,
+                    applied,
+                    math.log(joint.trunc.max_displacement),
+                )
         self._launch_end()

@@ -19,6 +19,39 @@ Add `--steps 1` to export the initial and first frames for a quick check. Omit t
 
 Each output directory receives `plan.yaml`, `rollout.npz`, `metrics.jsonl` and `result.json`. The archive contains saved step numbers and times, deformable and body positions, display faces, and component labels. The last interval may be shorter than the recording stride. Use the original rendering environment with `python render.py /absolute/path/to/outputs/beam` from the standalone checkout. This export handles the teapot surface skin and the full display mesh for bodies whose hands are excluded from contact. Genesis cameras also display the embedded teapot skin and animated bodies. The body uses a separate display mesh with the same entity segmentation ID as the deformable.
 
+## Multiple garments on a moving human
+
+The initial port in [Eden PR #82](https://github.com/embodied-ai-nexus/Eden/pull/82) was too slow compared with original NeDO. The reimplementation builds on that code at `ee180c9` on a separate branch. Use the original standalone solver as the baseline for these scenes. The smaller Newton examples exercise different workloads.
+
+With the released assets and the standalone checkout described above, run the full stair climb or the first two seconds of basketball from the Eden repository root.
+
+```bash
+uv run python -m eden.engine.solvers.nedo.standalone \
+    --config ../nedo/examples/configs/two-layers.yaml --assets ../nedo-examples \
+    --weights ../nedo/checkpoints/2026-12-05.pt --output outputs/two-layers \
+    --backend cuda --network-backend triton --precision fp16
+
+uv run python -m eden.engine.solvers.nedo.standalone \
+    --config ../nedo/examples/configs/basketball.yaml --assets ../nedo-examples \
+    --weights ../nedo/checkpoints/2026-12-05.pt --output outputs/basketball \
+    --backend cuda --network-backend triton --precision fp16 --steps 600
+```
+
+The stair climb uses two garments on a prescribed body. Basketball uses three garments and a deformable body with two-way contact. Omit `--steps 600` for the entire recording. Add `--component-ids 0 2` to the basketball command to simulate only those components. A selection must keep both sides of every retained seam.
+
+By default, all components come from the sequence's `garment.npz`. To combine archives fitted to the same body, add e.g. `garment_files: [skirt.npz, shirt.npz]` at the top level of a recorded YAML plan. Each path is relative to the sequence directory. Each archive uses local cloth indices and the same `body.npz` vertex order. Supply the fitted starting positions, rest geometry, triangles and integer component labels. Velocities default to zero. All layers share the plan's material and collide with each other. With several files, IDs start at zero and follow file order and then sorted local label order. A single archive retains its labels. The optional YAML field `component_ids` uses these IDs and the CLI overrides it.
+
+For an experimental CUDA variant of the stair climb, copy `two-layers.yaml` beside the original and add `scatter_contacts: true` under `solver`. Pass the copy to `--config` and add `--morton`. This accumulates forces from unordered pairs with atomics. It needs a prescribed body, counting self-contact, DAT and no rest exclusions. The ordering can affect the timing of a garment slipping off. The default keeps the ordered calculation for prescribed bodies. Basketball already uses the coupled contact path. It takes `--morton` alone.
+
+Render with the upstream renderer in its own environment. To compare against a matching upstream export, run the following from Eden.
+
+```bash
+uv run python -m tests.engine.solvers.nedo.validation.compare_standalone \
+    outputs/two-layers/rollout.npz reference/two-layers/rollout.npz
+```
+
+The comparison reports world-space RMS in millimeters for each component over all saved vertices and times, at the peak frame and at the final frame. A component can be a sewn panel. Compare the same components, vertex order and saved timeline. Repeat the original run to estimate contact variation.
+
 ## Python API
 
 After initializing Eden, use

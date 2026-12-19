@@ -57,6 +57,27 @@ def compare(candidate: Path, reference: Path):
                 "final_rms_mm": float(errors[-1]),
                 "final_aligned_rms_mm": _aligned_rms(x[-1], y[-1]),
             }
+            if key == "positions" and "component_id" in a and "component_id" in b:
+                labels = a["component_id"]
+                if (
+                    labels.shape != (x.shape[1],)
+                    or labels.dtype.kind not in "iu"
+                    or not np.array_equal(labels, b["component_id"])
+                ):
+                    raise ValueError(
+                        "Different or invalid component_id arrays. Compare the same outfit and vertex order."
+                    )
+                result["components"] = {}
+                for label in np.unique(labels):
+                    keep = labels == label
+                    rms = np.array([_rms(p[keep].astype(np.float64) - q[keep]) for p, q in zip(x, y, strict=True)])
+                    result["components"][str(label)] = {
+                        "vertices": int(keep.sum()),
+                        "trajectory_rms_mm": float(np.sqrt(np.mean(rms**2))),
+                        "peak_rms_mm": float(rms.max()),
+                        "peak_step": int(steps[rms.argmax()]),
+                        "final_rms_mm": float(rms[-1]),
+                    }
             del x, y
         return result
 

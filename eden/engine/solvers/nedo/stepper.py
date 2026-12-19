@@ -93,11 +93,11 @@ from genesis.utils.misc import qd_isfinite, qd_to_torch
 from eden.engine.solvers.nedo.checkpoint import NedoCheckpoint, fetch_nedo_weights, load_nedo_checkpoint
 from eden.engine.solvers.nedo.collision.colliders import (
     NedoBodyContactRecords,
+    NedoBodyContacts,
     NedoBodyShapeContactRecords,
+    func_nedo_body_contact_forces,
     func_nedo_body_shape_contact_forces,
     func_nedo_body_shape_contact_reaction,
-    NedoBodyContacts,
-    func_nedo_body_contact_forces,
     func_nedo_detect_body_contacts,
 )
 from eden.engine.solvers.nedo.collision.self_contact import (
@@ -125,10 +125,10 @@ from eden.engine.solvers.nedo.data import (
     PARTICLES,
     NedoColliderMeshes,
     NedoColliders,
-    NedoRigidShapesInfo,
     NedoCollidersInfo,
     NedoParticles,
     NedoParticlesInfo,
+    NedoRigidShapesInfo,
 )
 from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements, NedoForcePass, func_nedo_forces
 from eden.engine.solvers.nedo.launch import NedoBoundLaunch, check_bound_launch_support
@@ -137,23 +137,23 @@ from eden.engine.solvers.nedo.network_graph import NedoTorchGraph
 from eden.engine.solvers.nedo.optimizer import (
     HISTORY_AT_STEP_START,
     INITIALIZATIONS,
+    TINY,
     NedoOptimizer,
     NedoOptimizerGraph,
     NedoOptimizerHistory,
     NedoOptimizerScratch,
-    func_nedo_commit,
-    TINY,
-    func_nedo_block_reduce,
-    func_nedo_at_least,
-    func_nedo_soft_clip,
-    func_nedo_group_rms,
-    func_nedo_is_finite,
-    func_nedo_is_free,
     func_clear_particle_history,
+    func_nedo_at_least,
+    func_nedo_block_reduce,
+    func_nedo_commit,
     func_nedo_evaluate_inputs,
     func_nedo_evaluate_update,
+    func_nedo_group_rms,
     func_nedo_history_at_step_start,
     func_nedo_initialize,
+    func_nedo_is_finite,
+    func_nedo_is_free,
+    func_nedo_soft_clip,
     func_nedo_update_adaptive_scale,
 )
 from eden.engine.solvers.nedo.rigid_step import NedoRigidStep

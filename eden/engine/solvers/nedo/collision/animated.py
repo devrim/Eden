@@ -140,6 +140,7 @@ def _query(
     lo: qd.Tensor,
     hi: qd.Tensor,
     planes: qd.types.ndarray(),
+    hints: qd.Tensor,
     reach: qd.f32,
 ):
     for v, c in qd.ndrange(planes.shape[0], roots.shape[0]):
@@ -156,6 +157,12 @@ def _query(
         # entire component, including open sheets with a distant closest face.
         if (p < low - reach).any() or (p > high + reach).any():
             i = nodes[root, 0]
+        # A vertex of the previous winning triangle is still on the current
+        # component, even after a reset or a large motion. Use its new distance
+        # only as an upper bound. Traverse in the usual order to preserve ties.
+        hint = hints[v, c]
+        if hint >= 0:
+            best = (body[hint, 0] - p).norm_sqr() * 1.001 + 1.0e-8
         while i < nodes[root, 0]:
             delta = p - qd.max(_row(lo, i), qd.min(_row(hi, i), p))
             nxt = nodes[i, 0]
@@ -172,6 +179,7 @@ def _query(
         normal = qd.Vector.zero(qd.f32, 3)
         motion = qd.Vector.zero(qd.f32, 3)
         if winner >= 0:
+            hints[v, c] = faces[winner, 0]
             a, b, d = faces[winner, 0], faces[winner, 1], faces[winner, 2]
             if best > qd.f32(1.0e-14):
                 normal = (p - point) / qd.sqrt(best)
@@ -233,11 +241,12 @@ class AnimatedContact:
         self.lo = _array(qd.f32, (len(nodes), 3))
         self.hi = _array(qd.f32, (len(nodes), 3))
         self._refit = _graph_refit if graph else _eager_refit
+        self.hints = indices(np.full((particles, len(roots)), -1, dtype=np.int32))
         self.planes = torch.empty((particles, len(roots), 9), device=device, dtype=torch.float32)
 
     def query(self, pos, old, body, reach):
         self._refit(self.levels, self.order, self.nodes, self.faces, body, self.lo, self.hi)
-        _query(pos, old, body, self.roots, self.nodes, self.faces, self.lo, self.hi, self.planes, reach)
+        _query(pos, old, body, self.roots, self.nodes, self.faces, self.lo, self.hi, self.planes, self.hints, reach)
 
     def evaluate(self, pos, prev, out, radius, stiffness, mu, eps):
         _evaluate(self.planes, pos, prev, out, radius, stiffness, mu, eps)

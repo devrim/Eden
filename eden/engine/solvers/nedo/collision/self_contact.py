@@ -2341,7 +2341,7 @@ def func_self_contact_vt_contribution(
 
 
 @qd.func
-def func_self_contact_force(
+def _ordered_force(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
     pairs: NedoSelfContactPairs,
@@ -2609,6 +2609,63 @@ func_scatter_contact_force = qd.func(_scatter_contact_force)
 kernel_scatter_contact_force = ieee_kernel(qd.kernel(_scatter_contact_force))
 
 
+@qd.func
+def func_self_contact_force(
+    sizes: qd.template(),
+    topology: NedoSelfContactTopology,
+    pairs: NedoSelfContactPairs,
+    pos: qd.template(),
+    pos_prev: qd.template(),
+    out: qd.template(),
+    contact_penalty: qd.template(),
+    dt: qd.template(),
+    band: qd.template(),
+    ke: qd.template(),
+    kd: qd.template(),
+    mu: qd.template(),
+    friction_epsilon: qd.template(),
+    edge_parallel_epsilon: qd.template(),
+):
+    if qd.static(sizes.scatter):
+        # Recorded cloth uses unbinned rows. The last two inputs are read
+        # only by the binned coupled path, which supplies its own drift data.
+        func_scatter_contact_force(
+            sizes,
+            topology,
+            pairs,
+            pos,
+            pos_prev,
+            out,
+            contact_penalty,
+            dt,
+            band,
+            ke,
+            kd,
+            mu,
+            friction_epsilon,
+            edge_parallel_epsilon,
+            pairs.ee_count,
+            pos,
+        )
+    else:
+        _ordered_force(
+            sizes,
+            topology,
+            pairs,
+            pos,
+            pos_prev,
+            out,
+            contact_penalty,
+            dt,
+            band,
+            ke,
+            kd,
+            mu,
+            friction_epsilon,
+            edge_parallel_epsilon,
+        )
+
+
 @ieee_kernel
 @qd.kernel
 def kernel_self_contact_force(
@@ -2794,7 +2851,7 @@ class SelfContact:
                 f"contact_penalty is {contact_penalty!r}; it must be one of {sorted(CONTACT_PENALTY)}.\n"
                 "Fix: pass NedoOptions.contact_penalty."
             )
-        # Only the coupled runner consumes unordered contacts. It distributes
+        # The scatter path consumes unordered contacts. It distributes
         # each pair to all four endpoints and needs no triangle reverse index.
         scatter = bool(
             scatter
@@ -2804,7 +2861,10 @@ class SelfContact:
             and (not cross_split or bilateral)
         )
         single_cuda_scatter = scatter and gs.backend == gs.cuda and n_envs == 1
-        contact_lanes = 16 if single_cuda_scatter else 32
+        # The prescribed cloth grid contains no body triangles. These shorter
+        # rows benefit from fewer lanes than the coupled mesh on CUDA.
+        prescribed = single_cuda_scatter and not cross_split and not distance_bins
+        contact_lanes = 4 if prescribed else (16 if single_cuda_scatter else 32)
         if query_lanes is None:
             query_lanes = 1
             if gs.backend != gs.cpu:
@@ -2813,7 +2873,7 @@ class SelfContact:
                 # row to amortize more lanes. Keep the cap for batched meshes.
                 budget = GPU_QUERY_THREADS
                 if single_cuda_scatter:
-                    budget *= 4
+                    budget *= 2 if prescribed else 4
                 while query_lanes < GPU_MAX_QUERY_LANES and rows * query_lanes * 2 <= budget:
                     query_lanes *= 2
         for name, value in (

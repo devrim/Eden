@@ -666,6 +666,8 @@ def test_refit_graph_tracks_moving_components():
         new[: len(large.vertices), 0] += shift
         new[len(large.vertices) :, 0] -= shift
         previous, current = vectors(old[:, None]), vectors(new[:, None])
+        # Compare each warm query with a fresh traversal after the body has moved.
+        eager.hints.fill(-1)
         for contact in (eager, graph):
             contact.query(points, previous, current, 0.15)
         torch.testing.assert_close(graph.planes, eager.planes, rtol=0, atol=0)
@@ -728,3 +730,75 @@ def test_free_iteration_matches_separate_launches(weights):
         np.testing.assert_array_equal(optimizer.history.last_update.to_numpy(), history)
     finally:
         scene.destroy()
+
+
+def test_outfit_shared_body_and_panel_selection(recorded, weights, tmp_path):
+    """Two separately authored pieces contact the same moving body and retain their IDs on export."""
+    _, _, initial = recorded
+    with np.load(tmp_path / "garment.npz") as archive:
+        layer = dict(archive)
+    np.savez(
+        tmp_path / "top.npz",
+        **(
+            layer
+            | {
+                "cloth_positions": initial + [0, 0, 0.003],
+                "cloth_vertex_ids": [2],
+                "body_vertex_ids": [[1, 3, 5]],
+                "barycentric": [[0.25, 0.25, 0.5]],
+                "local_offset": [[0, 0, 0]],
+            }
+        ),
+    )
+    path = tmp_path / "test.yaml"
+    plan = yaml.safe_load(path.read_text())
+    plan["garment_files"] = ["garment.npz", "top.npz"]
+    path.write_text(yaml.safe_dump(plan))
+    outfit = load_example(path)
+    np.testing.assert_array_equal(outfit.components, [0, 0, 0, 1, 1, 1])
+    np.testing.assert_array_equal(outfit.mesh.faces, [[0, 1, 2], [3, 4, 5]])
+    np.testing.assert_array_equal(outfit.garment["cloth_vertex_ids"], [5])
+    np.testing.assert_array_equal(outfit.garment["body_vertex_ids"], [[1, 3, 5]])
+    top = load_example(path, component_ids=[1])
+    np.testing.assert_array_equal(top.components, [1, 1, 1])
+    np.testing.assert_array_equal(top.mesh.faces, [[0, 1, 2]])
+    np.testing.assert_array_equal(top.garment["cloth_vertex_ids"], [2])
+    np.testing.assert_array_equal(top.garment["body_vertex_ids"], [[1, 3, 5]])
+    with pytest.raises(ValueError, match="component_ids"):
+        load_example(path, component_ids=[3])
+    rollout(outfit, weights, tmp_path / "outfit", steps=2)
+    with np.load(tmp_path / "outfit/rollout.npz") as data:
+        np.testing.assert_array_equal(data["component_id"], outfit.components)
+        np.testing.assert_allclose(data["positions"][0], outfit.start)
+        assert np.isfinite(data["positions"]).all()
+        assert not np.array_equal(data["body_positions"][0], data["body_positions"][-1])
+
+
+def test_garment_selection_keeps_sewn_panels_together(tmp_path):
+    from eden.engine.solvers.nedo.garments import load_garments
+
+    for name in ("a", "b"):
+        np.savez(
+            tmp_path / f"{name}.npz",
+            rest=np.zeros((6, 3)),
+            triangles=[[0, 1, 2], [3, 4, 5]],
+            component_id=[2, 2, 2, 7, 7, 7],
+            stitch_indices=[[1, 4, 5]],
+            stitch_ratio=[0.5],
+        )
+    files = ["a.npz", "b.npz"]
+    np.testing.assert_array_equal(load_garments(tmp_path, files)["stitch_indices"], [[1, 4, 5], [7, 10, 11]])
+    with pytest.raises(ValueError, match="cuts a seam"):
+        load_garments(tmp_path, files, [0, 1, 2])
+    np.testing.assert_array_equal(load_garments(tmp_path, files, [2, 3])["stitch_indices"], [[1, 4, 5]])
+
+
+def test_prescribed_scatter(recorded, weights, tmp_path):
+    example, _, _ = recorded
+    example.plan.pop("body_motion")
+    example.plan["solver"].update(collision_backend="counting")
+    rollout(example, weights, tmp_path / "ordered", steps=2)
+    example.plan["solver"]["scatter_contacts"] = True
+    rollout(example, weights, tmp_path / "scatter", steps=2)
+    with np.load(tmp_path / "ordered/rollout.npz") as a, np.load(tmp_path / "scatter/rollout.npz") as b:
+        np.testing.assert_allclose(a["positions"], b["positions"], atol=1e-6)

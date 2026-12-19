@@ -11,6 +11,7 @@ from pathlib import Path
 import eden  # isort: skip
 import genesis as gs  # isort: skip
 import numpy as np
+import torch
 import trimesh
 import yaml
 from genesis.engine.state_change import untracked_launches
@@ -27,6 +28,7 @@ from eden.engine.solvers.nedo import (
     SolidMesh,
     create_nedo_scene,
 )
+from eden.engine.solvers.nedo.garments import load_garments
 from eden.engine.solvers.nedo.metrics import measure
 from eden.engine.solvers.nedo.model import bending_edges
 from eden.engine.solvers.nedo.motion import MotionStepper
@@ -284,8 +286,15 @@ def _cloth(plan, path):
     if kind == "cloth_sphere":
         garment, duration, sample, faces = _sphere(sc)
     else:
-        with np.load(path / "garment.npz") as archive:
-            garment = dict(archive)
+        if kind == "recorded":
+            garment = load_garments(path, plan.get("garment_files", ["garment.npz"]), plan.get("component_ids"))
+            if plan.get("attachment_stiffness", 0) and "cloth_vertex_ids" not in garment:
+                raise ValueError("attachment_stiffness requires body attachment data in the garment archives.")
+            if plan.get("attachment_stiffness", 0) and not len(garment["cloth_vertex_ids"]):
+                plan = dict(plan, attachment_stiffness=0)
+        else:
+            with np.load(path / "garment.npz") as archive:
+                garment = dict(archive)
         if kind == "twist":
             y = garment["rest"][:, 1]
             active = ~(np.isclose(y, y.min()) | np.isclose(y, y.max()))
@@ -400,13 +409,19 @@ def _solid(plan, path):
     )
 
 
-def load_example(config, assets=None):
+def load_example(config, assets=None, *, component_ids=None):
     """Read a standalone example YAML. assets points at the extracted nedo-examples directory."""
     config = Path(config)
     plan = yaml.safe_load(config.read_text())
     base = yaml.safe_load((config.parent / plan["base_config"]).read_text())
     for key in ("solver", "physics", "material"):
         plan[key] = base[key] | plan.get(key, {})
+    if component_ids is not None:
+        plan["component_ids"] = list(component_ids)
+    if ("component_ids" in plan or "garment_files" in plan) and plan.get("scene", {}).get(
+        "type", "recorded"
+    ) != "recorded":
+        raise ValueError("component_ids and garment_files require a recorded cloth sequence.")
     path = Path(plan.get("sequence", "."))
     if assets is not None and "nedo-examples" in path.parts:
         path = Path(assets).joinpath(*path.parts[path.parts.index("nedo-examples") + 1 :])
@@ -537,6 +552,19 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
             and solver.stepper.network_backend == "triton"
             and simulation.plan.get("scene", {}).get("type") not in ("twist", "squishy_ball")
         )
+        # Recorded scenes also have a single solver. Stage targets in small chunks so
+        # frame uploads do not force a device synchronization on every substep.
+        recorded_cuda = (
+            motion is not None
+            and gs.backend == gs.cuda
+            and gs.use_ndarray
+            and solver.stepper.network_backend == "triton"
+        )
+        if recorded_cuda:
+            target = qd_to_torch(motion.body.target, copy=False)[:, 0]
+            body_view = qd_to_torch(motion.body.pos, copy=False)[:, 0]
+            chunk_size = 64
+            direct = True
         live_pos = qd_to_torch(solver.nedo_state.particles.pos, copy=False)[:, 0] if direct else None
         graph = None
         events = range(count + 1)
@@ -570,6 +598,20 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                         solver.update_errno()
                         last = step
                     elif step and direct:
+                        if recorded_cuda:
+                            offset = (step - 1) % chunk_size
+                            if offset == 0:
+                                frames = np.stack(
+                                    [
+                                        simulation.body_at(i * simulation.dt)
+                                        for i in range(step, min(step + chunk_size, count + 1))
+                                    ]
+                                ).astype(np.float32, copy=False)
+                                if frames.shape[1:] != motion.vertices.shape or not np.isfinite(frames).all():
+                                    raise ValueError(f"Invalid body targets starting at step {step}.")
+                                targets = torch.as_tensor(frames, device=target.device)
+                            target.copy_(targets[offset])
+                            solver.stepper._continuous = continuous and step > 1
                         with untracked_launches(refresh=True):
                             solver.substep_post_coupling()
                         solver.update_errno()
@@ -585,7 +627,7 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                     pos = (live_pos if direct else entity.get_particles_pos()).cpu().numpy()
                     body = None
                     if motion is not None:
-                        body = motion.body.pos.to_numpy()[:, 0]
+                        body = body_view.cpu().numpy() if recorded_cuda else motion.body.pos.to_numpy()[:, 0]
                     elif example.body_at is not None:
                         body = example.body_at(step * example.dt)
                     if not np.isfinite(pos).all() or (body is not None and not np.isfinite(body).all()):
@@ -678,6 +720,12 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--assets", type=Path)
     parser.add_argument(
+        "--component-ids",
+        type=int,
+        nargs="+",
+        help="Simulate only these recorded garment panels, keeping complete seams.",
+    )
+    parser.add_argument(
         "--multi-step", action="store_true", help="Batch autonomous contact-free solids between samples."
     )
     parser.add_argument("--compact", action="store_true", help="Try smaller pair buffers and replay on overflow.")
@@ -710,7 +758,7 @@ def main():
     args = parser.parse_args()
     eden.init(backend=gs.cpu if args.backend == "cpu" else gs.cuda)
     try:
-        example = load_example(args.config, args.assets)
+        example = load_example(args.config, args.assets, component_ids=args.component_ids)
         if args.contact_graph:
             example.plan["solver"]["contact_graph"] = True
         settings = {

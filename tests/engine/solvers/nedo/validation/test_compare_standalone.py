@@ -99,3 +99,24 @@ def test_benchmark_repeats_use_medians_and_worst_error():
     runs[0]["warmup"] = 30
     with pytest.raises(ValueError, match="timing boundaries"):
         summarize(runs)
+
+
+def test_small_garment_error_is_reported_separately(tmp_path):
+    a, b = tmp_path / "a.npz", tmp_path / "b.npz"
+    points = np.zeros((2, 6, 3))
+    common = {
+        "saved_steps": [0, 10],
+        "times": [0.0, 0.1],
+        "body_positions": np.empty((2, 0, 3)),
+        "component_id": [3, 3, 3, 7, 7, 7],
+    }
+    np.savez(a, positions=points, **common)
+    points[1, 3:, 0] = 0.002
+    np.savez(b, positions=points, **common)
+    result = compare(a, b)["components"]
+    assert result["3"]["peak_rms_mm"] == 0
+    assert result["7"]["peak_rms_mm"] == pytest.approx(2)
+    assert result["7"]["trajectory_rms_mm"] == pytest.approx(np.sqrt(2))
+    np.savez(b, positions=points, **(common | {"component_id": [0] * 6}))
+    with pytest.raises(ValueError, match="component_id"):
+        compare(a, b)
