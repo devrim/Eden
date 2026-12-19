@@ -4931,7 +4931,7 @@ scene builds down.</p>
 long time.</p>
 <p>Some checked-in files are generated, and a test fails when one drifts from the code. If you add, rename or
 re-parameterize a term, regenerate the term catalog:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>eden.managers.catalog<span class="w">          </span><span class="c1"># rewrites docs/api/terms/catalog.md and eden/resources/term_catalog.md</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>eden.managers.catalog<span class="w">          </span><span class="c1"># rewrites docs/api/terms/catalog.md and .agents/term_catalog.md</span>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>eden.managers.catalog<span class="w"> </span>--check<span class="w">  </span><span class="c1"># exits 1 if either page is stale</span>
 </span></code></pre></div>
 <h2 id="pull-requests">Pull requests<a class="headerlink" href="#pull-requests" title="Permanent link">&para;</a></h2>

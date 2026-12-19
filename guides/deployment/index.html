@@ -6496,8 +6496,8 @@ orderly way down, so stop the process (KILL, Ctrl-C) or hit the e-stop.</p>
 <ul>
 <li>Run the same command with <code>--mujoco</code> first (and <code>--menagerie</code> where the robot has a mapping); see
   <a href="#sim-to-sim-validation-with-mujoco">Sim-to-sim validation with MuJoCo</a>.</li>
-<li>On a robot new to the machine, run its state-check recipe under <code>examples/recipes/deployment/</code> and resolve
-  every mismatch it flags (<a href="../deployment-hardware/#state-check-recipes">State-check recipes</a>).</li>
+<li>Check the state mapping with a <a href="../deployment-hardware/#state-check-recipes">read-only recipe</a>.
+  If none exists, stop and consult the operator. The hand demos and teleoperation scripts move hardware.</li>
 <li>Commission a new policy at <code>--deploy_kp_kd_scale 0.2</code> and raise it toward 1.0 over successive runs.</li>
 <li>Someone stands next to the robot with the e-stop in reach, and the workspace is clear.</li>
 </ul>
@@ -6505,7 +6505,7 @@ orderly way down, so stop the process (KILL, Ctrl-C) or hit the e-stop.</p>
 <!-- Adapted from google-deepmind/robotics-antigravity-plugin, plugins/robotics/rules/physical_robot_safety.md
 (Copyright 2026 Google LLC, Apache License 2.0); reworded for Eden. -->
 
-<p>A script that drives a robot through its SDK directly, as the state-check and teleoperation recipes do, gets none
+<p>A script that drives a robot through its SDK directly, as the hand demos and teleoperation recipes do, gets none
 of the mechanisms above. Give it these:</p>
 <ul>
 <li><strong>Speed.</strong> Use the robot's documented default and ceiling. For an unknown or uncalibrated robot, default to

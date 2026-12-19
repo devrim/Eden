@@ -5708,39 +5708,36 @@ pool (see <a href="../deployment/#control-loop-timing">Control-loop timing</a>).
 by hand and are not declared in <code>pyproject.toml</code>. A plain <code>uv sync</code> removes packages the lockfile
 does not list, these included: reinstall them after one, or sync with <code>--inexact</code>.</p>
 <h3 id="state-check-recipes">State-check recipes<a class="headerlink" href="#state-check-recipes" title="Permanent link">&para;</a></h3>
-<p>Before running a policy on a new robot, run its state-check recipe under
-<code>examples/recipes/deployment/</code>: each reads the real robot through its backend, mirrors it in sim and
-prints a side-by-side comparison of every quantity the observation terms use, flagging mismatches.</p>
+<p>Use the matching read-only recipe in <code>examples/recipes/deployment/</code> to compare real and simulated
+observations. Resolve mismatches before running a policy. If none exists, ask the operator for a
+verified read-only procedure.</p>
 <table>
 <thead>
 <tr>
-<th>Recipe</th>
 <th>Robot</th>
+<th>Read-only recipe</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>real_g1_states.py</code></td>
 <td>Unitree G1</td>
+<td><code>real_g1_states.py</code></td>
 </tr>
 <tr>
-<td><code>real_oli_states.py</code>, <code>real_oli_teleoperation_slider.py</code> (joint sliders in the viewer)</td>
 <td>LimX Oli</td>
+<td><code>real_oli_states.py</code></td>
 </tr>
 <tr>
-<td><code>real_franka_states.py</code>, <code>real_franka_teleoperation_keyboard.py</code></td>
 <td>Franka Panda</td>
-</tr>
-<tr>
-<td><code>real_xhand.py</code> (same sinusoid to sim and real)</td>
-<td>XHand</td>
-</tr>
-<tr>
-<td><code>real_wuji_hand2.py</code> (open and close, reports tracking)</td>
-<td>Wuji Hand 2</td>
+<td><code>real_franka_states.py</code></td>
 </tr>
 </tbody>
 </table>
+<p><strong>The following scripts move hardware.</strong> Keep them out of state checks. <code>real_xhand.py</code> drives a
+sinusoidal finger sweep and <code>real_wuji_hand2.py</code> opens and closes the hand. The checkout also contains
+<code>real_oli_teleoperation_slider.py</code> and <code>real_franka_teleoperation_keyboard.py</code>, which command joints.
+Follow the <a href="../deployment/#safety">hardware safety guidance</a> and obtain explicit operator confirmation
+before each motion command.</p>
 <p>The G1 and Franka recipes are run with <code>LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6</code>, as
 their headers show. The headers do not say why. If <code>eden deploy</code> on the same machine fails to import the robot's
 SDK with a <code>GLIBCXX_...</code> not found error, preload the same library.</p>
