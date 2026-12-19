@@ -5301,7 +5301,7 @@ cache. Everything else is an extra. Each row gives the packages it adds, read fr
 </tr>
 <tr>
 <td><code>flashsac</code></td>
-<td><code>rsl-rl-lib&gt;=5.4.2,&lt;6</code>, rsl-rl-flashsac (git)</td>
+<td>rsl-rl-lib &gt;= 6.1, rsl-rl-flashsac (git)</td>
 <td>The FlashSAC off-policy learner</td>
 </tr>
 <tr>
@@ -5443,9 +5443,6 @@ a git URL, so the pinned git requirement lives in a dependency group named after
 <p>With pip, install the extra and the pinned git requirement in one command. When the package is missing, the error
 Eden raises prints that command in full; the pins themselves are
 <code>eden.utils.distribution.UNPUBLISHED_REQUIREMENTS</code>.</p>
-<p>FlashSAC needs <code>rsl-rl-lib&gt;=5.4.2,&lt;6</code>. Include <code>"rsl-rl-lib&gt;=5.4.2,&lt;6"</code> in the pip install command.
-After syncing a checkout, prefix FlashSAC training and inference commands with
-<code>uv run --no-sync --with "rsl-rl-lib&gt;=5.4.2,&lt;6"</code> to select that version for the run while keeping the project's usual version.</p>
 <h3 id="hardware-sdks-eden-cannot-declare">Hardware SDKs Eden cannot declare<a class="headerlink" href="#hardware-sdks-eden-cannot-declare" title="Permanent link">&para;</a></h3>
 <p>Some device SDKs cannot be a dependency at all:</p>
 <ul>

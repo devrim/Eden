@@ -5259,8 +5259,7 @@ wheel the GPU extra overwrote). A missing package is reported before anything is
 <p>What exports:</p>
 <ul>
 <li>Only <strong>rsl_rl</strong> checkpoints. An rl_games checkpoint is refused; export it with rl_games' own tooling.</li>
-<li>Only under <strong>rsl-rl-lib 4 or newer</strong>, whose models have export hooks. A 3.x checkpoint loads into a 4.x to 6.x
-  runner, so upgrade rather than export under 3.x.</li>
+<li>Legacy rsl-rl-lib 3.x MLP checkpoints load automatically into Eden's rsl-rl-lib &gt;= 6.1 runner and export normally.</li>
 </ul>
 <h2 id="the-graph">The graph<a class="headerlink" href="#the-graph" title="Permanent link">&para;</a></h2>
 <table>
@@ -5301,8 +5300,7 @@ directory and moved into <code>--out</code> only after the check passes, so a fa
 check on unless you have no <code>onnxruntime</code>.</p>
 <h3 id="learners-with-their-own-graph">Learners with their own graph<a class="headerlink" href="#learners-with-their-own-graph" title="Permanent link">&para;</a></h3>
 <p>The graph comes from the policy model's own <code>as_onnx()</code> hook; rsl-rl-lib's <code>MLPModel</code> and <code>RNNModel</code>
-define it. (Before rsl-rl-lib 5.5.2 the ONNX hook was <code>as_onnx(verbose)</code>; the export passes <code>verbose=False</code> only to a
-hook that declares it, so a model written against either form exports.) A learner whose deployed policy is more than
+define it. A learner whose deployed policy is more than
 an MLP over the observation defines <code>as_onnx()</code> on its model, returning a module that runs the deployed
 composition on the flat observation, and sets <code>obs_groups</code> (the groups it concatenates). For an example see
 <code>RmaActorModel</code> in <code>eden/learning/wrappers/rsl_rl/rma/model.py</code>, which injects its estimator's prediction. A model

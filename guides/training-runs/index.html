@@ -2010,10 +2010,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#checkpoints-need-a-matching-rsl-rl-lib" class="md-nav__link">
+  <a href="#checkpoints-and-rsl-rl-lib-versions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Checkpoints need a matching rsl-rl-lib
+        Checkpoints and rsl-rl-lib versions
       
     </span>
   </a>
@@ -5201,10 +5201,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#checkpoints-need-a-matching-rsl-rl-lib" class="md-nav__link">
+  <a href="#checkpoints-and-rsl-rl-lib-versions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Checkpoints need a matching rsl-rl-lib
+        Checkpoints and rsl-rl-lib versions
       
     </span>
   </a>
@@ -5569,8 +5569,8 @@ learning-curve sweep say, pass <code>None</code>:</p>
   directory or from before a rollback, is kept and reported once, because <code>--resume</code> would pick it.</li>
 <li>A save to any other file name (an export, say) prunes nothing. Checkpoints already uploaded to wandb stay there.</li>
 <li>While wandb or neptune uploads a checkpoint in the background, one extra checkpoint is kept. With wandb it goes when
-  <code>learn()</code> returns and the wandb run has finished; with neptune, or under rsl-rl-lib 3, nothing signals the end of the
-  upload and the extra checkpoint stays.</li>
+  <code>learn()</code> returns and the wandb run has finished; with neptune, nothing signals the end of the upload and the extra
+  checkpoint stays.</li>
 <li>rl_games (<code>RlGamesPpoRunnerOptions</code>) takes the same option. rl_games writes
   <code>nn/last_&lt;name&gt;_ep_&lt;epoch&gt;_rew_&lt;reward&gt;.pth</code> every <code>save_frequency</code> epochs and never deletes one, so Eden prunes those
   the same way. Its best-reward checkpoint <code>nn/&lt;name&gt;.pth</code> is never deleted.</li>
@@ -5709,18 +5709,18 @@ the seeded RNGs. rsl-rl-lib never applies the field itself.</p>
   <code>eden.utils.random.apply_run_seed(cfg.runner_options.seed)</code> first; nothing else on that path will.</li>
 <li><strong>Seeds are non-negative.</strong> A negative seed is rejected when the config loads.</li>
 </ul>
-<h2 id="checkpoints-need-a-matching-rsl-rl-lib">Checkpoints need a matching rsl-rl-lib<a class="headerlink" href="#checkpoints-need-a-matching-rsl-rl-lib" title="Permanent link">&para;</a></h2>
-<p>The layout of a <code>.pt</code> file belongs to rsl-rl-lib, not to Eden: rsl-rl-lib 3.x saves one <code>model_state_dict</code>, while
-4.x to 6.x split it into <code>actor_state_dict</code> and <code>critic_state_dict</code>. Eden's dependency (<code>rsl-rl-lib&gt;=3.0</code>) admits both,
-so a checkpoint may not replay under the rsl-rl-lib you have installed.</p>
-<p>Eden handles the two directions differently:</p>
+<h2 id="checkpoints-and-rsl-rl-lib-versions">Checkpoints and rsl-rl-lib versions<a class="headerlink" href="#checkpoints-and-rsl-rl-lib-versions" title="Permanent link">&para;</a></h2>
+<p>The layout of a <code>.pt</code> file belongs to rsl-rl-lib, not to Eden: rsl-rl-lib 3.x saved one <code>model_state_dict</code>, while
+rsl-rl-lib &gt;= 4 splits it into <code>actor_state_dict</code> and <code>critic_state_dict</code>. Eden requires <code>rsl-rl-lib &gt;= 6.1</code> and
+migrates legacy 3.x MLP checkpoints on load:</p>
 <ul>
-<li><strong>A 3.x checkpoint under 4.x to 6.x</strong> is converted: the file is rewritten into a <code>&lt;name&gt;.&lt;std_type&gt;.converted.pt</code>
-  sibling and loaded from there (your file is never modified). This also covers a <code>DistillationRunner</code>. The conversion
-  needs the destination's <code>std_type</code>, read from the runner's <code>actor</code> (else <code>teacher</code>, else <code>student</code>) options; a
-  runner config that states none raises instead of guessing.</li>
-<li><strong>A 4.x to 6.x checkpoint under 3.x</strong> cannot load. The error names both versions and the keys the file holds, instead
-  of rsl_rl's bare <code>KeyError: 'model_state_dict'</code>.</li>
+<li><strong>A legacy 3.x MLP checkpoint</strong> is converted automatically: the file is rewritten into a
+  <code>&lt;name&gt;.&lt;std_type&gt;.converted.pt</code> sibling and loaded from there (your file is never modified). This also covers
+  bootstrapping a <code>DistillationRunner</code> teacher from a 3.x RL checkpoint. The conversion needs the destination's
+  <code>std_type</code>, read from the runner's <code>actor</code> (else <code>teacher</code>, else <code>student</code>) options; a runner config that states none
+  raises instead of guessing.</li>
+<li><strong>Unrecognized or incompatible checkpoint layouts</strong> (such as 3.x recurrent or 3.x distillation checkpoints) fail fast
+  before anything is converted or loaded, naming both versions and the keys the file holds.</li>
 </ul>
 <p>Before loading, Eden reads the checkpoint's sibling <code>run.json</code> (<code>rl_library</code>) and warns when the version that trained
 it differs from the installed one. A checkpoint copied out of its run directory loses that record, so move <code>run.json</code>
@@ -5953,8 +5953,7 @@ by using that class:</p>
 </tbody>
 </table>
 <p>FlashSAC's backend is not on PyPI; in a checkout install it with
-<code>uv sync --inexact --extra flashsac --group flashsac-git</code>. Run FlashSAC commands with
-<code>uv run --no-sync --with "rsl-rl-lib&gt;=5.4.2,&lt;6" eden ...</code>. The ConTrack runner needs its rsl_rl fork, which the
+<code>uv sync --inexact --extra flashsac --group flashsac-git</code>. The ConTrack runner needs its rsl_rl fork, which the
 <code>eden.learning.wrappers.rsl_rl_contrack</code> module docstring names.</p>
 <h3 id="what-the-runner-checks-and-calls">What the runner checks and calls<a class="headerlink" href="#what-the-runner-checks-and-calls" title="Permanent link">&para;</a></h3>
 <p>The class need not subclass rsl_rl's <code>PPO</code>: the runner calls only its <code>construct_algorithm(obs, env, cfg, device)</code> and
@@ -5973,28 +5972,18 @@ them: give the runner the options class made for the algorithm. The check covers
 <li><code>distributed_unsupported</code> on the algorithm class, a message: under <code>torchrun</code>, <code>eden train</code> exits with it before the
   build (<code>RmaPPO</code>). An algorithm that does train under DDP extends rsl_rl's parameter broadcast and gradient reduction
   to its own modules (<code>AmpPPO</code> syncs its discriminator).</li>
-<li><code>adapt_runner_dict(runner_dict, major)</code> on the algorithm options runs on the runner dict after Eden translates it
-  for the installed rsl-rl-lib major version. Eden's translation knows only rsl_rl's own models, so an algorithm whose
-  construction differs adapts its own entries here.</li>
+<li><code>adapt_runner_dict(runner_dict, major)</code> on the algorithm options runs on the prepared runner dict when defined.</li>
 </ul>
 <div class="admonition note">
-<p class="admonition-title">Across rsl-rl-lib versions</p>
-<p>rsl-rl-lib 4 to 6 build every algorithm through <code>construct_algorithm</code>; 3 builds the model from
-<code>policy.class_name</code> and calls <code>AlgClass(model, storage, device=..., **alg_cfg)</code>. HIM covers 3 with two factories
-its <code>adapt_runner_dict</code> routes to (<code>HIMActorCritic.from_rsl_rl_v3</code>, <code>HIMPPO.from_rsl_rl_v3</code>). AMP-PPO and RMA need
-rsl-rl-lib 5.5.1 or newer. To check another major version without changing your environment:
-<code>uv run --with rsl-rl-lib==3.3.0 pytest tests/learning/wrappers/rsl_rl/him/test_ppo.py</code>.</p>
-<p>rsl-rl-lib 6.0 changed what the runner expects back from an algorithm. <code>update()</code> returns
-<code>(loss_dict, stats_dict)</code>, where <code>stats_dict</code> carries the learning rate and the policy std that older runners read
-off the algorithm, and <code>process_env_step()</code> returns the per-env values the logger sums over each episode
-(<code>{"Training/mean_reward": rewards}</code>). <code>eden.envs.wrappers.rsl_rl_compat</code> builds both shapes for the
-installed release. A PPO subclass writes its extra losses into <code>loss_dict_of(super().update())</code>, returns that
-result, and returns what <code>super().process_env_step()</code> returned. An algorithm written from scratch returns
-<code>update_result(loss_dict, ppo_stats(lr, std))</code> and <code>env_step_result(rewards)</code>. A runner that drives rsl_rl's
-<code>Logger</code> itself calls <code>log_env_step</code> and <code>log_iteration</code>. rsl-rl-lib 6.0 also renamed its TensorBoard tags
-(<code>Train/mean_reward</code> is now <code>Training/mean_reward</code>, <code>Perf/*</code> is <code>Performance/*</code>, <code>Policy/mean_std</code> is
-<code>Model/mean_policy_std</code>, and <code>Loss/learning_rate</code> is <code>Optimizer/learning_rate</code>), so curves from runs on either
-side of 6.0 sit under different names.</p>
+<p class="admonition-title">rsl-rl-lib &gt;= 6.1 algorithm contract</p>
+<p>Eden targets <code>rsl-rl-lib &gt;= 6.1</code>: <code>OnPolicyRunner</code> builds algorithms through <code>construct_algorithm</code>, <code>update()</code>
+returns <code>(loss_dict, stats_dict)</code> (where <code>stats_dict</code> carries <code>"Optimizer/learning_rate"</code> and
+<code>"Model/mean_policy_std"</code> — see <code>eden.envs.wrappers.rsl_rl_compat.ppo_stats</code>), and <code>process_env_step()</code> returns the
+per-env values the logger sums over each episode (<code>{"Training/mean_reward": rewards}</code> —
+<code>eden.envs.wrappers.rsl_rl_compat.MEAN_REWARD_KEY</code>). A PPO subclass unpacks <code>loss_dict, stats_dict = super().update()</code>,
+adds its extra losses to <code>loss_dict</code>, and returns what <code>super().process_env_step()</code> returned. Note that rsl-rl-lib
+6.x uses <code>Training/mean_reward</code>, <code>Performance/*</code>, <code>Model/mean_policy_std</code>, and <code>Optimizer/learning_rate</code> as its
+TensorBoard tags (renamed from 5.x's <code>Train/*</code>, <code>Perf/*</code>, <code>Policy/mean_std</code>, <code>Loss/learning_rate</code>).</p>
 </div>
 <h3 id="custom-runners-runner_optionsclass_name">Custom runners: <code>runner_options.class_name</code><a class="headerlink" href="#custom-runners-runner_optionsclass_name" title="Permanent link">&para;</a></h3>
 <p>When the training <strong>loop</strong> itself differs (a distillation that backpropagates through the rollout, a fork of rsl_rl
