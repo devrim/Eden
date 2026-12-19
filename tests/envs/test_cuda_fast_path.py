@@ -137,14 +137,29 @@ def test_apply_and_disable_fast_training_flags():
 
     # Non-CUDA: no-op
     cfg_cpu = _make_cfg()
-    assert _apply_fast_training_flags(cfg_cpu, cuda_available=False, bf16_supported=False) == []
+    assert _apply_fast_training_flags(cfg_cpu, cuda_available=False, bf16_supported=False, rsl_rl_major=6) == []
     assert cfg_cpu.runner_options.check_for_nan is True
     assert cfg_cpu.runner_options.algorithm.use_cuda_graph is False
     assert cfg_cpu.runner_options.algorithm.use_mixed_precision is False
 
+    # CUDA on rsl_rl v4: no-op (v4 has neither check_for_nan nor v6 PPO fast flags)
+    cfg_v4 = _make_cfg()
+    assert _apply_fast_training_flags(cfg_v4, cuda_available=True, bf16_supported=True, rsl_rl_major=4) == []
+    assert cfg_v4.runner_options.check_for_nan is True
+    assert cfg_v4.runner_options.algorithm.use_cuda_graph is False
+    assert cfg_v4.runner_options.algorithm.use_mixed_precision is False
+
+    # CUDA on rsl_rl v5: disables check_for_nan, does not set v6-only PPO flags
+    cfg_v5 = _make_cfg()
+    changes_v5 = _apply_fast_training_flags(cfg_v5, cuda_available=True, bf16_supported=True, rsl_rl_major=5)
+    assert cfg_v5.runner_options.check_for_nan is False
+    assert cfg_v5.runner_options.algorithm.use_cuda_graph is False
+    assert cfg_v5.runner_options.algorithm.use_mixed_precision is False
+    assert len(changes_v5) == 1
+
     # CUDA without bf16 (e.g. V100/T4): enables PPO CUDA graph + disables NaN check, keeps FP32
     cfg_no_bf16 = _make_cfg()
-    changes = _apply_fast_training_flags(cfg_no_bf16, cuda_available=True, bf16_supported=False)
+    changes = _apply_fast_training_flags(cfg_no_bf16, cuda_available=True, bf16_supported=False, rsl_rl_major=6)
     assert cfg_no_bf16.env_options.cuda_graph_options is None  # leaves unverified/None tasks untouched
     assert cfg_no_bf16.runner_options.check_for_nan is False
     assert cfg_no_bf16.runner_options.algorithm.use_cuda_graph is True
@@ -153,16 +168,33 @@ def test_apply_and_disable_fast_training_flags():
 
     # CUDA with bf16 (Ampere+): enables PPO CUDA graph + bf16 + disables NaN check
     cfg_bf16 = _make_cfg(cuda_graph_options=CudaGraphOptions(require_cuda=False))
-    changes = _apply_fast_training_flags(cfg_bf16, cuda_available=True, bf16_supported=True)
+    changes = _apply_fast_training_flags(cfg_bf16, cuda_available=True, bf16_supported=True, rsl_rl_major=6)
     assert cfg_bf16.env_options.cuda_graph_options is not None
     assert cfg_bf16.runner_options.check_for_nan is False
     assert cfg_bf16.runner_options.algorithm.use_cuda_graph is True
     assert cfg_bf16.runner_options.algorithm.use_mixed_precision is True
     assert len(changes) == 3
 
+    # Explicit user overrides (--override / --config) are respected and not clobbered
+    cfg_ovr = _make_cfg()
+    changes_ovr = _apply_fast_training_flags(
+        cfg_ovr,
+        cuda_available=True,
+        bf16_supported=True,
+        rsl_rl_major=6,
+        explicit_overrides=[
+            {"runner_options": {"check_for_nan": True}},
+            {"runner_options": {"algorithm": {"use_mixed_precision": False}}},
+        ],
+    )
+    assert cfg_ovr.runner_options.check_for_nan is True
+    assert cfg_ovr.runner_options.algorithm.use_cuda_graph is True
+    assert cfg_ovr.runner_options.algorithm.use_mixed_precision is False
+    assert len(changes_ovr) == 1
+
     # Custom algorithm subclass: leaves algorithm flags untouched, only disables NaN check
     cfg_custom = _make_cfg(class_name="CustomPPO")
-    changes_custom = _apply_fast_training_flags(cfg_custom, cuda_available=True, bf16_supported=True)
+    changes_custom = _apply_fast_training_flags(cfg_custom, cuda_available=True, bf16_supported=True, rsl_rl_major=6)
     assert cfg_custom.runner_options.check_for_nan is False
     assert cfg_custom.runner_options.algorithm.use_cuda_graph is False
     assert cfg_custom.runner_options.algorithm.use_mixed_precision is False

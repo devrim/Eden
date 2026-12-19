@@ -119,7 +119,7 @@ class RelCartesianOSC(ActionTerm):
         error = torch.cat([self._goal_pos - ee_pos, quat_box_minus(self._goal_quat, ee_quat)], dim=-1)
         wrench = self._kp * error - self._kd * ee_vel
         torque = torch.bmm(jacobian.transpose(1, 2), wrench.unsqueeze(-1)).squeeze(-1)
-        torch.clamp(torque, -self._torque_limit, self._torque_limit, out=self._processed_action)
+        self._processed_action.copy_(torch.clamp(torque, -self._torque_limit, self._torque_limit))
         self.verify_command_shape(self._processed_action)
         entity.control_dofs_force(self._processed_action, dofs_idx_local=self.genesis_dofs_idx)
 
