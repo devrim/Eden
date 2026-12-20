@@ -56,5 +56,10 @@ class ClothOperators:
                 int(mode),
                 inertial_out,
                 target_out,
+                self.graph.neighbors,
+                self.graph.row_ptr,
+                self.model.rest,
+                self.model.vertex_mass,
+                self.config.predictor_stretch or 0.0,
             ],
         )

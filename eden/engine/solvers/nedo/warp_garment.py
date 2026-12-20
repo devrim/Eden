@@ -285,6 +285,7 @@ def run(scene, motion, example, inverse, weights, output, count, saved):
         "status": "complete",
         "seconds": elapsed,
         "iterations": solver.config.iterations,
+        "predictor_stretch": solver.config.predictor_stretch,
         "checkpoint": str(weights),
         "morton": True,
         "network_backend": "triton",

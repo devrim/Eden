@@ -170,6 +170,10 @@ finally:
     gs.destroy()
 ```
 
+For a garment that stretches excessively, try `--warp-contacts --predictor-stretch 1.5` or set `solver.predictor_stretch: 1.5` in the recorded plan with `warp_contacts=True`. The ratio must be finite and greater than one. Omitting it preserves the original NeDO initial guess.
+
+The optional predictor uses one Jacobi sweep on the previous positions. For each edge longer than the specified multiple of its rest length, the endpoints share the excess in proportion to their inverse masses. Each vertex averages these corrections over its overstretched edges. This changes only the starting guess before contact projection. Inertia, material coefficients and the learned iteration count stay fixed. With a finite number of iterations the resulting trajectory can change and individual edges can still exceed the trigger ratio. Compare several repeats with and without the option using the [garment graph validation instructions](../../tests/engine/solvers/nedo/validation/GARMENT_GRAPH.md).
+
 For headless recording, the CLI stages the animation and batches error checks at save and diagnostic boundaries. It calls the same solver substep and restores the original vertex order on export. The flag enables Morton ordering for simulation. Avoid combining it with the separate `--warp-body`, `--scatter-contacts`, `--multi-step`, `--contact-graph` or `--compact` options. An overflow invalidates the run. Raise the relevant buffer reservation and restart from frame zero.
 
 ```bash

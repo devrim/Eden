@@ -4,6 +4,7 @@
 
 import quadrants as qd
 
+Long = qd.types.ndarray(dtype=qd.i64, ndim=1)
 V = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=1)
 I = qd.types.ndarray(dtype=qd.i32, ndim=1)
 F = qd.types.ndarray(dtype=qd.f32, ndim=1)
@@ -14,7 +15,21 @@ B = qd.types.ndarray(dtype=qd.f32, ndim=2)
 
 @qd.kernel
 def predict(
-    size: qd.template(), x: V, v: V, prev: V, scale: qd.f32, dt: qd.f32, g: qd.f32, mode: qd.i32, inertia: V, target: V
+    size: qd.template(),
+    x: V,
+    v: V,
+    prev: V,
+    scale: qd.f32,
+    dt: qd.f32,
+    g: qd.f32,
+    mode: qd.i32,
+    inertia: V,
+    target: V,
+    neighbors: Long,
+    row_ptr: Long,
+    rest: V,
+    mass: F,
+    stretch: qd.template(),
 ):
     for i in range(size):
         p = x[i] + scale * v[i]
@@ -23,6 +38,20 @@ def predict(
             p[1] -= g
         elif mode == 1:
             p[1] -= qd.min(g, qd.max(0.0, (prev[i][1] - v[i][1]) * dt))
+        if qd.static(stretch > 0.0):
+            # One Jacobi sweep from the last accepted state. The graph already
+            # contains both orientations of each edge and a zero-length self loop.
+            correction = qd.Vector.zero(qd.f32, 3)
+            count = 0
+            for k in range(qd.cast(row_ptr[i], qd.i32), qd.cast(row_ptr[i + 1], qd.i32)):
+                j = qd.cast(neighbors[k], qd.i32)
+                d = x[j] - x[i]
+                length2 = d.dot(d)
+                limit2 = (rest[j] - rest[i]).norm_sqr() * (stretch * stretch)
+                if length2 > limit2:
+                    count += 1
+                    correction += (1.0 - qd.sqrt(limit2 / length2)) * mass[j] / (mass[i] + mass[j]) * d
+            p += correction / qd.max(count, 1)
         target[i] = p
 
 
@@ -259,7 +288,6 @@ def joint(
 
 
 Planes = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=2)
-Long = qd.types.ndarray(dtype=qd.i64, ndim=1)
 LongRows = qd.types.ndarray(dtype=qd.i64, ndim=2)
 
 

@@ -7,7 +7,7 @@ import torch
 
 from eden.engine.solvers.nedo.collision.qd_clip import clip
 from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
-from eden.engine.solvers.nedo.garment_kernels import finish, project
+from eden.engine.solvers.nedo.garment_kernels import finish, predict, project
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -86,3 +86,23 @@ def test_finish_only_updates_cloth_velocity():
     torch.testing.assert_close(old, x)
     torch.testing.assert_close(previous, torch.ones_like(velocity))
     torch.testing.assert_close(velocity, x[:2] * 4.0)
+
+
+@pytest.mark.parametrize("stretch", [0.0, 2.0])
+def test_predictor_relaxes_only_initial_guess(stretch):
+    rest = torch.tensor([[0.0, 0, 0], [1.0, 0, 0], [2.0, 0, 0]])
+    x = torch.tensor([[0.0, 0, 0], [3.0, 0, 0], [4.0, 0, 0]])
+    mass = torch.tensor([1.0, 3.0, 1.0])
+    neighbors = torch.tensor([1, 0, 0, 2, 1, 1, 2])
+    offsets = torch.tensor([0, 2, 5, 7])
+    v = torch.ones_like(x)
+    inertial = torch.empty_like(x)
+    target = torch.empty_like(x)
+    predict(3, x, v, v, 0.5, 0.5, 0.25, 2, inertial, target, neighbors, offsets, rest, mass, stretch)
+    torch.testing.assert_close(inertial, x + 0.5)
+    expected = x + 0.5
+    expected[:, 1] -= 0.25
+    if stretch:
+        expected[0, 0] += 0.75
+        expected[1, 0] -= 0.25
+    torch.testing.assert_close(target, expected)

@@ -34,6 +34,7 @@ class SolverConfig:
     query_radius: float = 0.02
     dat_gamma: float = 0.85
     initialization: str = "adaptive"
+    predictor_stretch: float | None = None
     rest_exclusion_radius: float = 0.0
     filter_rings: int = 2
     edge_eps: float = 1e-5

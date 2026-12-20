@@ -858,3 +858,14 @@ def test_warp_rejects_ignored_material_overrides(recorded, weights):
     example, _, _ = recorded
     with pytest.raises(ValueError, match="soft_contact_ke"):
         example.build(weights, warp_contacts=True, soft_contact_ke=300)
+
+
+def test_predictor_stretch_requires_garment_graph(recorded, weights):
+    example, _, _ = recorded
+    example.plan["solver"]["predictor_stretch"] = 2.0
+    with pytest.raises(ValueError, match="warp_contacts=True"):
+        example.build(weights)
+    for invalid in (1.0, float("inf"), float("nan"), "2"):
+        example.plan["solver"]["predictor_stretch"] = invalid
+        with pytest.raises(ValueError, match="finite rest length ratio"):
+            example.build(weights, warp_contacts=True)

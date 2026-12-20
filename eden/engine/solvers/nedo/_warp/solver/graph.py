@@ -79,7 +79,10 @@ class IterationGraph(RecordedGraph):
     def _init_contact_buffers(self, solver, state):
         device = state.positions.device
         self._init_contacts(solver.detector, state.collision_snapshot, solver.config.query_radius)
-        if solver.config.initialization != "inertial" and solver.model.config.gravity != 0.0:
+        # A relaxed initial guess must never alias the inertial energy target.
+        if solver.config.predictor_stretch is not None or (
+            solver.config.initialization != "inertial" and solver.model.config.gravity != 0.0
+        ):
             self._init_predictor()
             self.pred_target = torch.empty_like(state.positions)
         else:

@@ -138,6 +138,12 @@ class Example:
         ):
             vt = max(vt, 2 * capacity)
         modes = {"adaptive": "inertia-adaptive", "gravity": "inertia-full", "inertial": "inertia-velocity-only"}
+        stretch = c.get("predictor_stretch")
+        if stretch is not None:
+            if not overrides.get("warp_contacts", c.get("warp_contacts")):
+                raise ValueError("solver.predictor_stretch requires warp_contacts=True.")
+            if not isinstance(stretch, (int, float)) or not np.isfinite(stretch) or stretch <= 1.0:
+                raise ValueError("Set solver.predictor_stretch to a finite rest length ratio greater than 1.")
         mode = c.get("initialization", "adaptive")
         if mode not in modes:
             raise ValueError(f"Unknown initialization {mode!r}. Choose one of {tuple(modes)}.")
@@ -836,6 +842,9 @@ def main():
         "--reuse-contacts", dest="reuse", action="store_true", help="Force reuse even for moving attachments."
     )
     parser.set_defaults(reuse=None)
+    parser.add_argument(
+        "--predictor-stretch", type=float, help="Relax edges above this rest length ratio in the CUDA initial guess."
+    )
     parser.add_argument("--warp-contacts", action="store_true", help="Use the optional NeDO Warp garment backend.")
     parser.add_argument("--warp-body", action="store_true", help="Use Warp BVH queries for prescribed body contact.")
     parser.add_argument(
@@ -863,6 +872,8 @@ def main():
     eden.init(backend=gs.cpu if args.backend == "cpu" else gs.cuda)
     try:
         example = load_example(args.config, args.assets, component_ids=args.component_ids)
+        if args.predictor_stretch is not None:
+            example.plan["solver"]["predictor_stretch"] = args.predictor_stretch
         if args.scatter_contacts:
             example.plan["solver"]["scatter_contacts"] = True
         if args.warp_body:
