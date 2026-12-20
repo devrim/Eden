@@ -15,7 +15,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
-from eden.engine.solvers.nedo._warp.state import History
+from eden.engine.solvers.nedo.network.garment import History
 
 WIDTH = 96
 TINY = tl.constexpr(1.1754943508222875e-38)
@@ -251,13 +251,10 @@ def _pack_bias(linear, device, *, size=None, norm=None):
 class FusedOptimizer:
     """Fused FP16 Triton inference kernel for LearnedOptimizer(width=96, depth=1)."""
 
-    @staticmethod
-    def supports(network) -> bool:
-        return network.width == WIDTH and network.depth == 1
-
-    def __init__(self, network, graph, vertices):
+    def __init__(self, network, graph):
+        vertices = graph.row_ptr.numel() - 1
         device = graph.row_ptr.device
-        if not self.supports(network):
+        if network.width != WIDTH or network.depth != 1:
             raise ValueError("fused inference requires width=96 and depth=1")
         block, warps = (32, 2) if vertices < 12000 else (64, 4)
         self.vertices = vertices
@@ -320,7 +317,7 @@ class FusedOptimizer:
         self.pool = torch.zeros(128, dtype=torch.int64, device=device)
         self.direction = torch.zeros(padded, 4, device=device)
 
-    def __call__(self, *, gradient, history, pinned, graph):
+    def __call__(self, *, gradient, history, pinned):
         if gradient.shape[0] != 1:
             raise ValueError(f"fused inference requires batch size 1, got {gradient.shape[0]}")
         n = self.vertices

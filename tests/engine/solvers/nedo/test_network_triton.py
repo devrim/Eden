@@ -30,7 +30,7 @@ from tests.engine.solvers.nedo.test_network import (
 
 if not torch.cuda.is_available():
     pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)
-network_triton = pytest.importorskip("eden.engine.solvers.nedo.network_triton", reason="needs the triton package")
+network_triton = pytest.importorskip("eden.engine.solvers.nedo.network.triton", reason="needs the triton package")
 NedoTritonNetwork, TILE_ROWS = network_triton.NedoTritonNetwork, network_triton.TILE_ROWS
 
 #: The PR's tolerances of a deployed call against eager IEEE float32 (``_src/core/precision.py:38``).

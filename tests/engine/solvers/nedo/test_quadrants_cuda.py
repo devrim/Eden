@@ -8,7 +8,7 @@ import torch
 
 import eden as en
 from eden.engine.solvers.nedo.collision.self_contact import _bin_rows
-from eden.engine.solvers.nedo.network import NetworkSizes, _array, _layer_norm
+from eden.engine.solvers.nedo.network.quadrants import NetworkSizes, _array, _layer_norm
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 

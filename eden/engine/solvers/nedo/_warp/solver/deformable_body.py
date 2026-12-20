@@ -20,8 +20,6 @@ from eden.engine.solvers.nedo._warp.energy.kernels import (
     combined_ee_gradient,
     combined_vt_gradient,
 )
-from eden.engine.solvers.nedo._warp.nn.fused import FusedOptimizer
-from eden.engine.solvers.nedo._warp.nn.network import MeshGraph
 from eden.engine.solvers.nedo._warp.solver.recorded import (
     DETECTIONS,
     ITER,
@@ -31,9 +29,10 @@ from eden.engine.solvers.nedo._warp.solver.recorded import (
     _predictor_advance,
     _predictor_init,
 )
-from eden.engine.solvers.nedo._warp.state import History
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch
 from eden.engine.solvers.nedo.garment_compat import launch_qd
+from eden.engine.solvers.nedo.network.garment import History, MeshGraph
+from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
 
 wp.set_module_options({"enable_backward": False})
 
@@ -92,7 +91,7 @@ class DeformableBodyGraph(RecordedGraph):
     def __init__(self, owner: "DeformableBody", state, control):
         self.owner = proxy(owner)
         self.solver = proxy(owner.solver)
-        self.cloth_net = owner.solver.inference_network()
+        self.cloth_net = owner.solver.fused
         self.body_net = owner.body_net
         self._init_state(owner, state, control)
         self._init_contact_buffers(owner)
@@ -313,10 +312,10 @@ class DeformableBodyGraph(RecordedGraph):
         )
 
         c_update, c_hist = self.cloth_net(
-            gradient=self.cloth_grad[None], history=self.cloth_history, pinned=solver.model.pinned, graph=solver.graph
+            gradient=self.cloth_grad[None], history=self.cloth_history, pinned=solver.model.pinned
         )
         b_update, b_hist = self.body_net(
-            gradient=self.body_grad[None], history=self.body_history, pinned=owner.body_pinned, graph=owner.body_graph
+            gradient=self.body_grad[None], history=self.body_history, pinned=owner.body_pinned
         )
         launch_qd(
             garment.update,
@@ -415,14 +414,8 @@ class DeformableBody:
                 self._att_bary = attachments[1].float().contiguous()
                 self._att_offsets = attachments[2].float().contiguous()
 
-        loops = torch.arange(self.n_surf, device=self.device).expand(2, -1)
-        self.body_graph = MeshGraph.build(torch.cat((surf_edges.T, surf_edges.T.flip(0), loops), dim=1), self.n_surf)
         self.body_pinned = torch.zeros(self.n_surf, dtype=torch.bool, device=self.device)
-        self.body_net = (
-            FusedOptimizer(solver.network, self.body_graph, self.n_surf)
-            if FusedOptimizer.supports(solver.network)
-            else solver.network
-        )
+        self.body_net = FusedOptimizer(solver.network, MeshGraph.build(surf_edges, self.n_surf))
         self.body_history: History | None = None
 
         sm = wp.get_device(str(self.device)).sm_count

@@ -8,7 +8,8 @@ import quadrants as qd
 import torch
 
 from eden.engine.solvers.nedo.checkpoint import RIGID_WEIGHTS, NedoCheckpoint, fetch_nedo_weights, load_nedo_checkpoint
-from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology, _array
+from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology
+from eden.engine.solvers.nedo.network.quadrants import _array
 
 # PR_PARITY: the deformable parity tensors of newton-neural PR 8, recorded from the training code. RECORDINGS: the
 # recordings of PR 8's solver (task S1.0), per scene the model's NeDO graph and, per iteration of each detail step, the
@@ -448,7 +449,7 @@ def test_network_stays_float32_under_genesis_double_precision(checkpoint):
 
 
 def test_single_rigid_body_matches_float64(rigid_checkpoint):
-    from eden.engine.solvers.nedo.network_single import SingleBodyNetwork
+    from eden.engine.solvers.nedo.network.single_body import SingleBodyNetwork
 
     topology = NetworkTopology.from_pairs(np.empty((0, 2), dtype=int), 1, np.zeros(1, dtype=int))
     network = SingleBodyNetwork(rigid_checkpoint, "cpu")

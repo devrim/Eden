@@ -115,7 +115,7 @@ except ImportError as error:  # pragma: no cover - depends on the environment
     ) from error
 
 from eden.engine.solvers.nedo.checkpoint import NedoCheckpoint
-from eden.engine.solvers.nedo.network import LAYER_NORM_EPS, SCALE_RESPONSES, NetworkTopology, transposed_weights
+from eden.engine.solvers.nedo.network.common import LAYER_NORM_EPS, SCALE_RESPONSES, NetworkTopology, transposed_weights
 
 #: FP16 selects half operands. The other entries select the input precision of float32 products.
 PRECISIONS = {"fp16": "fp16", "fp32": "ieee", "tf32": "tf32"}

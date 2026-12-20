@@ -7,10 +7,10 @@ import torch
 from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision import BodyContactQuery, DATWorkspace, Detector
 from eden.engine.solvers.nedo._warp.energy import Energy
-from eden.engine.solvers.nedo._warp.nn.fused import FusedOptimizer
-from eden.engine.solvers.nedo._warp.nn.network import MeshGraph
 from eden.engine.solvers.nedo._warp.state import ContactSnapshot
 from eden.engine.solvers.nedo.garment_compat import launch_qd
+from eden.engine.solvers.nedo.network.garment import MeshGraph
+from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
 
 _INIT_MODES = {"inertial": 0, "adaptive": 1, "gravity": 2}
 
@@ -23,17 +23,10 @@ class ClothOperators:
         self.energy = Energy(model, config)
         self.detector = Detector(model, config)
         self.body_query = BodyContactQuery(body_faces)
-        loops = torch.arange(len(model.rest), device=model.rest.device).expand(2, -1)
-        edges = torch.cat((model.edges.T, model.edges.T.flip(0), loops), dim=1)
-        self.graph = MeshGraph.build(edges, len(model.rest))
-        if not FusedOptimizer.supports(network):
-            raise ValueError("Warp garment inference requires a width 96 depth 1 checkpoint.")
-        self.fused = FusedOptimizer(network, self.graph, len(model.rest))
+        self.graph = MeshGraph.build(model.edges, len(model.rest))
+        self.fused = FusedOptimizer(network, self.graph)
         self.dat = DATWorkspace(model, query_radius=config.query_radius, gamma=config.dat_gamma)
         self.max_log_scale = math.log(0.5 * self.dat.gamma * self.dat.query_radius)
-
-    def inference_network(self):
-        return self.fused
 
     def detect(self, reference):
         return ContactSnapshot(reference.clone(), self.detector.detect(reference, self.config.query_radius))

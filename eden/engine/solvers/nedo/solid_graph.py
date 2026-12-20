@@ -7,7 +7,7 @@ import quadrants as qd
 from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState
 from eden.engine.solvers.nedo.data import NedoParticles, NedoParticlesInfo
 from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements
-from eden.engine.solvers.nedo.network import NetworkBuffers, NetworkGraph, NetworkWeights, func_forward
+from eden.engine.solvers.nedo.network.quadrants import NetworkBuffers, NetworkGraph, NetworkWeights, func_forward
 from eden.engine.solvers.nedo.optimizer import (
     INITIALIZATIONS,
     NedoOptimizerGraph,

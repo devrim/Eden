@@ -28,7 +28,7 @@ from eden.engine.solvers.nedo.motion import (
     func_joint_limits,
     func_pack,
 )
-from eden.engine.solvers.nedo.network import NetworkBuffers, NetworkGraph, NetworkWeights, func_forward
+from eden.engine.solvers.nedo.network.quadrants import NetworkBuffers, NetworkGraph, NetworkWeights, func_forward
 from eden.engine.solvers.nedo.optimizer import (
     NedoOptimizer,
     NedoOptimizerData,
