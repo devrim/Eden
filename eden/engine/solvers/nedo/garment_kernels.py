@@ -6,7 +6,7 @@ import quadrants as qd
 
 Long = qd.types.ndarray(dtype=qd.i64, ndim=1)
 V = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=1)
-I = qd.types.ndarray(dtype=qd.i32, ndim=1)
+IntArray = qd.types.ndarray(dtype=qd.i32, ndim=1)
 F = qd.types.ndarray(dtype=qd.f32, ndim=1)
 M = qd.types.ndarray(dtype=qd.i32, ndim=2)
 D = qd.types.ndarray(dtype=qd.f32, ndim=3)
@@ -56,7 +56,9 @@ def predict(
 
 
 @qd.kernel
-def finish(size: qd.template(), x: V, old: V, vel: V, prev: V, status: I, flag: I, dt: qd.f32, limit: qd.i32):
+def finish(
+    size: qd.template(), x: V, old: V, vel: V, prev: V, status: IntArray, flag: IntArray, dt: qd.f32, limit: qd.i32
+):
     for i in range(size):
         if flag[0] != 0 and status[0] == limit and status[1] == 0:
             if i < vel.shape[0]:
@@ -130,8 +132,8 @@ def project(
     out: V,
     threshold: qd.f32,
     start: qd.i32,
-    refresh: I,
-    stats: I,
+    refresh: IntArray,
+    stats: IntArray,
 ):
     for i in range(size):
         if i == 0:
@@ -199,9 +201,9 @@ def elastic(
             grad[j] += g
             grad[k] += h
         if row < hinges.shape[0]:
-            i, j, k, l = hinges[row, 0], hinges[row, 1], hinges[row, 2], hinges[row, 3]
-            a, b, c, d = x[k] - x[i], x[l] - x[i], x[l] - x[j], x[k] - x[j]
-            first, second, edge = a.cross(b), c.cross(d), x[l] - x[k]
+            i, j, k, fourth = hinges[row, 0], hinges[row, 1], hinges[row, 2], hinges[row, 3]
+            a, b, c, d = x[k] - x[i], x[fourth] - x[i], x[fourth] - x[j], x[k] - x[j]
+            first, second, edge = a.cross(b), c.cross(d), x[fourth] - x[k]
             al, bl, el = first.norm(), second.norm(), edge.norm()
             if al >= 1e-6 and bl >= 1e-6 and el >= 1e-6:
                 u, v, t = first / al, second / bl, edge / el
@@ -216,7 +218,7 @@ def elastic(
                 grad[i] += -ga - gb
                 grad[j] += -gc - gd
                 grad[k] += ga + gd - ge
-                grad[l] += gb + gc + ge
+                grad[fourth] += gb + gc + ge
 
 
 @qd.kernel
@@ -230,9 +232,9 @@ def accept(
     last: V,
     delta: V,
     log: V,
-    status: I,
-    cond: I,
-    refresh: I,
+    status: IntArray,
+    cond: IntArray,
+    refresh: IntArray,
     limit: qd.f32,
 ):
     for i in range(size):
@@ -263,9 +265,9 @@ def joint(
     blg: V,
     blu: V,
     bls: V,
-    status: I,
-    condition: I,
-    refresh: I,
+    status: IntArray,
+    condition: IntArray,
+    refresh: IntArray,
     n: qd.i32,
     limit: qd.f32,
 ):
@@ -308,7 +310,7 @@ def vertex(
     mu: qd.f32,
     eps: qd.f32,
     grad: V,
-    stats: I,
+    stats: IntArray,
 ):
     for i in range(size):
         if i == 0 and stats.shape[0] >= 11:
@@ -371,10 +373,10 @@ def snapshot(
     ee: qd.i32,
     rows_v: qd.i32,
     rows_e: qd.i32,
-    status: I,
-    hist: I,
-    cur: I,
-    ends: I,
+    status: IntArray,
+    hist: IntArray,
+    cur: IntArray,
+    ends: IntArray,
 ):
     for i in range(size):
         ref[i] = x[i]
@@ -465,19 +467,19 @@ def distribute(
 def scatter(
     size: qd.template(),
     use: qd.template(),
-    status: I,
+    status: IntArray,
     nv: qd.i32,
     ne: qd.i32,
-    cur: I,
-    sv: I,
-    sf: I,
-    sa: I,
-    sb: I,
-    v: I,
-    f: I,
-    a: I,
-    b: I,
-    surface: I,
+    cur: IntArray,
+    sv: IntArray,
+    sf: IntArray,
+    sa: IntArray,
+    sb: IntArray,
+    v: IntArray,
+    f: IntArray,
+    a: IntArray,
+    b: IntArray,
+    surface: IntArray,
     remap: qd.template(),
 ):
     # One block cooperatively reorders 256 pairs. Only VT source indices

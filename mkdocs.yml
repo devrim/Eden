@@ -168,6 +168,7 @@ nav:
           - Scenes, Objects and Terrains: guides/scenes-and-terrains.md
           - Physics and Solvers: guides/physics.md
           - Standalone NeDO Inference: guides/nedo.md
+          - Recorded Garment Graph: guides/nedo-garment-graph.md
           - Sensors and Rendering: guides/sensors-and-rendering.md
           - Engine Add-ons: guides/engine-addons.md
       - Motion and Data:
