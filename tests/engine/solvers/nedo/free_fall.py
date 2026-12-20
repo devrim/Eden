@@ -17,13 +17,9 @@ from eden.engine.solvers.nedo.solver import (
 
 
 class NedoFreeFallStepper(NedoStepper):
-    """The stand-in for NeDO's step: every free particle (``ACTIVE`` and of positive mass) falls under gravity and its
-    external force with semi-implicit Euler, the others move to their pin target (:func:`func_nedo_pinned_position`),
-    and the velocity is the displacement over the step, as Newton's ``_finalize_particles`` computes it. A non-finite position flags ``NEDO_NON_FINITE``.
+    """Step particles and rigid bodies under gravity and external loads without joints or contacts.
 
-    Each dynamic NeDO body falls the same way under gravity and its external wrench, free of its joints and contacts
-    (:func:`kernel_nedo_bodies_free_fall`); a kinematic body stays where it is. A scene without NeDO bodies launches no
-    body kernel.
+    Pinned particles follow their targets. Kinematic bodies retain their poses.
     """
 
     def step(self, solver: "NedoSolver") -> None:
