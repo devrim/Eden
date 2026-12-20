@@ -1583,6 +1583,19 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/vibration",
+    "path": "examples/recipes/physics/vibration.py",
+    "tier": "recipe",
+    "purpose": "Hear a released string, a free rigid pick and an articulated eight-string harp.",
+    "capabilities": [
+      "solver.vibration",
+      "solver.rigid"
+    ],
+    "hardware": "gpu",
+    "run": "uv run python examples/recipes/physics/vibration.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/planning/grasp_sampling_graspgen",
     "path": "examples/recipes/planning/grasp_sampling_graspgen.py",
     "tier": "recipe",
