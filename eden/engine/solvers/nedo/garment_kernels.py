@@ -167,6 +167,13 @@ def normal_derivative(n, length, g):
     return (g - n * n.dot(g)) / length
 
 
+@qd.func
+def _add_gradient(grad: qd.template(), vertex, value):
+    # Faces, hinges and seams share vertices. Vector += can lose contributions on CUDA.
+    for axis in qd.static(range(3)):
+        qd.atomic_add(grad[vertex][axis], value[axis])
+
+
 @qd.kernel
 def elastic(
     size: qd.template(),
@@ -197,9 +204,9 @@ def elastic(
             q = area[row] * (mu * v + 2.0 * deriv * cross.cross(u))
             g = p * dm[row, 0, 0] + q * dm[row, 0, 1]
             h = p * dm[row, 1, 0] + q * dm[row, 1, 1]
-            grad[i] += -g - h
-            grad[j] += g
-            grad[k] += h
+            _add_gradient(grad, i, -g - h)
+            _add_gradient(grad, j, g)
+            _add_gradient(grad, k, h)
         if row < hinges.shape[0]:
             i, j, k, fourth = hinges[row, 0], hinges[row, 1], hinges[row, 2], hinges[row, 3]
             a, b, c, d = x[k] - x[i], x[fourth] - x[i], x[fourth] - x[j], x[k] - x[j]
@@ -215,10 +222,10 @@ def elastic(
                 h = normal_derivative(v, bl, dc * u + ds * t.cross(u))
                 ge = normal_derivative(t, el, ds * cross)
                 ga, gb, gc, gd = b.cross(g), g.cross(a), d.cross(h), h.cross(c)
-                grad[i] += -ga - gb
-                grad[j] += -gc - gd
-                grad[k] += ga + gd - ge
-                grad[fourth] += gb + gc + ge
+                _add_gradient(grad, i, -ga - gb)
+                _add_gradient(grad, j, -gc - gd)
+                _add_gradient(grad, k, ga + gd - ge)
+                _add_gradient(grad, fourth, gb + gc + ge)
 
 
 @qd.kernel
@@ -351,16 +358,16 @@ def stitch(
                 values[0] += 0.5 * k * gap.dot(gap)
             if grad.shape[0] > 0:
                 f = k * gap
-                grad[i] += f
-                grad[j] -= (1.0 - r[row]) * f
-                grad[h] -= r[row] * f
+                _add_gradient(grad, i, f)
+                _add_gradient(grad, j, (r[row] - 1.0) * f)
+                _add_gradient(grad, h, -r[row] * f)
         if row < att.shape[0]:
             i = qd.cast(att[row], qd.i32)
             d = x[i] - target[row]
             if values.shape[0] > 0:
                 values[1] += 0.5 * ak * d.dot(d)
             if grad.shape[0] > 0:
-                grad[i] += ak * d
+                _add_gradient(grad, i, ak * d)
 
 
 @qd.kernel

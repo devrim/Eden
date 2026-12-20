@@ -160,3 +160,25 @@ def test_graph_replay_preserves_bound_arguments(runtime):
         torch.testing.assert_close(first, 2.0 * x)
         torch.testing.assert_close(second, 3.0 * x)
     del graph, bindings
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Shared garment gradients require CUDA.")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+def test_shared_garment_gradients(runtime):
+    """Many rows target each vertex. Every contribution is exactly representable in FP32."""
+    from eden.engine.solvers.nedo.garment_kernels import elastic, stitch
+
+    n = 4096
+    x = torch.tensor([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]], device="cuda")
+    faces = torch.tensor([[0, 1, 2]], dtype=torch.int32, device="cuda").repeat(n, 1)
+    dm = torch.eye(2, device="cuda").repeat(n, 1, 1)
+    area = torch.ones(n, device="cuda")
+    hinges = faces.new_empty((0, 4))
+    grad = torch.zeros_like(x)
+    # F = diag(2, 1), mu = bulk = 1, so the determinant term vanishes.
+    elastic(n, x, faces, dm, area, hinges, area[:0], 1.0, 1.0, 0.0, grad)
+    torch.testing.assert_close(grad, n * x.new_tensor([[-2, -1, 0], [2, 0, 0], [0, 1, 0]]), rtol=0, atol=0)
+
+    grad.zero_()
+    stitch(n, x, faces.long(), area * 0.5, 2.0, faces.new_empty(0, dtype=torch.long), x[:0], 0.0, area[:0], grad)
+    torch.testing.assert_close(grad, n * x.new_tensor([[-2, -1, 0], [1, 0.5, 0], [1, 0.5, 0]]), rtol=0, atol=0)
