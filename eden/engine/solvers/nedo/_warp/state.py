@@ -72,8 +72,6 @@ class ContactPairs:
 class Control:
     body_current: torch.Tensor
     body_next: torch.Tensor
-    pin_targets: torch.Tensor | None = None
-    attachment_targets: torch.Tensor | None = None
 
 
 @dataclass

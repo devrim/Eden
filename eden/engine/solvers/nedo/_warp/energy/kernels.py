@@ -3,7 +3,7 @@
 import warp as wp
 
 from eden.engine.solvers.nedo._warp.collision.body import triangle_closest_point
-from eden.engine.solvers.nedo._warp.collision.separators import separation_eps
+from eden.engine.solvers.nedo._warp.collision.dat import separation_eps
 from eden.engine.solvers.nedo._warp.energy.contact import contact_potential, friction_work
 
 wp.set_module_options({"enable_backward": False})
@@ -31,77 +31,17 @@ def stretching(
     mu: float,
     bulk: float,
     slope: float,
-    compute_values: bool,
-    compute_gradients: bool,
 ):
     f0, f1 = a * dm00 + b * dm10, a * dm01 + b * dm11
     cross = wp.cross(f0, f1)
     determinant = wp.dot(cross, cross)
     # Clamp J = sqrt(det) at 1e-10 and extend linearly in det below 1e-20 for C^1 continuity.
     ratio = wp.sqrt(wp.max(determinant, 1e-20))
-    value = 0.0
-    g1, g2 = wp.vec3(0.0), wp.vec3(0.0)
-    if compute_values:
-        invariant = wp.dot(f0, f0) + wp.dot(f1, f1)
-        density = 0.5 * mu * (invariant - 2.0 * ratio) + 0.5 * bulk * (ratio - 1.0) * (ratio - 1.0)
-        if determinant < 1e-20:
-            density += slope * (determinant - 1e-20)
-        value = area * density
-    if compute_gradients:
-        derivative = (bulk * (ratio - 1.0) - mu) / (2.0 * ratio)
-        if determinant < 1e-20:
-            derivative = slope
-        p0 = area * (mu * f0 + 2.0 * derivative * wp.cross(f1, cross))
-        p1 = area * (mu * f1 + 2.0 * derivative * wp.cross(cross, f0))
-        g1, g2 = p0 * dm00 + p1 * dm01, p0 * dm10 + p1 * dm11
-    return value, g1, g2
-
-
-@wp.func
-def normal_derivative(normal: wp.vec3, length: float, gradient: wp.vec3):
-    return (gradient - normal * wp.dot(normal, gradient)) / length
-
-
-@wp.func
-def bending(
-    x0: wp.vec3, x1: wp.vec3, x2: wp.vec3, x3: wp.vec3, weight: float, compute_values: bool, compute_gradients: bool
-):
-    a, b, c, d = x2 - x0, x3 - x0, x3 - x1, x2 - x1
-    first, second, edge = wp.cross(a, b), wp.cross(c, d), x3 - x2
-    al, bl, el = wp.length(first), wp.length(second), wp.length(edge)
-    value = 0.0
-    zero = wp.vec3(0.0)
-    gi, gj, gk, gl = zero, zero, zero, zero
-    if al >= 1e-6 and bl >= 1e-6 and el >= 1e-6:
-        n1, n2, tangent = first / al, second / bl, edge / el
-        cross = wp.cross(n1, n2)
-        cosine, sine = wp.dot(n1, n2), wp.dot(tangent, cross)
-        angle = wp.atan2(sine, cosine)
-        if compute_values:
-            value = 0.5 * weight * angle * angle
-        if compute_gradients:
-            scale = weight * angle / (cosine * cosine + sine * sine)
-            dc, ds = -sine * scale, cosine * scale
-            g1 = normal_derivative(n1, al, dc * n2 + ds * wp.cross(n2, tangent))
-            g2 = normal_derivative(n2, bl, dc * n1 + ds * wp.cross(tangent, n1))
-            ge = normal_derivative(tangent, el, ds * cross)
-            ga, gb, gc, gd = wp.cross(b, g1), wp.cross(g1, a), wp.cross(d, g2), wp.cross(g2, c)
-            gi, gj, gk, gl = -ga - gb, -gc - gd, ga + gd - ge, gb + gc + ge
-    return value, gi, gj, gk, gl
-
-
-@wp.kernel
-def weighted_gradients(
-    gradients: wp.array2d[wp.vec3], weights: wp.array2d[float], node_ids: wp.array[wp.int64], out: wp.array[wp.vec3]
-):
-    i = wp.tid()
-    row = wp.int32(0)
-    if node_ids.shape[0] > 0:
-        row = int(node_ids[i])
-    value = wp.vec3(0.0)
-    for term in range(gradients.shape[0]):
-        value += weights[row, term] * gradients[term, i]
-    out[i] = value
+    invariant = wp.dot(f0, f0) + wp.dot(f1, f1)
+    density = 0.5 * mu * (invariant - 2.0 * ratio) + 0.5 * bulk * (ratio - 1.0) * (ratio - 1.0)
+    if determinant < 1e-20:
+        density += slope * (determinant - 1e-20)
+    return area * density
 
 
 @wp.func
@@ -119,20 +59,16 @@ def _body_contact_terms(
 ):
     energy = wp.float32(0.0)
     work = wp.float32(0.0)
-    contact_gradient = wp.vec3(0.0)
-    slip_gradient = wp.vec3(0.0)
     for shape in range(points.shape[1]):
         normal = normals[i, shape]
         gap = wp.dot(x_i - points[i, shape], normal)
         value, load = contact_potential(gap, body_radius, body_stiffness)
         if load > 0.0:
             energy += value
-            contact_gradient -= load * normal
             relative = x_i - current_i - body_displacement[i, shape]
-            f_val, f_grad = friction_work(relative, normal, friction * load, epsilon)
+            f_val, _ = friction_work(relative, normal, friction * load, epsilon)
             work += f_val
-            slip_gradient += f_grad
-    return energy, work, contact_gradient, slip_gradient
+    return energy, work
 
 
 @wp.func
@@ -152,24 +88,16 @@ def vertex_energy(
     friction: float,
     epsilon: float,
     values: wp.array2d[float],
-    gradients: wp.array2d[wp.vec3],
-    compute_gradients: bool,
 ):
     displacement = x[i] - inertial[i]
     values[_INERTIA, i] = mass[i] * wp.dot(displacement, displacement) / (2.0 * dt * dt)
     values[_GRAVITY, i] = gravity * mass[i] * x[i][1]
-    if compute_gradients:
-        gradients[_INERTIA, i] = mass[i] * displacement / (dt * dt)
-        gradients[_GRAVITY, i] = wp.vec3(0.0, gravity * mass[i], 0.0)
     if points.shape[0] > 0:
-        energy, work, contact_grad, slip_grad = _body_contact_terms(
+        energy, work = _body_contact_terms(
             i, x[i], current[i], points, body_displacement, normals, body_radius, body_stiffness, friction, epsilon
         )
         values[_BODY_CONTACT, i] = energy
         values[_BODY_FRICTION, i] = work
-        if compute_gradients:
-            gradients[_BODY_CONTACT, i] = contact_grad
-            gradients[_BODY_FRICTION, i] = slip_grad
 
 
 @wp.func
@@ -183,11 +111,9 @@ def stretching_energy(
     bulk: float,
     slope: float,
     values: wp.array2d[float],
-    gradients: wp.array2d[wp.vec3],
-    compute_gradients: bool,
 ):
     i, j, k = faces[f, 0], faces[f, 1], faces[f, 2]
-    value, g1, g2 = stretching(
+    values[_STRETCHING, f] = stretching(
         x[j] - x[i],
         x[k] - x[i],
         dm[f, 0, 0],
@@ -198,34 +124,22 @@ def stretching_energy(
         mu,
         bulk,
         slope,
-        True,
-        compute_gradients,
     )
-    values[_STRETCHING, f] = value
-    if compute_gradients:
-        wp.atomic_add(gradients, _STRETCHING, i, -g1 - g2)
-        wp.atomic_add(gradients, _STRETCHING, j, g1)
-        wp.atomic_add(gradients, _STRETCHING, k, g2)
 
 
 @wp.func
 def bending_energy(
-    h: int,
-    x: wp.array[wp.vec3],
-    hinges: wp.array2d[wp.int32],
-    weight: wp.array[float],
-    values: wp.array2d[float],
-    gradients: wp.array2d[wp.vec3],
-    compute_gradients: bool,
+    h: int, x: wp.array[wp.vec3], hinges: wp.array2d[wp.int32], weight: wp.array[float], values: wp.array2d[float]
 ):
     i, j, k, l = hinges[h, 0], hinges[h, 1], hinges[h, 2], hinges[h, 3]
-    value, gi, gj, gk, gl = bending(x[i], x[j], x[k], x[l], weight[h], True, compute_gradients)
-    values[_BENDING, h] = value
-    if compute_gradients:
-        wp.atomic_add(gradients, _BENDING, i, gi)
-        wp.atomic_add(gradients, _BENDING, j, gj)
-        wp.atomic_add(gradients, _BENDING, k, gk)
-        wp.atomic_add(gradients, _BENDING, l, gl)
+    first = wp.cross(x[k] - x[i], x[l] - x[i])
+    second = wp.cross(x[l] - x[j], x[k] - x[j])
+    edge = x[l] - x[k]
+    al, bl, el = wp.length(first), wp.length(second), wp.length(edge)
+    if al >= 1e-6 and bl >= 1e-6 and el >= 1e-6:
+        n1, n2, tangent = first / al, second / bl, edge / el
+        angle = wp.atan2(wp.dot(tangent, wp.cross(n1, n2)), wp.dot(n1, n2))
+        values[_BENDING, h] = 0.5 * weight[h] * angle * angle
 
 
 @wp.func
@@ -357,15 +271,13 @@ def cloth_energy(
     epsilon: float,
     edge_epsilon: float,
     values: wp.array2d[float],
-    gradients: wp.array2d[wp.vec3],
-    compute_gradients: bool,
 ):
     hit, separation, ids, weights = _resolve_cloth_pair(
         pair, vertex_count, x, faces, edges, vertices, face_ids, first_edges, second_edges, radius, edge_epsilon
     )
     if not hit:
         return
-    active, value, work, contact_force, slip_gradient = _cloth_contact_terms(
+    active, value, work, _, _ = _cloth_contact_terms(
         separation, ids, weights, x, current, radius, stiffness, friction, epsilon
     )
     if not active:
@@ -374,10 +286,6 @@ def cloth_energy(
         return
     wp.atomic_add(values, _CLOTH_CONTACT, pair % values.shape[1], value)
     wp.atomic_add(values, _CLOTH_FRICTION, pair % values.shape[1], work)
-    if compute_gradients:
-        for corner in range(4):
-            wp.atomic_add(gradients, _CLOTH_CONTACT, ids[corner], weights[corner] * contact_force)
-            wp.atomic_add(gradients, _CLOTH_FRICTION, ids[corner], weights[corner] * slip_gradient)
 
 
 @wp.func_native(r"""
@@ -846,12 +754,12 @@ class EnergyTrajectory:
     body_k: float
     cloth_k: float
     values: wp.array2d[float]
-    gradients: wp.array2d[wp.vec3]
-    summed_gradient: wp.array[wp.vec3]
 
 
-@wp.func
-def trajectory_energy(index: int, t: EnergyTrajectory, gradients: bool):
+@wp.kernel(grid_stride=True)
+def physical_values(t: EnergyTrajectory):
+    """Energy diagnostics only. The solver computes cloth gradients in Quadrants."""
+    index = wp.tid()
     if index < t.x.shape[0]:
         vertex_energy(
             index,
@@ -869,13 +777,11 @@ def trajectory_energy(index: int, t: EnergyTrajectory, gradients: bool):
             t.body_friction,
             t.epsilon,
             t.values,
-            t.gradients,
-            gradients,
         )
     if index < t.faces.shape[0]:
-        stretching_energy(index, t.x, t.faces, t.dm, t.area, t.mu, t.bulk, t.slope, t.values, t.gradients, gradients)
+        stretching_energy(index, t.x, t.faces, t.dm, t.area, t.mu, t.bulk, t.slope, t.values)
     if index < t.hinges.shape[0]:
-        bending_energy(index, t.x, t.hinges, t.bending_weight, t.values, t.gradients, gradients)
+        bending_energy(index, t.x, t.hinges, t.bending_weight, t.values)
     if t.cloth_k != 0.0 and index < t.vertices.shape[0] + t.first_edges.shape[0]:
         cloth_energy(
             index,
@@ -894,175 +800,4 @@ def trajectory_energy(index: int, t: EnergyTrajectory, gradients: bool):
             t.epsilon,
             t.edge_epsilon,
             t.values,
-            t.gradients,
-            gradients,
         )
-
-
-@wp.func
-def trajectory_gradient(index: int, t: EnergyTrajectory):
-    if index < t.x.shape[0]:
-        total = t.mass[index] * (t.x[index] - t.inertial[index]) / (t.dt * t.dt)
-        total[1] += t.gravity * t.mass[index]
-        if t.points.shape[0] > 0:
-            _, _, contact_grad, slip_grad = _body_contact_terms(
-                index,
-                t.x[index],
-                t.current[index],
-                t.points,
-                t.body_displacement,
-                t.normals,
-                t.body_radius,
-                t.body_k,
-                t.body_friction,
-                t.epsilon,
-            )
-            total += contact_grad + slip_grad
-        wp.atomic_add(t.summed_gradient, index, total)
-    if index < t.faces.shape[0]:
-        i, j, k = t.faces[index, 0], t.faces[index, 1], t.faces[index, 2]
-        _, g1, g2 = stretching(
-            t.x[j] - t.x[i],
-            t.x[k] - t.x[i],
-            t.dm[index, 0, 0],
-            t.dm[index, 1, 0],
-            t.dm[index, 0, 1],
-            t.dm[index, 1, 1],
-            t.area[index],
-            t.mu,
-            t.bulk,
-            t.slope,
-            False,
-            True,
-        )
-        wp.atomic_add(t.summed_gradient, i, -g1 - g2)
-        wp.atomic_add(t.summed_gradient, j, g1)
-        wp.atomic_add(t.summed_gradient, k, g2)
-    if index < t.hinges.shape[0]:
-        h0, h1, h2, h3 = t.hinges[index, 0], t.hinges[index, 1], t.hinges[index, 2], t.hinges[index, 3]
-        _, gi, gj, gk, gl = bending(t.x[h0], t.x[h1], t.x[h2], t.x[h3], t.bending_weight[index], False, True)
-        wp.atomic_add(t.summed_gradient, h0, gi)
-        wp.atomic_add(t.summed_gradient, h1, gj)
-        wp.atomic_add(t.summed_gradient, h2, gk)
-        wp.atomic_add(t.summed_gradient, h3, gl)
-    if t.cloth_k != 0.0 and index < t.vertices.shape[0] + t.first_edges.shape[0]:
-        hit, separation, ids, weights = _resolve_cloth_pair(
-            index,
-            t.vertices.shape[0],
-            t.x,
-            t.faces,
-            t.edges,
-            t.vertices,
-            t.face_ids,
-            t.first_edges,
-            t.second_edges,
-            t.cloth_radius,
-            t.edge_epsilon,
-        )
-        if hit:
-            _scatter_contact_gradient(
-                separation,
-                ids,
-                weights,
-                t.x,
-                t.current,
-                t.cloth_radius,
-                t.cloth_k,
-                t.cloth_friction,
-                t.epsilon,
-                t.summed_gradient,
-            )
-
-
-@wp.func
-def trajectory_total_energy(index: int, t: EnergyTrajectory):
-    e_sum = wp.float32(0.0)
-    if index < t.x.shape[0]:
-        displacement = t.x[index] - t.inertial[index]
-        inv_dt2 = 1.0 / (t.dt * t.dt)
-        m = t.mass[index]
-        e_sum += 0.5 * m * wp.dot(displacement, displacement) * inv_dt2
-        e_sum += t.gravity * m * t.x[index][1]
-        total = m * displacement * inv_dt2
-        total[1] += t.gravity * m
-        if t.points.shape[0] > 0:
-            energy, work, contact_grad, slip_grad = _body_contact_terms(
-                index,
-                t.x[index],
-                t.current[index],
-                t.points,
-                t.body_displacement,
-                t.normals,
-                t.body_radius,
-                t.body_k,
-                t.body_friction,
-                t.epsilon,
-            )
-            e_sum += energy + work
-            total += contact_grad + slip_grad
-        wp.atomic_add(t.summed_gradient, index, total)
-    if index < t.faces.shape[0]:
-        i, j, k = t.faces[index, 0], t.faces[index, 1], t.faces[index, 2]
-        value, g1, g2 = stretching(
-            t.x[j] - t.x[i],
-            t.x[k] - t.x[i],
-            t.dm[index, 0, 0],
-            t.dm[index, 1, 0],
-            t.dm[index, 0, 1],
-            t.dm[index, 1, 1],
-            t.area[index],
-            t.mu,
-            t.bulk,
-            t.slope,
-            True,
-            True,
-        )
-        e_sum += value
-        wp.atomic_add(t.summed_gradient, i, -g1 - g2)
-        wp.atomic_add(t.summed_gradient, j, g1)
-        wp.atomic_add(t.summed_gradient, k, g2)
-    if index < t.hinges.shape[0]:
-        h0, h1, h2, h3 = t.hinges[index, 0], t.hinges[index, 1], t.hinges[index, 2], t.hinges[index, 3]
-        value, gi, gj, gk, gl = bending(t.x[h0], t.x[h1], t.x[h2], t.x[h3], t.bending_weight[index], True, True)
-        e_sum += value
-        wp.atomic_add(t.summed_gradient, h0, gi)
-        wp.atomic_add(t.summed_gradient, h1, gj)
-        wp.atomic_add(t.summed_gradient, h2, gk)
-        wp.atomic_add(t.summed_gradient, h3, gl)
-    if t.cloth_k != 0.0 and index < t.vertices.shape[0] + t.first_edges.shape[0]:
-        hit, separation, ids, weights = _resolve_cloth_pair(
-            index,
-            t.vertices.shape[0],
-            t.x,
-            t.faces,
-            t.edges,
-            t.vertices,
-            t.face_ids,
-            t.first_edges,
-            t.second_edges,
-            t.cloth_radius,
-            t.edge_epsilon,
-        )
-        if hit:
-            active, value, work, contact_force, slip_gradient = _cloth_contact_terms(
-                separation, ids, weights, t.x, t.current, t.cloth_radius, t.cloth_k, t.cloth_friction, t.epsilon
-            )
-            if active:
-                e_sum += value + work
-                force = contact_force + slip_gradient
-                for corner in range(4):
-                    wp.atomic_add(t.summed_gradient, ids[corner], weights[corner] * force)
-            elif not wp.isfinite(value):
-                e_sum += value
-    if e_sum != 0.0 or not wp.isfinite(e_sum):
-        wp.atomic_add(t.values, 0, index % t.values.shape[1], e_sum)
-
-
-@wp.kernel(grid_stride=True)
-def physical_values(t: EnergyTrajectory):
-    trajectory_energy(wp.tid(), t, False)
-
-
-@wp.kernel(grid_stride=True)
-def physical_energy(t: EnergyTrajectory):
-    trajectory_energy(wp.tid(), t, True)

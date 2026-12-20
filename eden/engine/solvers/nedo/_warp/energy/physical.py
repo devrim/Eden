@@ -2,7 +2,6 @@
 # Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
 import torch
 import warp as wp
-from torch.autograd.function import once_differentiable
 
 from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.config import SolverConfig
@@ -11,9 +10,7 @@ from eden.engine.solvers.nedo._warp.energy.kernels import (
     build_primitive_boxes,
     cloth_ee_gradient,
     cloth_vt_gradient,
-    physical_energy,
     physical_values,
-    weighted_gradients,
 )
 from eden.engine.solvers.nedo._warp.warp_utils import KernelLauncher, from_torch, warp_stream
 from eden.engine.solvers.nedo.garment_compat import launch_qd
@@ -41,44 +38,6 @@ def _stretching_coefficients(material):
     return bulk, slope
 
 
-def set_trajectory_state(trajectory, candidate, inertial, current, values, gradients, summed_gradient=None):
-    trajectory.x = from_torch(candidate, dtype=wp.vec3)
-    trajectory.inertial = from_torch(inertial, dtype=wp.vec3)
-    trajectory.current = from_torch(current, dtype=wp.vec3)
-    trajectory.values = from_torch(values)
-    trajectory.gradients = from_torch(gradients, dtype=wp.vec3)
-    if summed_gradient is not None:
-        trajectory.summed_gradient = from_torch(summed_gradient, dtype=wp.vec3)
-
-
-class EnergyTerms(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, candidate, values, gradients, node_ids):
-        ctx.save_for_backward(gradients, node_ids)
-        return values
-
-    @staticmethod
-    @once_differentiable
-    def backward(ctx, weights):
-        gradients, node_ids = ctx.saved_tensors
-        result = gradients.new_empty(gradients.shape[1:])
-        if node_ids is None:
-            node_ids = result.new_empty(0, dtype=torch.int64)
-        weights = weights.reshape(-1, gradients.shape[0])
-        with wp.ScopedStream(warp_stream(result.device), sync_enter=False, sync_exit=False):
-            wp.launch(
-                weighted_gradients,
-                len(result),
-                inputs=[
-                    from_torch(gradients, dtype=wp.vec3),
-                    from_torch(weights),
-                    from_torch(node_ids),
-                    from_torch(result, dtype=wp.vec3),
-                ],
-            )
-        return result, None, None, None
-
-
 class Energy:
     """Physical incremental potential and analytical gradients."""
 
@@ -92,12 +51,11 @@ class Energy:
         self.contact_launch_size = sm_count * 12 * 256
         if sm_count == 0:  # the CPU reports 0 SMs, which made the contact gradient launch empty
             self.contact_launch_size = 1 << 30
-        self.has_cloth_elasticity = True
 
         dev = model.rest.device
-        self._empty_grad_table = model.rest.new_empty((0, 0, 3))
+        self._empty_body_planes = model.rest.new_empty((0, 0, 3))
         self._empty_grad_1d = from_torch(model.rest.new_empty((0, 3)), dtype=wp.vec3)
-        self._empty_planes = from_torch(self._empty_grad_table, dtype=wp.vec3)
+        self._empty_planes = from_torch(self._empty_body_planes, dtype=wp.vec3)
         self._empty_indices = from_torch(model.faces.new_empty(0, dtype=torch.int32))
         self._empty_counts = from_torch(model.faces.new_empty(0, dtype=torch.int32))
         self._empty_hx = from_torch(torch.empty(0, dtype=torch.int32, device=dev))
@@ -159,7 +117,6 @@ class Energy:
         traj.mass, traj.faces, traj.dm, traj.area, traj.hinges, traj.bending_weight, traj.edges = self.static
         traj.points, traj.body_displacement, traj.normals = self._body_arrays(contact)
         traj.vertices, traj.face_ids, traj.first_edges, traj.second_edges = self._pair_arrays(pairs)
-        traj.summed_gradient = self._empty_grad_1d
         traj.dt = config.dt
         traj.epsilon = config.friction_eps * config.dt
         traj.gravity = config.gravity
@@ -177,36 +134,56 @@ class Energy:
         return traj
 
     @torch.no_grad()
-    def _evaluate(
-        self,
-        candidate,
-        inertial,
-        current,
-        body_contact=None,
-        *,
-        cloth_pairs,
-        cloth_stiffness=None,
-        body_stiffness=None,
-        compute_gradients=True,
+    def evaluate(
+        self, candidate, inertial, current, body_contact=None, *, cloth_pairs, cloth_stiffness=None, body_stiffness=None
     ):
         traj = self.build_trajectory(body_contact, cloth_pairs, body_stiffness, cloth_stiffness)
-        values = candidate.new_zeros((8, self.bins))
-        if compute_gradients:
-            gradients = candidate.new_zeros((8, len(candidate), 3))
-        else:
-            gradients = self._empty_grad_table
-        set_trajectory_state(traj, candidate, inertial, current, values, gradients)
-        kernel = physical_energy if compute_gradients else physical_values
+        values = candidate.new_zeros((len(TERM_NAMES), self.bins))
+        traj.x = from_torch(candidate, dtype=wp.vec3)
+        traj.inertial = from_torch(inertial, dtype=wp.vec3)
+        traj.current = from_torch(current, dtype=wp.vec3)
+        traj.values = from_torch(values)
         with wp.ScopedStream(warp_stream(candidate.device), sync_enter=False, sync_exit=False):
-            self.launcher.launch(kernel, traj.count, [traj], device=str(candidate.device))
-        return values.sum(1), gradients
+            self.launcher.launch(physical_values, traj.count, [traj], device=str(candidate.device))
+        totals = values.sum(1)
+        return totals.sum(), dict(zip(TERM_NAMES, totals.unbind(), strict=True))
 
-    def evaluate(self, candidate, *args, **kwargs):
-        differentiate = torch.is_grad_enabled() and candidate.requires_grad
-        values, gradients = self._evaluate(candidate, *args, compute_gradients=differentiate, **kwargs)
-        if differentiate:
-            values = EnergyTerms.apply(candidate, values, gradients, None)
-        return values.sum(), dict(zip(TERM_NAMES, values.unbind()))
+    def cloth_gradient(self, candidate, inertial, current, gradient, drift_stats, body_contact=None, body_k=0.0):
+        """Initialize cloth gradients before stitches and pair contact contributions."""
+        config, material = self.model.config, self.model.material
+        mass, faces, dm, area, hinges, bending_weight, _ = self._static_tensors
+        body = (
+            [self._empty_body_planes] * 3
+            if body_contact is None
+            else [body_contact.collision_points, body_contact.collision_displacement, body_contact.collision_normals]
+        )
+        launch_qd(
+            garment.vertex,
+            len(candidate),
+            [
+                candidate,
+                inertial,
+                current,
+                mass,
+                config.dt,
+                config.gravity,
+                *body,
+                config.body_contact_radius,
+                body_k,
+                material.friction,
+                config.friction_eps * config.dt,
+                gradient,
+                drift_stats,
+            ],
+        )
+        count = max(len(faces), len(hinges))
+        if count:
+            bulk, slope = _stretching_coefficients(material)
+            launch_qd(
+                garment.elastic,
+                count,
+                [candidate, faces, dm, area, hinges, bending_weight, material.tri_ke, bulk, slope, gradient],
+            )
 
     @torch.no_grad()
     def gradient(
@@ -233,49 +210,13 @@ class Energy:
             cloth_friction = material.cloth_friction
 
         gradient = torch.empty_like(candidate)
-        mass, faces, dm, area, hinges, bending_weight, edges = self.static
+        _, faces, _, _, _, _, edges = self.static
         x = (candidate, wp.vec3)
-        inertia = (inertial, wp.vec3)
         previous = (current, wp.vec3)
         grad_arg = (gradient, wp.vec3)
-        if body_contact is None:
-            body = [self._empty_planes, self._empty_planes, self._empty_planes]
-        else:
-            body = [
-                (body_contact.collision_points, wp.vec3),
-                (body_contact.collision_displacement, wp.vec3),
-                (body_contact.collision_normals, wp.vec3),
-            ]
         epsilon = config.friction_eps * config.dt
-        bulk, slope = _stretching_coefficients(material)
-
+        self.cloth_gradient(candidate, inertial, current, gradient, self._drift_stats, body_contact, body_k)
         with wp.ScopedStream(warp_stream(candidate.device), sync_enter=False, sync_exit=False):
-            launch_qd(
-                garment.vertex,
-                len(candidate),
-                [
-                    x,
-                    inertia,
-                    previous,
-                    mass,
-                    config.dt,
-                    config.gravity,
-                    *body,
-                    config.body_contact_radius,
-                    body_k,
-                    material.friction,
-                    epsilon,
-                    grad_arg,
-                    self._drift_stats_wp,
-                ],
-            )
-            elastic_count = max(len(model.faces), len(model.bending_indices)) if self.has_cloth_elasticity else 0
-            if elastic_count:
-                launch_qd(
-                    garment.elastic,
-                    elastic_count,
-                    [x, faces, dm, area, hinges, bending_weight, material.tri_ke, bulk, slope, grad_arg],
-                )
             if cloth_pairs is not None and cloth_k != 0.0:
                 counts = self._empty_counts if pair_counts is None else pair_counts
                 vt_cap = len(cloth_pairs.vertex_ids)

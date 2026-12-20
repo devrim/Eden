@@ -21,8 +21,8 @@ def runtime(request):
 @pytest.mark.parametrize("runtime", [gs.cpu], indirect=True)
 def test_overflow_latches_across_steps(runtime):
     wp = pytest.importorskip("warp")
+    from eden.engine.solvers.nedo._warp.solver.recorded import _begin
     from eden.engine.solvers.nedo.garment_kernels import snapshot
-    from eden.engine.solvers.nedo.warp_garment import _begin
 
     status = wp.zeros(8, dtype=wp.int32, device="cpu")
     x = wp.ones(2, dtype=wp.vec3, device="cpu")
@@ -57,10 +57,11 @@ def test_overflow_latches_across_steps(runtime):
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_warp_dat_matches_unfused(runtime):
     wp = pytest.importorskip("warp")
-    from eden.engine.solvers.nedo._warp.collision.dat import DAT
+    from eden.engine.solvers.nedo._warp.collision.dat import DATWorkspace
     from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
     from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
     from eden.engine.solvers.nedo.collision.warp_dat import GarmentDAT
+    from tests.engine.solvers.nedo.validation.unfused_contacts import UnfusedDAT
 
     def ids(values):
         return torch.tensor(values, device="cuda", dtype=torch.int32)
@@ -73,8 +74,8 @@ def test_warp_dat_matches_unfused(runtime):
     model = SimpleNamespace(rest=x, faces=ids([[0, 1, 2]]), edges=ids([[0, 1], [4, 5]]))
     pairs = ContactPairs(ids([3] * 257), ids([0] * 257), ids([0] * 257), ids([1] * 257), ids([257] * 32), 0.02)
     snapshot = ContactSnapshot(x.clone(), pairs)
-    baseline = DAT(model)
-    fused = GarmentDAT(DAT(model), pairs)
+    baseline = UnfusedDAT(DATWorkspace(model), pairs)
+    fused = GarmentDAT(DATWorkspace(model), pairs)
     proposed = x.clone()
     proposed[3:, 2] = -0.003
     with wp.ScopedStream(stream_from_torch(torch.cuda.current_stream())):
@@ -84,8 +85,15 @@ def test_warp_dat_matches_unfused(runtime):
             actual = fused.project(snapshot, proposed, x, pair_counts=sizes)
             torch.testing.assert_close(actual.positions, expected.positions, atol=1e-7, rtol=0)
             torch.testing.assert_close(actual.needs_refresh, expected.needs_refresh)
-            if any(counts):
-                assert not torch.equal(actual.positions, proposed)
+            # Both schedules share clipping. Check the pre-cleanup projection
+            # independently for mixed, VT-only, EE-only and empty contact sets.
+            reference = proposed.clone()
+            if counts[0]:
+                reference[3, 2] = 0.00019335
+            if counts[1]:
+                reference[4:, 2] = 0.00019335
+            torch.testing.assert_close(actual.positions, reference, atol=1e-7, rtol=0)
+            assert actual.needs_refresh.item() == 0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Scatter requires CUDA block synchronization")

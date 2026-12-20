@@ -1,4 +1,4 @@
-"""Compare CUDA contact operators on identical poses from an recorded rollout.
+"""Compare CUDA contact operators on identical poses from a recorded rollout.
 
 The forward displacement is the secant over a saved frame divided by its
 step count. This deliberately stresses the projector with larger motions
@@ -15,16 +15,51 @@ import numpy as np
 import torch
 import warp as wp
 
-from eden.engine.solvers.nedo._warp.solver.deformable_body import _DeformableBodyGraph
-from eden.engine.solvers.nedo._warp.solver.graph import IterationGraph
+from eden.engine.solvers.nedo._warp.collision.counting import _k_bucket_prefix
 from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
+from eden.engine.solvers.nedo.garment_compat import capture_bindings
 from eden.engine.solvers.nedo.standalone import _morton_order, load_example
+from tests.engine.solvers.nedo.validation.unfused_contacts import UnfusedDAT
+
+
+@wp.kernel(enable_backward=False)
+def _publish(summary: wp.array[wp.int64], vt: int, ee: int, rows_v: int, rows_e: int, status: wp.array[int]):
+    fits = summary[0] <= wp.int64(vt) and summary[2] <= wp.int64(ee)
+    fits = fits and summary[1] <= wp.int64(rows_v) and summary[3] <= wp.int64(rows_e)
+    status[1] = wp.int32(not fits)
+    status[4] = wp.int32(summary[0]) if fits else 0
+    status[5] = wp.int32(summary[2]) if fits else 0
+
+
+def _unfused_refresh(graph, x):
+    engine = graph.engine
+    summary = engine.run(x)
+    wp.launch(
+        _publish,
+        1,
+        inputs=[
+            wp.from_torch(summary),
+            len(graph.pairs.vertex_ids),
+            len(graph.pairs.edge_a),
+            engine.vt_cap,
+            engine.ee_cap,
+            graph.status_wp,
+        ],
+    )
+    graph.snapshot.reference.copy_(x)
+    wp.launch(
+        _k_bucket_prefix,
+        1,
+        block_dim=32,
+        inputs=[wp.from_torch(engine.scalars), wp.from_torch(engine.bcur), wp.from_torch(graph.bucket_ends)],
+    )
+    engine.scatter(graph.pairs.tensors(), status=graph.status)
 
 
 def _time_us(launch, stream, warp_stream):
     launch()
     capture = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(capture, stream=stream):
+    with capture_bindings() as bindings, torch.cuda.graph(capture, stream=stream):
         wp.capture_begin(stream=warp_stream, external=True)
         try:
             launch()
@@ -43,7 +78,7 @@ def _time_us(launch, stream, warp_stream):
         end.record()
         end.synchronize()
         samples.append(start.elapsed_time(end) * 1000 / repeats)
-    del warp_graph
+    del warp_graph, bindings
     return float(np.median(samples))
 
 
@@ -60,7 +95,7 @@ def benchmark(args):
     scene, _, motion = simulation.build(args.weights, warp_contacts=True)
     solver, owner, graph = motion.warp.operators, motion.warp.owner, motion.warp.graph
     projector = owner.joint.dat if owner else solver.dat
-    base = _DeformableBodyGraph if owner else IterationGraph
+    unfused = UnfusedDAT(projector.workspace, graph.pairs)
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     ws = stream_from_torch(stream)
@@ -85,7 +120,7 @@ def benchmark(args):
         for i in sorted({1, len(steps) // 2, len(steps) - 2}):
             x.copy_(pose(i))
             y = torch.lerp(x, pose(i + 1), 1.0 / int(steps[i + 1] - steps[i]))
-            ref_detect = _time_us(lambda: base.refresh(graph), stream, ws)
+            ref_detect = _time_us(lambda: _unfused_refresh(graph, x), stream, ws)
             if graph.status[1].item():
                 raise RuntimeError("Reference detector exceeded capacity.")
             expected = _pairs(graph)
@@ -100,7 +135,7 @@ def benchmark(args):
                     graph.snapshot, proposal, x, pair_counts=graph.pair_counts, positions_out=out, refresh_out=flag
                 )
 
-            ref_time = _time_us(lambda: project(projector.workspace), stream, ws)
+            ref_time = _time_us(lambda: project(unfused), stream, ws)
             projected, refresh = out.clone(), flag.clone()
             elapsed = _time_us(lambda: project(projector), stream, ws)
             torch.testing.assert_close(refresh, flag)

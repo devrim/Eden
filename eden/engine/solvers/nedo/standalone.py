@@ -554,6 +554,25 @@ def rollout(example, weights, output, steps=None, *, morton=False, multi_step=Fa
             gs.logger.warning(f"Contact overflow at step {step}. Replaying from step zero with {action}.")
 
 
+def _save_rollout(output, example, saved, positions, bodies, faces, body_faces, result, **extra):
+    """Serialize both solver paths with identical mesh, timing and metadata conventions."""
+    np.savez(
+        output / "rollout.npz",
+        positions=positions,
+        body_positions=bodies,
+        faces=faces,
+        body_faces=body_faces,
+        component_id=example.components,
+        saved_steps=saved,
+        times=saved * example.dt,
+        dt=example.dt * example.plan["save_stride"],
+        metadata_json=json.dumps(result),
+        **extra,
+    )
+    (output / "plan.yaml").write_text(yaml.safe_dump(example.plan))
+    (output / "result.json").write_text(json.dumps(result, indent=2))
+
+
 def _rollout(example, weights, output, steps, morton, multi_step, compact, overrides, retries):
     count = example.steps if steps is None else steps
     if not 0 <= count <= example.steps:
@@ -598,7 +617,10 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
         simulation, inverse = _morton_order(example)
         scene, _, motion = simulation.build(weights, warp_contacts=True, **overrides)
         try:
-            return run(scene, motion, example, inverse, weights, output, count, saved)
+            positions, bodies, result = run(scene, motion, example, inverse, weights, output, count, saved)
+            return _save_rollout(
+                output, example, saved, positions, bodies, example.mesh.faces, example.body_faces, result
+            )
         finally:
             scene.destroy()
     simulation, inverse = _morton_order(example) if morton else (example, None)
@@ -776,21 +798,17 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                     "checkpoint": str(weights),
                     "iterations": scene.nedo_solver.options.iterations,
                 }
-                np.savez(
-                    output / "rollout.npz",
-                    positions=positions[:recorded],
-                    body_positions=bodies[:recorded],
-                    faces=faces,
-                    body_faces=body_faces,
-                    component_id=example.components,
-                    saved_steps=saved[:recorded],
-                    times=saved[:recorded] * example.dt,
-                    dt=example.dt * stride,
-                    metadata_json=json.dumps(result),
+                _save_rollout(
+                    output,
+                    example,
+                    saved[:recorded],
+                    positions[:recorded],
+                    bodies[:recorded],
+                    faces,
+                    body_faces,
+                    result,
                     **extra,
                 )
-                (output / "plan.yaml").write_text(yaml.safe_dump(example.plan))
-                (output / "result.json").write_text(json.dumps(result, indent=2))
     finally:
         scene.destroy()
 

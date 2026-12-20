@@ -181,13 +181,13 @@ for scene in two-layers basketball; do
 done
 ```
 
-To test contact kernels on identical poses, supply a reference recording. The script checks sorted pairs, projection flags and coordinates against Eden's unfused operators. It reports median CUDA timings in microseconds with unfused first. The motion estimate uses displacement between adjacent saved frames divided by the number of steps. Measure end-to-end throughput on the full simulations.
+To test contact kernels on identical poses, supply a reference recording. The script checks sorted pairs, refresh flags and projected coordinates with fused and separate launches for snapshot updates, bounds and pair filtering. Both schedules use the same Quadrants clipping and truncation kernels. Use the arithmetic tests in `test_qd_clip.py` to check clipping independently. The benchmark reports median CUDA timings in microseconds with unfused first. The motion estimate uses displacement between adjacent saved frames divided by the number of steps. Measure end-to-end throughput on the full simulations.
 
 ```bash
 uv run --extra nedo-warp python -m tests.engine.solvers.nedo.validation.benchmark_warp_contacts \
     --config data/examples/configs/basketball.yaml \
     --weights data/checkpoints/2026-12-05.pt \
-    --reference outputs/basketball-original/rollout.npz
+    --reference outputs/basketball-warp/rollout.npz
 ```
 
 ### Native options

@@ -8,181 +8,23 @@ from pathlib import Path
 import numpy as np
 import torch
 import warp as wp
-import yaml
 from genesis.utils.misc import qd_to_torch
 
-from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.config import Material, PhysicsConfig, SolverConfig
-from eden.engine.solvers.nedo._warp.energy import StitchEnergy, scalar_terms
+from eden.engine.solvers.nedo._warp.energy import StitchEnergy
 from eden.engine.solvers.nedo._warp.model import ModelBuilder
 from eden.engine.solvers.nedo._warp.nn.network import LearnedOptimizer
 from eden.engine.solvers.nedo._warp.solver.deformable_body import (
     DeformableBody,
     DeformableBodyConfig,
-    _DeformableBodyGraph,
+    DeformableBodyGraph,
 )
 from eden.engine.solvers.nedo._warp.solver.graph import IterationGraph
+from eden.engine.solvers.nedo._warp.solver.recorded import OVERFLOW
 from eden.engine.solvers.nedo._warp.solver.solver import ClothOperators
 from eden.engine.solvers.nedo._warp.state import Control, State
 from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
 from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
-from eden.engine.solvers.nedo.collision.warp_dat import GarmentDAT
-from eden.engine.solvers.nedo.garment_compat import capture_bindings, launch_qd
-
-
-@wp.kernel(enable_backward=False)
-def _begin(status: wp.array[int], limit: int):
-    status[0] = 0
-    status[1] = 0
-    status[2] = limit
-    status[3] = 0
-
-
-class _RecordedGraph:
-    """Use NeDO's gradient and learned-update operators with a fixed CUDA schedule."""
-
-    def refresh(self):
-        engine = self.query.counting
-        x = self.x_curr if self.joint else self.state.candidate
-        summary = engine.run(x)
-        v, f, a, b = self.pairs.tensors()
-        # One launch publishes the pair lengths, computes the distance-bin
-        # offsets and records the exact positions used by the counting grid.
-        launch_qd(
-            garment.snapshot,
-            len(x),
-            [
-                x,
-                self.snapshot.reference,
-                summary,
-                len(v),
-                len(a),
-                engine.vt_cap,
-                engine.ee_cap,
-                self.status,
-                engine.scalars,
-                engine.bcur,
-                self.bucket_ends,
-            ],
-        )
-        launch_qd(
-            garment.scatter,
-            engine.narrow_threads,
-            [
-                1,
-                self.status,
-                0,
-                0,
-                engine.bcur,
-                engine.vt_osrc,
-                engine.vt_odst,
-                engine.ee_osrc,
-                engine.ee_odst,
-                v,
-                f,
-                a,
-                b,
-                engine._empty_i32,
-                0,
-            ],
-        )
-
-    def _capture_graph(self, *args):
-        if not self.prepare_in_graph or self.query.counting is None:
-            raise ValueError("Warp garments require graph-compatible counting contact.")
-        contact = self.owner.joint if self.joint else self.solver
-        contact.dat = GarmentDAT(contact.dat, self.pairs)
-        self.load(*args)
-        stream = torch.cuda.Stream(device=self.status.device)
-        stream.wait_stream(torch.cuda.current_stream())
-        ws = stream_from_torch(stream)
-        with torch.cuda.stream(stream), wp.ScopedStream(ws, sync_enter=False, sync_exit=False):
-            if not self.joint:
-                self.refit_body()
-            self.prepare()
-            if self.joint or self.pred_target is not None:
-                self._predictor_step()
-            self.iteration()
-            self.refresh()
-            self._launch_finish()
-            wp.launch(_begin, 1, inputs=[self.status_wp, self.solver.config.iterations])
-        torch.cuda.current_stream().wait_stream(stream)
-        self.pool = torch.cuda.MemPool()
-        self.graph = torch.cuda.CUDAGraph()
-        with (
-            capture_bindings() as bindings,
-            torch.cuda.graph(self.graph, stream=stream),
-            torch.cuda.use_mem_pool(self.pool),
-            wp.ScopedStream(ws, sync_enter=False, sync_exit=False),
-        ):
-            wp.capture_begin(stream=ws, external=True)
-            try:
-                n = self.solver.config.iterations
-                wp.launch(_begin, 1, inputs=[self.status_wp, n])
-                if not self.joint:
-                    self.refit_body()
-                self.prepare()
-                for _ in range(n):
-                    self.iteration()
-                self._launch_finish()
-            finally:
-                self.wp_graph = wp.capture_end(stream=ws)
-        self._qd_bindings = bindings
-        self.snapshot_source = None
-        self.status.zero_()
-        self.load(*args)
-        self.finish_flag.fill_(1)
-        self.detections = 0
-
-    def advance(self, control, measure):
-        self.load_controls(control)
-        if measure and not self.joint:
-            self.finish_flag.zero_()
-        self.graph.replay()
-        if measure and not self.joint:
-            self.finish_flag.fill_(1)
-
-    def check(self):
-        self.last_status = self.status.tolist()
-        if self.last_status[6] or self.last_status[1] or self.last_status[0] != self.solver.config.iterations:
-            raise RuntimeError(f"Incomplete Warp contact step or capacity exceeded. Status {self.last_status}")
-
-
-class _Prescribed(_RecordedGraph, IterationGraph):
-    joint = False
-
-    def read(self, control, measure):
-        terms = {}
-        if measure:
-            # Energies use the previous position, so complete the velocity
-            # update only after the diagnostic pass on these frames.
-            s = self.state
-            _, energies = self.energy.evaluate(
-                s.candidate,
-                s.inertial,
-                s.positions,
-                self.body,
-                cloth_pairs=self.active_pairs(),
-                body_stiffness=None,
-                cloth_stiffness=None,
-            )
-            terms = scalar_terms(energies)
-            with wp.ScopedStream(stream_from_torch(torch.cuda.current_stream())):
-                self._launch_finish()
-        return self.state.positions, control.body_next, terms
-
-
-class _Coupled(_RecordedGraph, _DeformableBodyGraph):
-    joint = True
-
-    def read(self, control, measure):
-        owner = self.owner
-        owner.body_surf.copy_(self.x_prev[owner.nv :])
-        owner._sync_full_positions(control.body_next)
-        if measure:
-            owner._compute_metrics(control.body_current, control.body_next, self.last_status[7] - self.detections)
-        self.detections = self.last_status[7]
-        return self.cloth_prev, owner.positions, {}
 
 
 def _build(model_data, start_positions, body_faces, garment, plan, options, control):
@@ -197,14 +39,14 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
         edge_eps=options.edge_parallel_epsilon,
         filter_rings=options.topological_contact_filter_threshold,
     )
-    if plan.get("deformable_body") is not None and plan["deformable_body"] is not False:
+    coupled = plan.get("deformable_body") is not None and plan["deformable_body"] is not False
+    if coupled:
         # A joint query also sees cloth against the body. Reserve roughly
         # twice the counting grid's per-vertex allowance before capture.
         vertices = len(start_positions) + len(control.body_current)
         reserve = 1 << (128 * vertices - 1).bit_length()
         vt, ee = cfg.grid_row_reserve or (0, 0)
         cfg = replace(cfg, grid_row_reserve=(max(vt, reserve), max(ee, 2 * reserve)))
-    tensors = garment
 
     def tensor(value, dtype=torch.float32):
         return torch.as_tensor(np.array(value, copy=True), dtype=dtype, device=device)
@@ -212,8 +54,8 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
     checkpoint = load_standalone_checkpoint(options.checkpoint)
     network = LearnedOptimizer(initial_scale=checkpoint.settings["initial_scale"]).to(device).eval()
     network.load_state_dict(checkpoint.state)
-    stitches = tensor(tensors.get("stitch_indices", np.empty((0, 3))), torch.long)
-    ratios = tensor(tensors.get("stitch_ratio", []))
+    stitches = tensor(garment.get("stitch_indices", np.empty((0, 3))), torch.long)
+    ratios = tensor(garment.get("stitch_ratio", []))
     model = ModelBuilder(
         tensor(model_data.particle_q), tensor(model_data.tri_indices, torch.long), stitches=(stitches, ratios)
     ).build(Material(**plan["material"]), PhysicsConfig(**plan["physics"]), filter_rings=cfg.filter_rings)
@@ -232,16 +74,16 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
     attachments = None
     stiffness = plan.get("attachment_stiffness", 0.0)
     if len(stitches) or stiffness:
-        ids = tensor(tensors["cloth_vertex_ids"] if stiffness else [], torch.long)
+        ids = tensor(garment["cloth_vertex_ids"] if stiffness else [], torch.long)
         solver.energy = StitchEnergy(solver.energy, stitches, ratios, plan.get("stitch_stiffness", 0.0), ids, stiffness)
         if stiffness:
             attachments = (
-                tensor(tensors["body_vertex_ids"], torch.long),
-                tensor(tensors["barycentric"]),
-                tensor(tensors["local_offset"]),
+                tensor(garment["body_vertex_ids"], torch.long),
+                tensor(garment["barycentric"]),
+                tensor(garment["local_offset"]),
             )
     owner = None
-    if plan.get("deformable_body") is not None and plan["deformable_body"] is not False:
+    if coupled:
         owner = DeformableBody(
             solver,
             control.body_current,
@@ -249,17 +91,17 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
             DeformableBodyConfig(**plan["deformable_body"]),
             attachments=attachments,
         )
-        if attachments and owner._att_surf_ids_wp is None:
+        if attachments and owner._att_surf_ids is None:
             raise ValueError("Attachments require active body triangles.")
         owner.body_history = network.initial_history(owner.body_surf[None])
         owner.joint.detect(owner.joint.pack(start, owner.body_surf))
-        graph = _Coupled(owner, state, control)
+        graph = DeformableBodyGraph(owner, state, control)
     else:
         if attachments:
             raise ValueError("Warp attachments require a deformable body.")
         state.collision_snapshot = solver.detect(start)
         state.body_contact = solver.body_query.allocate_planes(len(start), device)
-        graph = _Prescribed(solver, state, control, body_stiffness=None, cloth_stiffness=None)
+        graph = IterationGraph(solver, state, control)
     return solver, owner, graph
 
 
@@ -338,10 +180,10 @@ class WarpMotion:
         else:
             g.state.candidate.copy_(self.position)
             g.body_prev_faces.fill_(-1)
-        g.status[6].zero_()
+        g.status[OVERFLOW].zero_()
         with wp.ScopedStream(stream_from_torch(torch.cuda.current_stream())):
             g.refresh()
-        if g.status[6].item():
+        if g.status[OVERFLOW].item():
             raise RuntimeError("Warp contact capacity exceeded after particle repositioning.")
 
     @torch.no_grad()
@@ -455,17 +297,4 @@ def run(scene, motion, example, inverse, weights, output, count, saved):
         "dat": True,
         "reuse_contacts": True,
     }
-    np.savez(
-        output / "rollout.npz",
-        positions=positions,
-        body_positions=bodies,
-        faces=example.mesh.faces,
-        body_faces=example.body_faces,
-        component_id=example.components,
-        saved_steps=saved,
-        times=saved * example.dt,
-        dt=example.dt * example.plan["save_stride"],
-        metadata_json=json.dumps(result),
-    )
-    (output / "plan.yaml").write_text(yaml.safe_dump(example.plan))
-    (output / "result.json").write_text(json.dumps(result, indent=2))
+    return positions, bodies, result

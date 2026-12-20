@@ -7,11 +7,9 @@ from dataclasses import dataclass, replace
 from weakref import proxy
 
 import torch
-import triton
 import warp as wp
 
 from eden.engine.solvers.nedo import garment_kernels as garment
-from eden.engine.solvers.nedo._warp.collision import GridQuery
 from eden.engine.solvers.nedo._warp.collision.joint import BodyDAT, JointBodyConfig
 from eden.engine.solvers.nedo._warp.collision.topology import mesh_topology
 from eden.engine.solvers.nedo._warp.energy import StitchEnergy
@@ -22,20 +20,23 @@ from eden.engine.solvers.nedo._warp.energy.kernels import (
     combined_ee_gradient,
     combined_vt_gradient,
 )
-from eden.engine.solvers.nedo._warp.energy.physical import _stretching_coefficients
 from eden.engine.solvers.nedo._warp.nn.fused import FusedOptimizer
 from eden.engine.solvers.nedo._warp.nn.network import MeshGraph
-from eden.engine.solvers.nedo._warp.solver.solver import _INIT_MODES
-from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot, History
+from eden.engine.solvers.nedo._warp.state import History
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch
 from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 wp.set_module_options({"enable_backward": False})
 
-# Status buffer layout (slots 4 & 5 match CountingEngine._scatter_bucketed_impl).
-_ITER, _REFRESH, _UPDATED = wp.constant(0), wp.constant(1), wp.constant(3)
-_VT_COUNT, _EE_COUNT, _OVERFLOW, _DETECTIONS = wp.constant(4), wp.constant(5), wp.constant(6), wp.constant(7)
-_STATUS_SIZE = 8
+from eden.engine.solvers.nedo._warp.solver.recorded import (
+    DETECTIONS,
+    ITER,
+    REFRESH,
+    UPDATED,
+    RecordedGraph,
+    _predictor_advance,
+    _predictor_init,
+)
 
 
 @wp.kernel(enable_backward=False)
@@ -52,57 +53,6 @@ def _body_laplacian_gradient(
     d = k_lap * ((x_curr[nv + u] - body_target[u]) - (x_curr[nv + v] - body_target[v]))
     wp.atomic_add(grad, nv + u, d)
     wp.atomic_add(grad, nv + v, -d)
-
-
-@wp.kernel(enable_backward=False)
-def _apply_pins(x_prop: wp.array[wp.vec3], pin_indices: wp.array[wp.int64], pin_targets: wp.array[wp.vec3]):
-    i = wp.tid()
-    x_prop[pin_indices[i]] = pin_targets[i]
-
-
-@wp.kernel(enable_backward=False)
-def _check_capacity(
-    summary: wp.array[wp.int64],
-    vt_cap: int,
-    ee_cap: int,
-    vt_rows: int,
-    ee_rows: int,
-    vt_unbounded: bool,
-    ee_unbounded: bool,
-    safe: wp.array[int],
-    status: wp.array[int],
-    condition: wp.array[int],
-):
-    vt_total, vt_max, ee_total, ee_max = summary[0], summary[1], summary[2], summary[3]
-    fits = (
-        vt_total <= wp.int64(vt_cap)
-        and ee_total <= wp.int64(ee_cap)
-        and (not vt_unbounded or vt_max <= wp.int64(vt_rows))
-        and (not ee_unbounded or ee_max <= wp.int64(ee_rows))
-    )
-    safe[0] = wp.int32(fits)
-    if not fits:
-        status[_REFRESH] = 1
-        condition[0] = 0
-        return
-    status[_UPDATED] = 1
-    status[_VT_COUNT] = wp.int32(vt_total)
-    status[_EE_COUNT] = wp.int32(ee_total)
-    status[_DETECTIONS] += 1
-
-
-@wp.kernel(enable_backward=False)
-def _predictor_init(
-    refresh: wp.array[int], remaining: wp.array[int], status: wp.array[int], cond: wp.array[int], max_extra: int
-):
-    remaining[0] = max_extra
-    cond[0] = wp.int32(refresh[0] != 0 and max_extra > 0 and status[_REFRESH] == 0)
-
-
-@wp.kernel(enable_backward=False)
-def _predictor_advance(refresh: wp.array[int], remaining: wp.array[int], status: wp.array[int], cond: wp.array[int]):
-    remaining[0] -= 1
-    cond[0] = wp.int32(refresh[0] != 0 and remaining[0] > 0 and status[_REFRESH] == 0)
 
 
 @dataclass(frozen=True)
@@ -124,16 +74,27 @@ class DeformableBodyConfig:
             raise ValueError(f"query_radius_scale must be positive, got {self.query_radius_scale}")
 
 
-class _DeformableBodyGraph:
-    """Resident multi-step CUDA Graph backed by CountingEngine + FP16 bucketed DAT/contact."""
+class DeformableBodyGraph(RecordedGraph):
+    """Joint cloth and deformable body graph."""
+
+    joint = True
+
+    def read(self, control, measure):
+        owner = self.owner
+        owner.body_surf.copy_(self.x_prev[owner.nv :])
+        owner._sync_full_positions(control.body_next)
+        if measure:
+            owner._compute_metrics(
+                control.body_current, control.body_next, self.last_status[DETECTIONS] - self.detections
+            )
+        self.detections = self.last_status[DETECTIONS]
+        return self.cloth_prev, owner.positions, {}
 
     def __init__(self, owner: "DeformableBody", state, control):
         self.owner = proxy(owner)
         self.solver = proxy(owner.solver)
         self.cloth_net = owner.solver.inference_network()
         self.body_net = owner.body_net
-        self.resident = None
-        self.last_status = [0] * _STATUS_SIZE
         self._init_state(owner, state, control)
         self._init_contact_buffers(owner)
         self._capture_graph(owner, state, control)
@@ -158,113 +119,32 @@ class _DeformableBodyGraph:
         self.cloth_history, self.body_history = state.history.clone(), owner.body_history.clone()
         self.body_curr_target = torch.empty((n_surf, 3), dtype=torch.float32, device=dev)
         self.body_next_target = torch.empty((n_surf, 3), dtype=torch.float32, device=dev)
-        self.pin_targets = None if control.pin_targets is None else control.pin_targets.clone()
         self.body_dm = torch.empty((len(owner.surf_faces), 2, 2), dtype=torch.float32, device=dev)
         self.body_area = torch.empty((len(owner.surf_faces),), dtype=torch.float32, device=dev)
 
-        for name in (
-            "x_prev",
-            "x_curr",
-            "x_next",
-            "x_prop",
-            "x_pred",
-            "grad",
-            "cloth_prev",
-            "cloth_curr",
-            "cloth_pred",
-            "cloth_grad",
-            "body_curr",
-            "body_grad",
-            "cloth_vel",
-            "cloth_prev_vel",
-            "cloth_inertial",
-            "body_curr_target",
-            "body_next_target",
-        ):
+        for name in ("x_prev", "x_curr", "grad", "body_curr", "body_grad", "body_next_target"):
             setattr(self, f"{name}_wp", from_torch(getattr(self, name), dtype=wp.vec3))
         self.body_dm_wp, self.body_area_wp = from_torch(self.body_dm), from_torch(self.body_area)
-        self.pin_indices_wp = from_torch(owner.solver.pin_indices) if owner.solver.has_pins else None
-        self.pin_targets_wp = None if self.pin_targets is None else from_torch(self.pin_targets, dtype=wp.vec3)
 
-        self.cloth_lg_wp, self.cloth_lu_wp, self.cloth_ls_wp = (
-            from_torch(t.reshape(-1, 3), dtype=wp.vec3)
-            for t in (self.cloth_history.last_gradient, self.cloth_history.last_update, self.cloth_history.log_scale)
-        )
-        self.body_lg_wp, self.body_lu_wp, self.body_ls_wp = (
-            from_torch(t.reshape(-1, 3), dtype=wp.vec3)
-            for t in (self.body_history.last_gradient, self.body_history.last_update, self.body_history.log_scale)
-        )
-        if isinstance(owner.solver.energy, StitchEnergy):
-            s = owner.solver.energy
-            self.stitch = StitchEnergy(
-                s.base, s.indices, s.ratios, s.stiffness, s.attachment_ids, s.attachment_stiffness
-            )
-            if len(s.attachment_ids):
-                self.stitch.targets = torch.empty((len(s.attachment_ids), 3), dtype=torch.float32, device=dev)
-                self.att_targets_wp = from_torch(self.stitch.targets, dtype=wp.vec3)
-            else:
-                self.att_targets_wp = None
-        else:
-            self.stitch, self.att_targets_wp = None, None
+        self.stitch = owner.solver.energy if isinstance(owner.solver.energy, StitchEnergy) else None
+        if self.stitch is not None and len(self.stitch.attachment_ids):
+            self.stitch.targets = self.cloth_curr.new_empty((len(self.stitch.attachment_ids), 3))
 
     def _init_contact_buffers(self, owner: "DeformableBody"):
         dev = owner.device
-        raw = owner.joint.snapshot.contacts
-        vt_res, ee_res = owner.solver.config.graph_pair_reserve or (0, 0)
-        vt_cap = max(4 * triton.next_power_of_2(max(len(raw.vertex_ids), 1)), 131072, vt_res)
-        ee_cap = max(4 * triton.next_power_of_2(max(len(raw.edge_a), 1)), 262144, ee_res)
-        self.bucket_ends = torch.zeros(32, dtype=torch.int32, device=dev)
+        if owner.joint.has_large or not (
+            owner.config.self_contact or owner.solver.config.collision_backend == "counting"
+        ):
+            raise ValueError("Warp garments require graph-compatible counting contact.")
+        self._init_contacts(owner.joint.detector, owner.joint.snapshot, owner.joint.dat.query_radius)
+        self._init_predictor()
         self.bucket_ends_wp = wp.from_torch(self.bucket_ends)
-        self.pairs = ContactPairs(
-            torch.empty(vt_cap, dtype=torch.int32, device=dev),
-            torch.empty(vt_cap, dtype=torch.int32, device=dev),
-            torch.empty(ee_cap, dtype=torch.int32, device=dev),
-            torch.empty(ee_cap, dtype=torch.int32, device=dev),
-            bucket_ends=self.bucket_ends,
-            bucket_radius=float(owner.joint.dat.query_radius),
-        )
-        self.snapshot = ContactSnapshot(owner.joint.snapshot.reference.clone(), self.pairs)
         self.snapshot_ref_wp = from_torch(self.snapshot.reference, dtype=wp.vec3)
         self.vt_v_wp, self.vt_f_wp, self.ee_a_wp, self.ee_b_wp = (from_torch(t) for t in self.pairs.tensors())
-        self.snapshot_source = None
-
-        self.status = torch.zeros(_STATUS_SIZE, dtype=torch.int32, device=dev)
-        self.pair_counts = self.status[_VT_COUNT : _EE_COUNT + 1]
-        self.refresh_flag = torch.zeros(1, dtype=torch.int32, device=dev)
-        self.condition = torch.ones(1, dtype=torch.int32, device=dev)
-        self.no_refresh = torch.zeros_like(self.condition)
-        self.safe = torch.ones_like(self.condition)
-        self.prepare_pending = torch.zeros_like(self.condition)
-        self.finish_flag = torch.zeros_like(self.condition)
-        self.pred_remaining = torch.zeros_like(self.condition)
-        self.pred_cond = torch.zeros_like(self.condition)
+        self.refresh_flag = torch.zeros_like(self.condition)
         self.drift_stats = torch.zeros(11, dtype=torch.int32, device=dev)
-        for name in (
-            "status",
-            "pair_counts",
-            "refresh_flag",
-            "condition",
-            "no_refresh",
-            "safe",
-            "prepare_pending",
-            "finish_flag",
-            "pred_remaining",
-            "pred_cond",
-            "drift_stats",
-        ):
+        for name in ("pair_counts", "refresh_flag", "drift_stats"):
             setattr(self, f"{name}_wp", wp.from_torch(getattr(self, name)))
-
-        in_graph_det = not owner.joint.has_large and (
-            owner.config.self_contact or owner.solver.config.collision_backend == "counting"
-        )
-        src = owner.joint.detector.captured_query if in_graph_det else None
-        self.query_source = src
-        self.query = (
-            GridQuery(owner.joint.detector, src.positions, src.radius, src.epsilon, src.capacities, capture=False)
-            if src is not None
-            else None
-        )
-        self.prepare_in_graph = self.query is not None and owner.solver.config.reuse_contacts
 
     def _launch_finish(self):
         owner = self.owner
@@ -272,33 +152,16 @@ class _DeformableBodyGraph:
             garment.finish,
             owner.nv + owner.n_surf,
             [
-                self.x_curr_wp,
-                self.x_prev_wp,
-                self.cloth_vel_wp,
-                self.cloth_prev_vel_wp,
-                self.status_wp,
-                self.finish_flag_wp,
+                self.x_curr,
+                self.x_prev,
+                self.cloth_vel,
+                self.cloth_prev_vel,
+                self.status,
+                self.finish_flag,
                 float(owner.solver.model.config.dt),
                 int(owner.solver.config.iterations),
             ],
         )
-
-    def load_snapshot(self, snapshot: ContactSnapshot):
-        if snapshot is self.snapshot_source:
-            return
-        c = snapshot.contacts
-        self.snapshot.reference.copy_(snapshot.reference)
-        for dst, src in zip(self.pairs.tensors(), c.tensors()):
-            dst[: len(src)].copy_(src)
-        vt_n, ee_n = len(c.vertex_ids), len(c.edge_a)
-        self.status[_VT_COUNT].fill_(vt_n)
-        self.status[_EE_COUNT].fill_(ee_n)
-        if c.bucket_ends is not None and c.bucket_radius == self.pairs.bucket_radius:
-            self.bucket_ends.copy_(c.bucket_ends)
-        else:
-            self.bucket_ends[:16].fill_(vt_n)
-            self.bucket_ends[16:].fill_(ee_n)
-        self.snapshot_source = snapshot
 
     def load_controls(self, control):
         owner = self.owner
@@ -308,8 +171,6 @@ class _DeformableBodyGraph:
         else:
             self.body_curr_target.copy_(control.body_current)
             self.body_next_target.copy_(control.body_next)
-        if self.pin_targets is not None and control.pin_targets is not None:
-            self.pin_targets.copy_(control.pin_targets)
 
     def load(self, owner: "DeformableBody", state, control):
         nv = owner.nv
@@ -344,47 +205,21 @@ class _DeformableBodyGraph:
         )
         self.load_controls(control)
         owner._launch_body_rest_shape(self.body_next_target_wp, self.body_dm_wp, self.body_area_wp)
-        self.status[_ITER].fill_(state.iteration)
-        self.status[_UPDATED].zero_()
-        self.status[_DETECTIONS].zero_()
-        self.prepare_pending.zero_()
+        self.status[ITER].fill_(state.iteration)
+        self.status[UPDATED].zero_()
+        self.status[DETECTIONS].zero_()
         self.finish_flag.zero_()
         self.load_snapshot(owner.joint.snapshot)
 
     def prepare(self):
         owner, solver = self.owner, self.solver
         nv, n_surf = owner.nv, owner.n_surf
-        self.status[_REFRESH : _REFRESH + 1].zero_()
-        dt = solver.model.config.dt
-        damping = math.exp(-solver.model.config.damping_rate * dt) if solver.model.config.damping_rate else 1.0
-        launch_qd(
-            garment.predict,
-            nv,
-            [
-                self.cloth_prev_wp,
-                self.cloth_vel_wp,
-                self.cloth_prev_vel_wp,
-                float(dt * damping),
-                float(dt),
-                float(solver.model.config.gravity * dt * dt),
-                int(_INIT_MODES[solver.config.initialization]),
-                self.cloth_inertial_wp,
-                self.cloth_pred_wp,
-            ],
-        )
-        if solver.has_pins and self.pin_targets_wp is not None:
-            wp.launch(
-                _apply_pins,
-                len(solver.pin_indices),
-                inputs=[self.cloth_inertial_wp, self.pin_indices_wp, self.pin_targets_wp],
-            )
-            wp.launch(
-                _apply_pins, len(solver.pin_indices), inputs=[self.x_pred_wp, self.pin_indices_wp, self.pin_targets_wp]
-            )
+        self.status[REFRESH : REFRESH + 1].zero_()
+        solver.predict(self.cloth_prev, self.cloth_vel, self.cloth_prev_vel, self.cloth_inertial, self.cloth_pred)
         launch_qd(
             garment.animate,
             n_surf,
-            [self.x_prev_wp, self.body_curr_target_wp, self.body_next_target_wp, self.x_pred_wp, int(nv)],
+            [self.x_prev, self.body_curr_target, self.body_next_target, self.x_pred, int(nv)],
         )
         owner._launch_body_rest_shape(self.body_next_target_wp, self.body_dm_wp, self.body_area_wp)
         owner.joint.dat.project(
@@ -404,8 +239,7 @@ class _DeformableBodyGraph:
                 inputs=[self.refresh_flag_wp, self.pred_remaining_wp, self.status_wp, self.pred_cond_wp, int(extra)],
             )
             wp.capture_while(self.pred_cond_wp, self._predictor_step)
-        self.condition.copy_(1 - self.status[_REFRESH : _REFRESH + 1])
-        self.prepare_pending.zero_()
+        self.condition.copy_(1 - self.status[REFRESH : REFRESH + 1])
 
     def _predictor_step(self):
         self.owner.joint.dat.project(
@@ -428,61 +262,21 @@ class _DeformableBodyGraph:
         owner, solver = self.owner, self.solver
         nv, n_surf = owner.nv, owner.n_surf
         n_tot = nv + n_surf
-        cfg, mat = solver.model.config, solver.model.material
         base_energy = self.stitch.base if self.stitch is not None else solver.energy
-        mass, faces, dm, area, hinges, bending_weight, _ = base_energy.static
-        bulk, slope = _stretching_coefficients(mat)
-
-        launch_qd(
-            garment.vertex,
-            nv,
-            [
-                self.cloth_curr_wp,
-                self.cloth_inertial_wp,
-                self.cloth_prev_wp,
-                mass,
-                float(cfg.dt),
-                float(cfg.gravity),
-                base_energy._empty_planes,
-                base_energy._empty_planes,
-                base_energy._empty_planes,
-                float(cfg.body_contact_radius),
-                0.0,
-                float(mat.friction),
-                float(cfg.friction_eps * cfg.dt),
-                self.cloth_grad_wp,
-                self.drift_stats_wp,
-            ],
+        base_energy.cloth_gradient(
+            self.cloth_curr, self.cloth_inertial, self.cloth_prev, self.cloth_grad, self.drift_stats
         )
-        elastic_count = max(len(solver.model.faces), len(solver.model.bending_indices))
-        if elastic_count:
-            launch_qd(
-                garment.elastic,
-                elastic_count,
-                [
-                    self.cloth_curr_wp,
-                    faces,
-                    dm,
-                    area,
-                    hinges,
-                    bending_weight,
-                    float(mat.tri_ke),
-                    float(bulk),
-                    float(slope),
-                    self.cloth_grad_wp,
-                ],
-            )
         if self.stitch is not None:
-            if self.att_targets_wp is not None and owner._att_surf_ids_wp is not None:
+            if self.stitch.targets is not None and owner._att_surf_ids is not None:
                 launch_qd(
                     garment.attach,
                     len(self.stitch.attachment_ids),
                     [
-                        self.x_curr_wp,
-                        owner._att_surf_ids_wp,
-                        owner._att_bary_wp,
-                        owner._att_offsets_wp,
-                        self.att_targets_wp,
+                        self.x_curr,
+                        owner._att_surf_ids,
+                        owner._att_bary,
+                        owner._att_offsets,
+                        self.stitch.targets,
                         int(nv),
                     ],
                 )
@@ -491,7 +285,7 @@ class _DeformableBodyGraph:
         launch_qd(
             garment.spring,
             n_surf,
-            [self.x_curr_wp, self.body_next_target_wp, self.grad_wp, int(nv), float(owner.config.target_stiffness)],
+            [self.x_curr, self.body_next_target, self.grad, int(nv), float(owner.config.target_stiffness)],
         )
         owner._launch_contact_gradients(
             self.x_curr_wp,
@@ -529,18 +323,13 @@ class _DeformableBodyGraph:
             garment.update,
             n_tot,
             [
-                self.x_curr_wp,
-                from_torch(c_update[0], dtype=wp.vec3),
-                from_torch(b_update[0], dtype=wp.vec3),
-                self.x_prop_wp,
+                self.x_curr,
+                c_update[0],
+                b_update[0],
+                self.x_prop,
                 int(nv),
             ],
         )
-        if solver.has_pins and self.pin_targets_wp is not None:
-            wp.launch(
-                _apply_pins, len(solver.pin_indices), inputs=[self.x_prop_wp, self.pin_indices_wp, self.pin_targets_wp]
-            )
-
         owner.joint.dat.project(
             self.snapshot,
             self.x_prop,
@@ -549,58 +338,30 @@ class _DeformableBodyGraph:
             positions_out=self.x_next,
             refresh_out=self.refresh_flag,
         )
-        host_refresh_wp = self.no_refresh_wp if self.query is not None else self.refresh_flag_wp
         launch_qd(
             garment.joint,
             n_tot,
             [
-                self.x_curr_wp,
-                self.x_next_wp,
-                from_torch(c_hist.last_gradient.reshape(-1, 3), dtype=wp.vec3),
-                from_torch(c_hist.log_scale.reshape(-1, 3), dtype=wp.vec3),
-                from_torch(b_hist.last_gradient.reshape(-1, 3), dtype=wp.vec3),
-                from_torch(b_hist.log_scale.reshape(-1, 3), dtype=wp.vec3),
-                self.cloth_lg_wp,
-                self.cloth_lu_wp,
-                self.cloth_ls_wp,
-                self.body_lg_wp,
-                self.body_lu_wp,
-                self.body_ls_wp,
-                self.status_wp,
-                self.condition_wp,
-                host_refresh_wp,
+                self.x_curr,
+                self.x_next,
+                c_hist.last_gradient.reshape(-1, 3),
+                c_hist.log_scale.reshape(-1, 3),
+                b_hist.last_gradient.reshape(-1, 3),
+                b_hist.log_scale.reshape(-1, 3),
+                self.cloth_history.last_gradient.reshape(-1, 3),
+                self.cloth_history.last_update.reshape(-1, 3),
+                self.cloth_history.log_scale.reshape(-1, 3),
+                self.body_history.last_gradient.reshape(-1, 3),
+                self.body_history.last_update.reshape(-1, 3),
+                self.body_history.log_scale.reshape(-1, 3),
+                self.status,
+                self.condition,
+                self.no_refresh,
                 int(nv),
                 float(owner.max_log_scale),
             ],
         )
-        if self.query is not None:
-            wp.capture_if(self.refresh_flag_wp, self.refresh)
-
-    def refresh(self):
-        self.query.positions.copy_(self.x_curr)
-        self.query.calculate()
-        wp.launch(
-            _check_capacity,
-            1,
-            inputs=[
-                wp.from_torch(self.query.summary),
-                len(self.pairs.vertex_ids),
-                len(self.pairs.edge_a),
-                self.query.vt.capacity,
-                self.query.ee.capacity,
-                self.query.vt.limit is None,
-                self.query.ee.limit is None,
-                self.safe_wp,
-                self.status_wp,
-                self.condition_wp,
-            ],
-        )
-        wp.capture_if(self.safe_wp, self.pack_snapshot)
-
-    def pack_snapshot(self):
-        self.snapshot.reference.copy_(self.x_curr)
-        if self.query.counting is not None:
-            self.query.counting.copy_pairs_into(self.pairs, self.status_wp, None, self.bucket_ends_wp)
+        wp.capture_if(self.refresh_flag_wp, self.refresh)
 
 
 class DeformableBody:
@@ -647,16 +408,13 @@ class DeformableBody:
 
         self._empty_hinges = from_torch(torch.empty((0, 4), dtype=torch.int32, device=self.device))
         self._empty_bweight = from_torch(torch.empty(0, dtype=torch.float32, device=self.device))
-        self._att_surf_ids_wp = self._att_bary_wp = self._att_offsets_wp = None
+        self._att_surf_ids = None
         if attachments is not None and attachments[0].numel():
             remapped = local_map[attachments[0]]
             if bool((remapped >= 0).all()):
                 self._att_surf_ids = remapped.int().contiguous()
                 self._att_bary = attachments[1].float().contiguous()
                 self._att_offsets = attachments[2].float().contiguous()
-                self._att_surf_ids_wp = from_torch(self._att_surf_ids)
-                self._att_bary_wp = from_torch(self._att_bary)
-                self._att_offsets_wp = from_torch(self._att_offsets, dtype=wp.vec3)
 
         loops = torch.arange(self.n_surf, device=self.device).expand(2, -1)
         self.body_graph = MeshGraph.build(torch.cat((surf_edges.T, surf_edges.T.flip(0), loops), dim=1), self.n_surf)
@@ -685,7 +443,6 @@ class DeformableBody:
         )
         self._empty_hx = from_torch(torch.empty(0, dtype=torch.int32, device=self.device))
         self._empty_hyz = from_torch(torch.empty((0, 2), dtype=torch.int32, device=self.device), dtype=wp.vec2i)
-        self._empty_counts_wp = from_torch(torch.empty(0, dtype=torch.int32, device=self.device))
         self._eager_bufs = None
         self.iteration_graph = None
         self.metrics: dict = {}

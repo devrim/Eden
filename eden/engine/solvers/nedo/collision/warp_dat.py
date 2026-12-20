@@ -92,13 +92,13 @@ class GarmentDAT:
 
     def __init__(self, workspace, pairs):
         self.workspace = workspace
-        self.fraction_bits = wp.to_torch(workspace._fractions_wp).view(torch.int32)
+        self.fraction_bits = workspace._fractions.view(torch.int32)
         self.gamma = workspace.gamma
         self.query_radius = workspace.query_radius
         self.radius = workspace.radius
-        self.ids = [from_torch(t) for t in (pairs.vertex_ids, pairs.face_ids, pairs.edge_a, pairs.edge_b)]
+        self.ids = [from_torch(t) for t in pairs.tensors()]
         # At most one survivor per input pair. Size for the worst case, so
-        # no overflow branch or lossy truncation is necessary in _clip.
+        # no overflow branch or lossy truncation is necessary during clipping.
         self.vt = wp.empty_like(self.ids[0])
         self.ee = wp.empty_like(self.ids[2])
         sms = wp.get_device(self.vt.device).sm_count
@@ -115,47 +115,7 @@ class GarmentDAT:
         ref = from_torch(snapshot.reference, dtype=wp.vec3)
         refresh = from_torch(refresh_out)
         n = len(current)
-        vertex_threads = (n + 31) // 32 * 32
-        face_threads = (len(w._faces_i32) + 31) // 32 * 32
-        wp.launch(
-            _bounds,
-            vertex_threads + face_threads + len(w._edges_i32),
-            inputs=[
-                ref,
-                from_torch(proposed, dtype=wp.vec3),
-                origin,
-                w._disp_wp,
-                w._vert_boxes_wp,
-                w._fractions_wp,
-                refresh,
-                w._stats_wp,
-                w._faces_wp,
-                w._edges_wp,
-                w._face_boxes_wp,
-                w._edge_boxes_wp,
-                vertex_threads,
-                face_threads,
-            ],
-        )
-        pairs = snapshot.contacts
-        wp.launch(
-            _compact,
-            self.filter_threads,
-            block_dim=256,
-            inputs=[
-                w._vert_boxes_wp,
-                w._face_boxes_wp,
-                w._edge_boxes_wp,
-                *self.ids,
-                from_torch(pair_counts),
-                w._stats_wp,
-                from_torch(pairs.bucket_ends),
-                float(pairs.bucket_radius),
-                self.filter_threads,
-                self.vt,
-                self.ee,
-            ],
-        )
+        self._filter(snapshot.contacts, ref, from_torch(proposed, dtype=wp.vec3), origin, refresh, pair_counts, n)
         self._launch_clip(origin)
         launch_qd(
             garment.project,
@@ -174,6 +134,49 @@ class GarmentDAT:
             ],
         )
         return dat.Projection(positions_out, refresh_out)
+
+    def _filter(self, pairs, ref, proposed, origin, refresh, pair_counts, n):
+        w = self.workspace
+        vertex_threads = (n + 31) // 32 * 32
+        face_threads = (len(w._faces_i32) + 31) // 32 * 32
+        wp.launch(
+            _bounds,
+            vertex_threads + face_threads + len(w._edges_i32),
+            inputs=[
+                ref,
+                proposed,
+                origin,
+                w._disp_wp,
+                w._vert_boxes_wp,
+                w._fractions_wp,
+                refresh,
+                w._stats_wp,
+                w._faces_wp,
+                w._edges_wp,
+                w._face_boxes_wp,
+                w._edge_boxes_wp,
+                vertex_threads,
+                face_threads,
+            ],
+        )
+        wp.launch(
+            _compact,
+            self.filter_threads,
+            block_dim=256,
+            inputs=[
+                w._vert_boxes_wp,
+                w._face_boxes_wp,
+                w._edge_boxes_wp,
+                *self.ids,
+                from_torch(pair_counts),
+                w._stats_wp,
+                from_torch(pairs.bucket_ends),
+                float(pairs.bucket_radius),
+                self.filter_threads,
+                self.vt,
+                self.ee,
+            ],
+        )
 
     def _launch_clip(self, origin):
         w = self.workspace

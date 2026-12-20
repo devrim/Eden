@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 
 import torch
 
-from eden.engine.solvers.nedo._warp.collision.dat import DAT
+from eden.engine.solvers.nedo._warp.collision.dat import DATWorkspace
 from eden.engine.solvers.nedo._warp.collision.hash import Detector
 from eden.engine.solvers.nedo._warp.collision.topology import contact_filter_keys, mesh_topology
 from eden.engine.solvers.nedo._warp.state import ContactSnapshot
@@ -72,7 +72,7 @@ class BodyDAT:
         if not config.self_contact:
             det_model = replace(det_model, cloth_counts=(self.nv, self.nf, self.ne))
         self.detector = Detector(det_model, self.solver_config)
-        self.dat = DAT(self.model, query_radius=solver_config.query_radius, gamma=solver_config.dat_gamma)
+        self.dat = DATWorkspace(self.model, query_radius=solver_config.query_radius, gamma=solver_config.dat_gamma)
         self.faces_wp = from_torch(self.model.faces_i32)
         self.edges_wp = from_torch(self.model.edges_i32)
         self.pressure_launcher = KernelLauncher()

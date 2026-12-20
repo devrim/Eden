@@ -2004,7 +2004,6 @@ class CountingEngine:
         self.ee_osrc = torch.empty(self.ee_cap, dtype=torch.int32, device=device)
         self.ee_odst = torch.empty(self.ee_cap, dtype=torch.int32, device=device)
         self._empty_i32 = torch.empty(1, dtype=torch.int32, device=device)
-        self._bucket_ends_tmp = torch.zeros(32, dtype=torch.int32, device=device)
         self._jbcnt = torch.zeros(96, dtype=torch.int32, device=device)
         self._jbcur = torch.zeros(96, dtype=torch.int32, device=device)
 
@@ -2263,62 +2262,28 @@ class CountingEngine:
                 ],
                 stream=st,
             )
-            launch_qd(
-                garment.scatter,
-                self.narrow_threads,
-                [
-                    0,
-                    from_torch(self._empty_i32),
-                    vt_total,
-                    ee_total,
-                    from_torch(self.bcur),
-                    from_torch(self.vt_osrc),
-                    from_torch(self.vt_odst),
-                    from_torch(self.ee_osrc),
-                    from_torch(self.ee_odst),
-                    from_torch(vt_storage[0]),
-                    from_torch(vt_storage[1]),
-                    from_torch(ee_storage[0]),
-                    from_torch(ee_storage[1]),
-                    from_torch(self._empty_i32),
-                    0,
-                ],
+            self.scatter(
+                (vt_storage[0], vt_storage[1], ee_storage[0], ee_storage[1]), vt_total=vt_total, ee_total=ee_total
             )
         return ContactPairs(v_ids, f_ids, e_a, e_b, bucket_ends=bucket_ends, bucket_radius=self.radius)
 
-    def copy_pairs_into(self, dst: ContactPairs, status_wp, surface_ids_wp=None, bucket_ends_wp=None):
-        st = warp_stream(self.device)
-        surf_wp = from_torch(self._empty_i32) if surface_ids_wp is None else surface_ids_wp
-        bends_wp = from_torch(self._bucket_ends_tmp) if bucket_ends_wp is None else bucket_ends_wp
-        wp.launch(
-            _k_bucket_prefix,
-            1,
-            block_dim=32,
-            inputs=[
-                from_torch(self.scalars),
-                from_torch(self.bcur),
-                bends_wp,
-            ],
-            stream=st,
-        )
+    def scatter(self, outputs, *, status=None, vt_total=0, ee_total=0):
+        """Use host counts for the initial snapshot or device counts during replay."""
         launch_qd(
             garment.scatter,
             self.narrow_threads,
             [
-                1,
-                status_wp,
+                int(status is not None),
+                self._empty_i32 if status is None else status,
+                vt_total,
+                ee_total,
+                self.bcur,
+                self.vt_osrc,
+                self.vt_odst,
+                self.ee_osrc,
+                self.ee_odst,
+                *outputs,
+                self._empty_i32,
                 0,
-                0,
-                from_torch(self.bcur),
-                from_torch(self.vt_osrc),
-                from_torch(self.vt_odst),
-                from_torch(self.ee_osrc),
-                from_torch(self.ee_odst),
-                from_torch(dst.vertex_ids),
-                from_torch(dst.face_ids),
-                from_torch(dst.edge_a),
-                from_torch(dst.edge_b),
-                surf_wp,
-                int(surface_ids_wp is not None),
             ],
         )

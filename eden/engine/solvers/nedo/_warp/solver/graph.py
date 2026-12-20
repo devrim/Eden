@@ -4,80 +4,52 @@ from dataclasses import replace
 from weakref import proxy
 
 import torch
-import triton
 import warp as wp
 
 from eden.engine.solvers.nedo import garment_kernels as garment
-from eden.engine.solvers.nedo._warp.collision import GridQuery
-from eden.engine.solvers.nedo._warp.energy import StitchEnergy
-from eden.engine.solvers.nedo._warp.state import BodyContact, ContactPairs, ContactPlanes, ContactSnapshot, State
+from eden.engine.solvers.nedo._warp.energy import scalar_terms
+from eden.engine.solvers.nedo._warp.solver.recorded import (
+    EE_COUNT,
+    ITER,
+    REFRESH,
+    UPDATED,
+    VT_COUNT,
+    RecordedGraph,
+    _predictor_advance,
+    _predictor_init,
+)
+from eden.engine.solvers.nedo._warp.state import BodyContact, ContactPairs, ContactPlanes, State
 from eden.engine.solvers.nedo.garment_compat import launch_qd
 
-# Status buffer layout shared between Python and captured Warp kernels.
-ITER_INDEX = wp.constant(0)
-_REFRESH = wp.constant(1)
-_UPDATED = wp.constant(3)
-_VT_COUNT = wp.constant(4)
-_EE_COUNT = wp.constant(5)
-_OVERFLOW = wp.constant(6)
-_STATUS_SIZE = 7
 
+class IterationGraph(RecordedGraph):
+    """Cloth graph with prescribed body motion."""
 
-@wp.kernel
-def _check_capacity(
-    summary: wp.array[wp.int64],
-    vertex_capacity: int,
-    edge_capacity: int,
-    vertex_rows: int,
-    edge_rows: int,
-    vertex_unbounded: bool,
-    edge_unbounded: bool,
-    safe: wp.array[int],
-    status: wp.array[int],
-    condition: wp.array[int],
-):
-    vt_total = summary[0]
-    vt_max_row = summary[1]
-    ee_total = summary[2]
-    ee_max_row = summary[3]
-    fits = vt_total <= wp.int64(vertex_capacity) and ee_total <= wp.int64(edge_capacity)
-    fits = fits and (not vertex_unbounded or vt_max_row <= wp.int64(vertex_rows))
-    fits = fits and (not edge_unbounded or ee_max_row <= wp.int64(edge_rows))
-    safe[0] = wp.int32(fits)
-    status[_REFRESH] = wp.int32(not fits)
-    if not fits:
-        condition[0] = 0
-        return
-    status[_UPDATED] = 1
-    status[_VT_COUNT] = wp.int32(vt_total)
-    status[_EE_COUNT] = wp.int32(ee_total)
+    joint = False
 
+    def read(self, control, measure):
+        terms = {}
+        if measure:
+            # Energies use the previous position, so complete the velocity
+            # update only after the diagnostic pass on these frames.
+            s = self.state
+            _, energies = self.energy.evaluate(
+                s.candidate,
+                s.inertial,
+                s.positions,
+                self.body,
+                cloth_pairs=self.active_pairs(),
+                body_stiffness=None,
+                cloth_stiffness=None,
+            )
+            terms = scalar_terms(energies)
+            self._launch_finish()
+        return self.state.positions, control.body_next, terms
 
-@wp.kernel(enable_backward=False)
-def _predictor_init(refresh: wp.array[int], remaining: wp.array[int], status: wp.array[int], cond: wp.array[int]):
-    remaining[0] = 7
-    cond[0] = wp.int32(refresh[0] != 0 and status[_REFRESH] == 0)
-
-
-@wp.kernel(enable_backward=False)
-def _predictor_advance(refresh: wp.array[int], remaining: wp.array[int], status: wp.array[int], cond: wp.array[int]):
-    remaining[0] -= 1
-    cond[0] = wp.int32(refresh[0] != 0 and remaining[0] > 0 and status[_REFRESH] == 0)
-
-
-class IterationGraph:
-    """Captured CUDA Graph executing solver iterations (and optional resident steps) on GPU."""
-
-    def __init__(self, solver, state, control, *, body_stiffness, cloth_stiffness):
+    def __init__(self, solver, state, control):
         # Release graph pools with the owning solver, not during a later capture's GC.
         self.solver = proxy(solver)
-        self.body_stiffness = body_stiffness
-        self.cloth_stiffness = cloth_stiffness
-        self.key = (body_stiffness, cloth_stiffness)
         self.network = solver.inference_network()
-        self.resident = None
-        self.last_status = [0] * _STATUS_SIZE
-
         self._init_state(solver, state, control)
         self._init_contact_buffers(solver, state)
         self._capture_graph(state, control)
@@ -96,74 +68,22 @@ class IterationGraph:
             control,
             body_current=control.body_current.clone(),
             body_next=control.body_next.clone(),
-            pin_targets=None if control.pin_targets is None else control.pin_targets.clone(),
         )
         self.body: ContactPlanes | None = None
         if state.body_contact is not None:
             contact = state.body_contact
             self.body = contact.planes().clone() if isinstance(contact, BodyContact) else contact.clone()
 
-        if isinstance(solver.energy, StitchEnergy):
-            base_stitch = solver.energy
-            self.energy = StitchEnergy(
-                base_stitch.base,
-                base_stitch.indices,
-                base_stitch.ratios,
-                base_stitch.stiffness,
-                base_stitch.attachment_ids,
-                base_stitch.attachment_stiffness,
-            )
-            targets = control.attachment_targets
-            if targets is None:
-                targets = base_stitch.targets
-            self.energy.targets = None if targets is None else targets.clone()
-        else:
-            self.energy = solver.energy
+        self.energy = solver.energy
 
     def _init_contact_buffers(self, solver, state):
         device = state.positions.device
-        raw = state.collision_snapshot.contacts
-        vt_reserve, ee_reserve = solver.config.graph_pair_reserve or (0, 0)
-        headroom = 8 if getattr(solver.detector, "surface_ids", None) is not None else 4
-        vt_cap = max(headroom * triton.next_power_of_2(max(len(raw.vertex_ids), 1)), 131072, vt_reserve)
-        ee_cap = max(headroom * triton.next_power_of_2(max(len(raw.edge_a), 1)), 262144, ee_reserve)
-        self.bucket_ends = torch.zeros(32, dtype=torch.int32, device=device)
-        self.bucket_ends_wp = wp.from_torch(self.bucket_ends)
-        self.pairs = ContactPairs(
-            torch.empty(vt_cap, dtype=torch.int32, device=device),
-            torch.empty(vt_cap, dtype=torch.int32, device=device),
-            torch.empty(ee_cap, dtype=torch.int32, device=device),
-            torch.empty(ee_cap, dtype=torch.int32, device=device),
-            bucket_ends=self.bucket_ends,
-            bucket_radius=float(solver.config.query_radius),
-        )
-        self.snapshot = ContactSnapshot(state.collision_snapshot.reference.clone(), self.pairs)
-        self.snapshot_source = None
-
-        self.status = torch.zeros(_STATUS_SIZE, dtype=torch.int32, device=device)
-        self.pair_counts = self.status[_VT_COUNT : _EE_COUNT + 1]
-        self.condition = torch.ones(1, dtype=torch.int32, device=device)
-        self.no_refresh = torch.zeros_like(self.condition)
-        self.safe = torch.ones_like(self.condition)
-        self.prepare_pending = torch.zeros_like(self.condition)
-        self.finish_flag = torch.zeros_like(self.condition)
-
-        self.status_wp = wp.from_torch(self.status)
-        self.condition_wp = wp.from_torch(self.condition)
-        self.safe_wp = wp.from_torch(self.safe)
-        self.prepare_pending_wp = wp.from_torch(self.prepare_pending)
-
-        if solver.config.initialization != "inertial" and solver.model.config.gravity != 0.0 and solver.dat is not None:
-            self.pred_remaining = torch.zeros_like(self.condition)
-            self.pred_cond = torch.zeros_like(self.condition)
+        self._init_contacts(solver.detector, state.collision_snapshot, solver.config.query_radius)
+        if solver.config.initialization != "inertial" and solver.model.config.gravity != 0.0:
+            self._init_predictor()
             self.pred_target = torch.empty_like(state.positions)
-            self.pred_remaining_wp = wp.from_torch(self.pred_remaining)
-            self.pred_cond_wp = wp.from_torch(self.pred_cond)
         else:
             self.pred_target = None
-
-        self.surface_ids = getattr(solver.detector, "surface_ids", None)
-        self.surface_ids_wp = None if self.surface_ids is None else wp.from_torch(self.surface_ids)
 
         num_components = len(solver.body_query.components) if solver.body_query is not None else 1
         if num_components == 1:
@@ -171,22 +91,6 @@ class IterationGraph:
         else:
             prev_face_shape = (len(state.positions), num_components)
         self.body_prev_faces = torch.full(prev_face_shape, -1, dtype=torch.int32, device=device)
-
-        source_query = solver.detector.captured_query if solver.dat is not None else None
-        self.query_source = source_query
-        if source_query is not None:
-            self.query = GridQuery(
-                solver.detector,
-                source_query.positions,
-                source_query.radius,
-                source_query.epsilon,
-                source_query.capacities,
-                capture=False,
-            )
-        else:
-            self.query = None
-        self.no_cloth_contact = solver.dat is None and solver.model.config.cloth_contact_stiffness == 0.0
-        self.prepare_in_graph = (self.query is not None and solver.config.reuse_contacts) or self.no_cloth_contact
 
     def _launch_finish(self):
         state = self.state
@@ -205,35 +109,10 @@ class IterationGraph:
             ],
         )
 
-    def load_snapshot(self, snapshot):
-        if snapshot is self.snapshot_source:
-            return
-        contacts = snapshot.contacts
-        self.snapshot.reference.copy_(snapshot.reference)
-        for dst, src in zip(self.pairs.tensors(), contacts.tensors()):
-            dst[: len(src)].copy_(src)
-        self.status[_VT_COUNT].fill_(len(contacts.vertex_ids))
-        self.status[_EE_COUNT].fill_(len(contacts.edge_a))
-        if contacts.bucket_ends is not None and contacts.bucket_radius == self.pairs.bucket_radius:
-            self.bucket_ends.copy_(contacts.bucket_ends)
-        else:
-            self.bucket_ends[:16].fill_(len(contacts.vertex_ids))
-            self.bucket_ends[16:].fill_(len(contacts.edge_a))
-        self.snapshot_source = snapshot
-
     def load_controls(self, control):
-        targets = [self.control.body_current, self.control.body_next]
-        sources = [control.body_current, control.body_next]
-        if control.pin_targets is not None:
-            targets.append(self.control.pin_targets)
-            sources.append(control.pin_targets)
-        if isinstance(self.energy, StitchEnergy) and self.energy.targets is not None:
-            targets.append(self.energy.targets)
-            attachment_targets = control.attachment_targets
-            if attachment_targets is None:
-                attachment_targets = self.solver.energy.targets
-            sources.append(attachment_targets)
-        torch._foreach_copy_(targets, sources)
+        torch._foreach_copy_(
+            [self.control.body_current, self.control.body_next], [control.body_current, control.body_next]
+        )
 
     def load(self, state, control):
         targets = [
@@ -267,9 +146,8 @@ class IterationGraph:
                 self.body_prev_faces.fill_(-1)
         torch._foreach_copy_(targets, sources)
         self.load_controls(control)
-        self.status[ITER_INDEX].fill_(state.iteration)
-        self.status[_UPDATED].zero_()
-        self.prepare_pending.zero_()
+        self.status[ITER].fill_(state.iteration)
+        self.status[UPDATED].zero_()
         self.finish_flag.zero_()
         self.load_snapshot(state.collision_snapshot)
 
@@ -282,8 +160,6 @@ class IterationGraph:
         state = self.state
         solver = self.solver
         control = self.control
-        if solver.prescribe_pins and solver.has_pins:
-            state.positions[solver.pin_indices] = control.pin_targets
         if solver.body_query is not None:
             cull_radius = max(0.05, solver.model.config.body_contact_radius + solver.config.query_radius)
             solver.body_query.query_into(
@@ -296,15 +172,9 @@ class IterationGraph:
                 prev_faces=self.body_prev_faces,
                 refit=False,
             )
-        if solver.dat is None:
-            solver.predict(state, control, inertial_out=state.inertial, target_out=state.candidate)
-            self.status[_REFRESH : _REFRESH + 1].zero_()
-            self.condition.fill_(1)
-            self.prepare_pending.zero_()
-            return
-        self.status[_REFRESH : _REFRESH + 1].zero_()
+        self.status[REFRESH : REFRESH + 1].zero_()
         target = state.inertial if self.pred_target is None else self.pred_target
-        solver.predict(state, control, inertial_out=state.inertial, target_out=target)
+        solver.predict(state.positions, state.velocity, state.previous_velocity, state.inertial, target)
         projection = solver.dat.project(
             self.snapshot,
             target,
@@ -322,11 +192,11 @@ class IterationGraph:
                     self.pred_remaining_wp,
                     self.status_wp,
                     self.pred_cond_wp,
+                    7,
                 ],
             )
             wp.capture_while(self.pred_cond_wp, self._predictor_step)
-        self.condition.copy_(1 - self.status[_REFRESH : _REFRESH + 1])
-        self.prepare_pending.zero_()
+        self.condition.copy_(1 - self.status[REFRESH : REFRESH + 1])
 
     def _predictor_step(self):
         projection = self.solver.dat.project(
@@ -350,7 +220,6 @@ class IterationGraph:
 
     def iteration(self):
         state = self.state
-        control = self.control
         solver = self.solver
         current = state.candidate
         gradient = self.energy.gradient(
@@ -360,8 +229,8 @@ class IterationGraph:
             self.body,
             cloth_pairs=self.pairs,
             pair_counts=self.pair_counts,
-            body_stiffness=self.body_stiffness,
-            cloth_stiffness=self.cloth_stiffness,
+            body_stiffness=None,
+            cloth_stiffness=None,
             reference=self.snapshot.reference,
         )
         update, history = self.network(
@@ -370,17 +239,8 @@ class IterationGraph:
             pinned=solver.model.pinned,
             graph=solver.graph,
         )
-        proposal = solver.constrain(current + update[0], control)
-        refresh = self.no_refresh
-        if solver.dat is not None:
-            projection = solver.dat.project(
-                self.snapshot,
-                proposal,
-                current,
-                pair_counts=self.pair_counts,
-            )
-            proposal = projection.positions
-            refresh = projection.needs_refresh
+        projection = solver.dat.project(self.snapshot, current + update[0], current, pair_counts=self.pair_counts)
+        proposal = projection.positions
         arrays = [
             tensor.reshape(-1, 3)
             for tensor in (
@@ -394,53 +254,16 @@ class IterationGraph:
                 state.history.log_scale,
             )
         ]
-        host_refresh = self.no_refresh if self.query is not None else refresh
-        max_log_scale = 1.0e30 if solver.max_log_scale is None else solver.max_log_scale
         launch_qd(
             garment.accept,
             len(current),
-            [*arrays, self.status, self.condition, host_refresh, float(max_log_scale)],
+            [*arrays, self.status, self.condition, self.no_refresh, float(solver.max_log_scale)],
         )
-        if self.query is not None:
-            wp.capture_if(wp.from_torch(refresh), self.refresh)
-
-    def refresh(self):
-        if self.surface_ids is not None:
-            torch.index_select(self.state.candidate, 0, self.surface_ids, out=self.query.positions)
-        else:
-            self.query.positions.copy_(self.state.candidate)
-        self.query.calculate()
-        wp.launch(
-            _check_capacity,
-            1,
-            inputs=[
-                wp.from_torch(self.query.summary),
-                len(self.pairs.vertex_ids),
-                len(self.pairs.edge_a),
-                self.query.vt.capacity,
-                self.query.ee.capacity,
-                self.query.vt.limit is None,
-                self.query.ee.limit is None,
-                self.safe_wp,
-                self.status_wp,
-                self.condition_wp,
-            ],
-        )
-        wp.capture_if(self.safe_wp, self.pack_snapshot)
-
-    def pack_snapshot(self):
-        self.snapshot.reference.copy_(self.state.candidate)
-        if self.query.counting is not None:
-            self.query.counting.copy_pairs_into(
-                self.pairs,
-                self.status_wp,
-                self.surface_ids_wp,
-                self.bucket_ends_wp,
-            )
+        wp.capture_if(wp.from_torch(projection.needs_refresh), self.refresh)
 
     def active_pairs(self) -> ContactPairs:
-        vt_count = self.last_status[_VT_COUNT]
-        ee_count = self.last_status[_EE_COUNT]
+        vt_count = self.last_status[VT_COUNT]
+        ee_count = self.last_status[EE_COUNT]
         return ContactPairs(
             self.pairs.vertex_ids[:vt_count],
             self.pairs.face_ids[:vt_count],
