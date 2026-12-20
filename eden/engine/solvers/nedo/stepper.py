@@ -11,7 +11,7 @@ P2 detection, once per NeDO step, at the step-start positions: the collider-part
    at the collider poses of the step start, and with self-contact on the vertex-triangle and edge-edge pairs
    (:class:`~eden.engine.solvers.nedo.collision.self_contact.SelfContact`, ``SOFT_SELF_CONTACT`` as
    ``PRE_POST_INIT``). A self-contact detection resets the truncation reference to the positions it read.
-P4 initialization (:meth:`NedoOptimizer.initialize`): ``pos_prev`` (Newton's ``particle_q_prev``) is the step start,
+P4 initialization (:func:`func_nedo_initialize`): ``pos_prev`` (Newton's ``particle_q_prev``) is the step start,
    ``inertia`` the inertial target, the displacement from the reference the start of ``NedoOptions.initialization``.
    Without self-contact the reference is reset to the step start first. A kinematic particle (``ACTIVE`` clear or
    mass 0) moves to its pin target (:func:`~eden.engine.solvers.nedo.solver.func_nedo_pinned_position`): its iterate,
@@ -1876,18 +1876,6 @@ class NedoLearnedStepper(NedoStepper):
         if self.body_contacts is not None:
             self.body_contacts.evaluate(pos, pos_prev, body_contact, self._dt)
         self.rigid.particle_contact_forces(body_contact)
-
-    def _detect_self_contact(self, solver: "NedoSolver", pos, active_envs: qd.Tensor | None = None) -> None:
-        """The self-contact detection at ``pos`` on its own launch, with the solver's error codes: the reference step of
-        the tests runs it; the folded step runs the same func in its kernels.
-        """
-        self.self_contact.detect(
-            pos,
-            errno=solver.nedo_state.errno,
-            vt_error=self._vt_overflow_code,
-            ee_error=self._ee_overflow_code,
-            active_envs=active_envs,
-        )
 
     def flags_changed(self, solver: "NedoSolver") -> None:
         """Give every environment a fresh optimizer history (last gradient and update, initial log step scale) after

@@ -32,8 +32,8 @@ from eden.engine.solvers.nedo import (
 )
 from eden.engine.solvers.nedo.collision.colliders import NedoBodyContacts, NedoBodyShapeContacts
 from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoRigidShapesInfo
-from eden.engine.solvers.nedo.solver import NedoFreeFallStepper
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoSoftGrid
+from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
 
 PROGRESS = Path(os.environ.get("NEDO_PROGRESS", "<NEDO_PROGRESS unset>"))
 RECORDINGS = Path(os.environ.get("NEDO_RUN_RECORDINGS", PROGRESS / "recordings"))

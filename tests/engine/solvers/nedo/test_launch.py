@@ -17,7 +17,7 @@ from quadrants.lang import impl
 
 import eden as en
 from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
-from eden.engine.solvers.nedo.launch import NedoBoundLaunch, check_bound_launch_support
+from eden.engine.solvers.nedo.launch import NedoBoundLaunch, check_bound_launch_support, retain_contexts
 from tests.engine.solvers.nedo.recorded_scenes import build_scene, nedo_step_untracked, step_arrays
 
 if not torch.cuda.is_available():
@@ -75,15 +75,38 @@ def _same(a, b) -> None:
         np.testing.assert_array_equal(u.to_numpy(), v.to_numpy())
 
 
+def _bound_contexts(launches):
+    return {id(ctx): ctx for launch in launches for _, ctx, _ in launch._contexts.values()}
+
+
+def _replay_count(capture, contexts):
+    """Count only driver launches using contexts retained before the step."""
+    return sum(id(ctx) in contexts for _, ctx in capture.launched)
+
+
+def _check_replay(bound):
+    with retain_contexts() as capture, untracked_launches():
+        bound()
+        contexts = _bound_contexts([bound])
+        capture.launched.clear()
+        bound()
+        assert _replay_count(capture, contexts) == 1
+
+
 def test_calls_give_the_bits_of_quadrants_own_launch():
     sizes, plain, bound_arrays = _Sizes(n=N), _arrays(0), _arrays(0)
     bound = NedoBoundLaunch(_two_loops, sizes, *bound_arrays)
-    with untracked_launches():
-        for _ in range(20):
+    with retain_contexts() as capture, untracked_launches():
+        _two_loops(sizes, *plain)
+        bound()
+        _same(plain, bound_arrays)
+        contexts = _bound_contexts([bound])
+        capture.launched.clear()
+        for _ in range(19):
             _two_loops(sizes, *plain)
             bound()
             _same(plain, bound_arrays)
-    assert bound.bound_calls == 19
+    assert _replay_count(capture, contexts) == 19
 
 
 def test_a_rebind_to_a_new_array_launches_on_it():
@@ -142,6 +165,7 @@ class _Tape:
 
     def __init__(self):
         self.launches = 0
+        self.validation = False
 
     def insert(self, kernel, args):
         self.launches += 1
@@ -218,6 +242,11 @@ def test_a_step_through_the_bound_launches_gives_the_bits_of_quadrants_own_calls
     plain = build_scene(scene_name, network_backend="triton", precision="tf32", bound_launches=False)
     launches = _bound_launches(bound.nedo_solver.stepper)
     assert launches and not _bound_launches(plain.nedo_solver.stepper)
+    with retain_contexts() as capture:
+        _compare_steps(bound, plain, launches, scene_name, capture)
+
+
+def _compare_steps(bound, plain, launches, scene_name, capture):
     per_step = _launches_per_step(bound.nedo_solver.stepper)
     n_particles = bound.nedo_solver.nedo_state.particles.pos.shape[0]
     dt = float(bound.nedo_solver.nedo_info.dt.to_numpy())
@@ -228,14 +257,15 @@ def test_a_step_through_the_bound_launches_gives_the_bits_of_quadrants_own_calls
         if step in (11, 17):
             for scene in (bound, plain):
                 scene.nedo_solver.nedo_info.dt.fill(float(np.float32((0.5 if step == 11 else 1.5) * dt)))
-        before = sum(launch.bound_calls for launch in launches)
+        contexts = _bound_contexts(launches)
+        capture.launched.clear()
         for scene in (bound, plain):
             nedo_step_untracked(scene)
         got, want = step_arrays(bound), step_arrays(plain)
         differ = [name for name in want if not np.array_equal(got[name], want[name], equal_nan=True)]
         assert not differ, f"step {step + 1} of {scene_name}: the bound launches differ in {differ}"
         if step > 0:
-            taken = sum(launch.bound_calls for launch in launches) - before
+            taken = _replay_count(capture, contexts)
             assert taken == per_step, f"step {step + 1}: {taken} of {per_step} launches took the bound path"
 
 
@@ -246,20 +276,14 @@ def test_bound_launch_recovers_after_runtime_reinit():
     sizes = _Sizes(n=N)
     args1 = (sizes, *_arrays(0))
     bound = NedoBoundLaunch(_two_loops, *args1)
-    with untracked_launches():
-        bound()
-        bound()
-    assert bound.bound_calls == 1
+    _check_replay(bound)
 
     gs.destroy()
     gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
     args2 = (sizes, *_arrays(1))
     ref = (sizes, *_arrays(1))
     bound.rebind(*args2)
-    with untracked_launches():
-        bound()
-        bound()
-    assert bound.bound_calls == 2
+    _check_replay(bound)
     _two_loops(*ref)
     _two_loops(*ref)
     _same(args2[1:], ref[1:])

@@ -11,12 +11,12 @@ infinite without (:func:`max_displacement`).
 
 Two truncation modes share the same separating-plane solver (:func:`func_planar_truncation_from`):
 
-- **Single-pass / P4 pass (:meth:`Truncation.truncate`, :meth:`Truncation.truncate_p4_pass`)**: builds each pair's
+- **Single-pass / P4 pass**: builds each pair's
   separating plane at ``ref_pos`` for ``displacement``, scales ``displacement`` by the smallest ``t`` of its pairs,
   and caps length at ``max_displacement``. During P4 initialization with ``dat_init_max_passes > 1``, environments
   where any particle hits ``max_displacement`` flag ``refresh_a`` / ``refresh_b`` and run masked detection + refresh
   passes toward ``target`` (matching original NeDO's 8-pass ``prepare()``) with no host readback.
-- **Incremental P7 (:meth:`Truncation.truncate_incremental`)**: builds each pair's separating plane at the current
+- **Incremental P7**: builds each pair's separating plane at the current
   iterate ``origin`` (``pos_before``) for the iteration's update ``delta``, then clamps ``origin + t * delta`` along
   the ray to stay inside the detection ball ``|pos - ref_pos| <= max_displacement`` (matching original NeDO's
   ``dat.py:_apply_truncation``). This preserves intersection-freedom without trapping co-moving cloth layers behind a
@@ -49,8 +49,6 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     func_partner,
     func_standalone_closest_point,
     func_triangle_closest_point,
-    ieee_kernel,
-    without_fast_math,
 )
 from eden.engine.solvers.nedo.data import PARTICLES
 
@@ -328,7 +326,7 @@ class NedoTruncationState(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, ENVS)):
     of the last truncation's `t` (view them as float32), `target` the inertial start target of P4 multi-pass DAT, and
     `refresh_a` / `refresh_b` per-environment ping-pong flags recording whether a pass hit `max_displacement` and
     needs another P4 self-contact detection pass. A step sets the reference before it reads it
-    (:meth:`Truncation.reset_reference`), so the state is scratch.
+    (:func:`func_reset_truncation_reference`), so the state is scratch.
     """
 
     ref_pos: qd.Tensor = field((qd.f32, 3))
@@ -356,22 +354,10 @@ def func_reset_truncation_reference(sizes: qd.template(), pos: qd.template(), st
         state.displacement[i, b] = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(0.0)], dt=qd.f32)
 
 
-@ieee_kernel
-@qd.kernel
-def kernel_reset_truncation_reference(sizes: qd.template(), pos: qd.Tensor, state: NedoTruncationState):
-    func_reset_truncation_reference(sizes, pos, state)
-
-
 @qd.func
 def func_reset_ts(sizes: qd.template(), state: NedoTruncationState):
     for i, b in qd.ndrange(sizes.particles, sizes.envs):
         state.ts_bits[i, b] = ONE_BITS
-
-
-@ieee_kernel
-@qd.kernel
-def kernel_reset_ts(sizes: qd.template(), state: NedoTruncationState):
-    func_reset_ts(sizes, state)
 
 
 @qd.func
@@ -606,47 +592,6 @@ def func_planar_truncation(
     func_planar_truncation_from(sizes, topology, pairs, state.ref_pos, state.displacement, state.ts_bits, gamma)
 
 
-@ieee_kernel
-@qd.kernel
-def kernel_planar_truncation(
-    sizes: qd.template(),
-    topology: NedoSelfContactTopology,
-    pairs: NedoSelfContactPairs,
-    state: NedoTruncationState,
-    gamma: qd.f32,
-):
-    func_planar_truncation(sizes, topology, pairs, state, gamma)
-
-
-@ieee_kernel
-@qd.kernel
-def kernel_planar_truncation_from(
-    sizes: qd.template(),
-    topology: NedoSelfContactTopology,
-    pairs: NedoSelfContactPairs,
-    origin: qd.Tensor,
-    delta: qd.Tensor,
-    state: NedoTruncationState,
-    gamma: qd.f32,
-):
-    func_planar_truncation_from(sizes, topology, pairs, origin, delta, state.ts_bits, gamma)
-
-
-@ieee_kernel
-@qd.kernel
-def kernel_planar_truncation_masked(
-    sizes: qd.template(),
-    topology: NedoSelfContactTopology,
-    pairs: NedoSelfContactPairs,
-    state: NedoTruncationState,
-    gamma: qd.f32,
-    active_envs: qd.Tensor,
-):
-    func_planar_truncation_from(
-        sizes, topology, pairs, state.ref_pos, state.displacement, state.ts_bits, gamma, True, active_envs
-    )
-
-
 @qd.func
 def func_apply_truncation(
     sizes: qd.template(),
@@ -771,62 +716,6 @@ def func_apply_p4_truncation(
             pos[i, b] = state.ref_pos[i, b] + d
 
 
-@ieee_kernel
-@qd.kernel
-def kernel_apply_truncation(sizes: qd.template(), state: NedoTruncationState, pos: qd.Tensor, max_displacement: qd.f32):
-    func_apply_truncation(sizes, state, pos, max_displacement)
-
-
-@ieee_kernel
-@qd.kernel
-def kernel_apply_incremental_truncation(
-    sizes: qd.template(),
-    state: NedoTruncationState,
-    origin: qd.Tensor,
-    delta: qd.Tensor,
-    pos: qd.Tensor,
-    max_displacement: qd.f32,
-):
-    func_apply_incremental_truncation(sizes, state, origin, delta, pos, max_displacement, False)
-
-
-@ieee_kernel
-@qd.kernel
-def kernel_p4_prepare_pass(
-    sizes: qd.template(),
-    pos: qd.Tensor,
-    state: NedoTruncationState,
-    active_envs: qd.Tensor,
-    next_refresh: qd.Tensor,
-):
-    func_p4_prepare_pass(sizes, pos, state, active_envs, next_refresh)
-
-
-@ieee_kernel
-@qd.kernel
-def kernel_apply_p4_truncation(
-    sizes: qd.template(),
-    state: NedoTruncationState,
-    pos: qd.Tensor,
-    max_displacement: qd.f32,
-    next_refresh: qd.Tensor,
-):
-    func_apply_p4_truncation(sizes, state, pos, max_displacement, False, None, next_refresh)
-
-
-@ieee_kernel
-@qd.kernel
-def kernel_apply_p4_truncation_masked(
-    sizes: qd.template(),
-    state: NedoTruncationState,
-    pos: qd.Tensor,
-    max_displacement: qd.f32,
-    active_envs: qd.Tensor,
-    next_refresh: qd.Tensor,
-):
-    func_apply_p4_truncation(sizes, state, pos, max_displacement, True, active_envs, next_refresh)
-
-
 # ----------------------------------------------------------------------------------------------------------------
 # Python side
 # ----------------------------------------------------------------------------------------------------------------
@@ -840,12 +729,6 @@ class Truncation:
         self_contact: the :class:`~.self_contact.SelfContact` whose pairs truncate, or None (no planar pass, no
             length cap).
         relaxation: ``dat_conservative_bound_relaxation`` (``gamma``), in (0, 1).
-
-    Use, per step (spec 1.4 to 1.6)::
-
-        truncation.reset_reference(pos)     # after each self-contact detection, or at P4 without self-contact
-        ... displacement += update          # the stepper, on truncation.state.displacement
-        truncation.truncate(pos)            # pos = ref_pos + truncated displacement
     """
 
     def __init__(self, n_particles: int, n_envs: int, self_contact: SelfContact | None, relaxation: float = 0.85):
@@ -871,62 +754,3 @@ class Truncation:
         )
         self.state = NedoTruncationState(sizes={"particles": n_particles, "envs": n_envs}, env_first=False)
         self.sizes = TruncationSizes(particles=int(n_particles), envs=int(n_envs))
-
-    def reset_reference(self, pos: qd.Tensor) -> None:
-        """Set the reference to ``pos`` and the displacement to zero."""
-        with without_fast_math():
-            kernel_reset_truncation_reference(self.sizes, pos, self.state)
-
-    def truncate(self, pos: qd.Tensor) -> None:
-        """Truncate the displacement against the pairs of the last detection and write ``pos``."""
-        with without_fast_math():
-            if self.self_contact is None:
-                kernel_reset_ts(self.sizes, self.state)
-            else:
-                sc = self.self_contact
-                kernel_planar_truncation(sc.sizes, sc.topology_data, sc.pairs, self.state, self.relaxation)
-            kernel_apply_truncation(self.sizes, self.state, pos, self.max_displacement)
-
-    def truncate_incremental(self, pos: qd.Tensor, origin: qd.Tensor, delta: qd.Tensor) -> None:
-        """Incremental DAT from ``origin`` along ``delta`` against the pairs of the last detection, clamped to stay
-        inside ``|pos - ref_pos| <= max_displacement``, writing ``pos`` and ``state.displacement``.
-        """
-        with without_fast_math():
-            if self.self_contact is None:
-                kernel_reset_ts(self.sizes, self.state)
-            else:
-                sc = self.self_contact
-                kernel_planar_truncation_from(
-                    sc.sizes, sc.topology_data, sc.pairs, origin, delta, self.state, self.relaxation
-                )
-            kernel_apply_incremental_truncation(self.sizes, self.state, origin, delta, pos, self.max_displacement)
-
-    def truncate_p4_pass(self, pos: qd.Tensor, next_refresh: qd.Tensor, active_envs: qd.Tensor | None = None) -> None:
-        """One P4 DAT pass (unmasked on pass 0, masked on refresh passes), setting ``next_refresh[b] = 1`` if any
-        particle in environment ``b`` hit ``max_displacement``. On pass 0 (``active_envs is None``), clears
-        ``next_refresh`` first; on masked passes, callers clear ``next_refresh`` via :meth:`p4_prepare_pass`.
-        """
-        if self.self_contact is None:
-            raise ValueError("truncate_p4_pass requires self_contact to be enabled.")
-        with without_fast_math():
-            sc = self.self_contact
-            if active_envs is None:
-                next_refresh.fill(0)
-                kernel_planar_truncation(sc.sizes, sc.topology_data, sc.pairs, self.state, self.relaxation)
-                kernel_apply_p4_truncation(self.sizes, self.state, pos, self.max_displacement, next_refresh)
-            else:
-                kernel_planar_truncation_masked(
-                    sc.sizes, sc.topology_data, sc.pairs, self.state, self.relaxation, active_envs
-                )
-                kernel_apply_p4_truncation_masked(
-                    self.sizes, self.state, pos, self.max_displacement, active_envs, next_refresh
-                )
-
-    def p4_prepare_pass(self, pos: qd.Tensor, active_envs: qd.Tensor, next_refresh: qd.Tensor) -> None:
-        """Reset ``ref_pos`` to ``pos`` and ``displacement`` to ``target - pos`` for active P4 refresh environments."""
-        with without_fast_math():
-            kernel_p4_prepare_pass(self.sizes, pos, self.state, active_envs, next_refresh)
-
-    def ts(self) -> np.ndarray:
-        """The ``t`` of the last truncation, [N, B] float32 (copies device memory)."""
-        return np.ascontiguousarray(self.state.ts_bits.to_numpy()).view(np.float32)

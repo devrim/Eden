@@ -26,8 +26,8 @@ from eden.engine.solvers.nedo import (
     install_nedo_solver,
 )
 from eden.engine.solvers.nedo.materials import NedoRigid
-from eden.engine.solvers.nedo.solver import NedoFreeFallStepper
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoRigidSpec, NedoSoftGrid
+from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
 
 DT = 1.0 / 60.0
 GRAVITY = (0.0, 0.0, -9.81)

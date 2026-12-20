@@ -16,9 +16,9 @@ import torch
 import eden as en
 from eden.engine.solvers.nedo import NedoCloth, NedoOptions, create_nedo_scene
 from eden.engine.solvers.nedo.checkpoint import DEFORMABLE_WEIGHTS, fetch_nedo_weights
-from eden.engine.solvers.nedo.solver import NedoFreeFallStepper
 from eden.engine.solvers.nedo.specs import NedoClothGrid
 from eden.engine.solvers.nedo.stepper import NedoLearnedStepper
+from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
 from tests.engine.solvers.nedo.recorded_scenes import (
     GRAVITY,
     PR_WEIGHTS,
