@@ -2234,6 +2234,13 @@ def _within_force_band(lower, upper, other_lower, other_upper, band):
 
 
 @qd.func
+def _scatter_force(out: qd.template(), vertex, env, force):
+    # Several pairs can share a vertex. Vector += can lose contributions on CUDA.
+    for axis in qd.static(range(3)):
+        qd.atomic_add(out[vertex, env][axis], force[axis])
+
+
+@qd.func
 def func_self_contact_ee_contribution(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -2308,10 +2315,10 @@ def func_self_contact_ee_contribution(
         f0 = w0 * force + func_damp_collision(gap_rate, w0, n, kd)
         f1 = w1 * force + func_damp_collision(gap_rate, w1, n, kd)
         if qd.static(distribute):
-            scatter[a1, b] += f0
-            scatter[a2, b] += f1
-            scatter[b1, b] += (t - 1.0) * force + func_damp_collision(gap_rate, t - 1.0, n, kd)
-            scatter[b2, b] += -t * force + func_damp_collision(gap_rate, -t, n, kd)
+            _scatter_force(scatter, a1, b, f0)
+            _scatter_force(scatter, a2, b, f1)
+            _scatter_force(scatter, b1, b, (t - 1.0) * force + func_damp_collision(gap_rate, t - 1.0, n, kd))
+            _scatter_force(scatter, b2, b, -t * force + func_damp_collision(gap_rate, -t, n, kd))
     out = f0
     if end == 1:
         out = f1
@@ -2386,10 +2393,10 @@ def func_self_contact_vt_contribution(
         fc = -bary[2] * force + func_damp_collision(gap_rate, -bary[2], n, kd)
         fv = force + func_damp_collision(gap_rate, qd.f32(1.0), n, kd)
         if qd.static(distribute):
-            scatter[v, b] += fv
-            scatter[ta, b] += fa
-            scatter[tb, b] += fb
-            scatter[tc, b] += fc
+            _scatter_force(scatter, v, b, fv)
+            _scatter_force(scatter, ta, b, fa)
+            _scatter_force(scatter, tb, b, fb)
+            _scatter_force(scatter, tc, b, fc)
     out = fv
     if which == 1:
         out = fa
