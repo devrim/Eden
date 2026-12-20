@@ -311,12 +311,10 @@ def test_an_error_raises_at_the_next_check_unless_its_environment_is_reset():
     solver = scene.mochi_solver
     diverged = np.array([0, int(MochiErrorCode.MOCHI_DIVERGED)], dtype=np.int32)
 
-    # The error field is the only way to make the solver report an error on demand. The step latches what was flagged
-    # once it is over, which the mask reads, and a later step raises it: the next one, or the one after on a device
-    # whose check does not wait for it (see `Solver.check_errno`).
+    # The error field is the only way to make the solver report an error on demand. It is sticky, so the mask reads
+    # what was flagged right away, and a later step raises it: the next one, or the one after on a device whose check
+    # does not wait for it (see `ErrnoMixin.check_errno`).
     solver._errno.from_numpy(diverged)
-    assert solver.get_error_envs_mask().tolist() == [False, False]
-    scene.step()
     assert solver.get_error_envs_mask().tolist() == [False, True]
     with pytest.raises(gs.GenesisException, match="MochiSolver diverged"):
         for _ in range(2):
@@ -329,7 +327,7 @@ def test_an_error_raises_at_the_next_check_unless_its_environment_is_reset():
         lambda: box.set_qpos(box.get_qpos(), envs_idx=torch.tensor([False, True], device=gs.device)),
     ):
         solver._errno.from_numpy(diverged)
-        solver.update_errno()  # what the end of a step does
+        assert solver.get_error_envs_mask().tolist() == [False, True]
         clear()
         assert solver.get_error_envs_mask().tolist() == [False, False]
     for _ in range(10):

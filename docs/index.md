@@ -81,8 +81,8 @@ Quest, PICO or the Wuji Glove, and record or script demonstrations into HDF5 and
 
 ### Train, export, deploy
 
-Train with rsl_rl (the default), rl_games, skrl or Stable-Baselines3, on one GPU or many. Export a policy to ONNX
-or TorchScript, check it against MuJoCo with `eden deploy --mujoco`, then run it on hardware with `eden deploy`.
+Train with rsl_rl (the default), rl_games, skrl or Stable-Baselines3, on one GPU or many. Export a policy to ONNX,
+check it against MuJoCo with `eden deploy --mujoco`, then run it on hardware with `eden deploy`.
 
 </div>
 

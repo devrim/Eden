@@ -9,6 +9,9 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
   captures ran (a weight is read from the device, so it needs none) and whether the doubled weight reached
   the replayed reward. Every capture, and the replays after it, are checked against eager runs by the graph
   itself, so finishing without an error is the equivalence result.
+* ``task_replay TASK`` — exercise both default graphs across changing reset masks and scheduled updates.
+* ``masked_reset`` — compare the graphed rigid restore with Genesis on identical state for three mask shapes.
+* ``observation_replay`` — compare history windows with eager previews across partial resets.
 * ``python_state`` — a box env whose reward reads a Python counter it advances in ``compute()``. Reports the
   error a validated replay raises.
 * ``host_read`` — a box env whose reward reads a value back with ``.item()``. Reports the capture error.
@@ -55,7 +58,7 @@ RESET_ENVS = slice(0, 4)
 FRESH_CACHE: dict = {}
 
 
-def _box_env(reward_name: str, num_envs: int = 16, on_a_plane: bool = False):
+def _box_env(reward_name: str, num_envs: int = 16, on_a_plane: bool = False, **config_kwargs):
     from eden.envs.base import env_class_for_config
     from eden.options import BoxOptions, CudaGraphOptions, EnvOptions, PlaneOptions, SceneOptions
     from eden.options.managers.rewards import RewardManagerOptions, RewardTermOptions
@@ -71,6 +74,7 @@ def _box_env(reward_name: str, num_envs: int = 16, on_a_plane: bool = False):
         env_options=EnvOptions(num_envs=num_envs, cuda_graph_options=CudaGraphOptions()),
         scene_options=scene,
         reward_options=RewardManagerOptions(probe=RewardTermOptions(name=reward_name)),
+        **config_kwargs,
     )
     env = env_class_for_config(config).from_config(config, show_viewer=False)
     env.build()
@@ -301,8 +305,141 @@ def _stale_contacts(env, captures) -> dict:
     return {"captures": captures(), "error": error, "wrong_steps": wrong}
 
 
+def _masked_reset() -> dict:
+    """Compare two restores from the same live state, including derived fields absent from checkpoints."""
+    import torch
+    from genesis.utils.data import ArrayItem, DataKind
+    from genesis.utils.misc import qd_to_torch
+
+    env = _box_env("contact_count_reward", on_a_plane=True)
+    fast = env._masked_reset
+    assert fast is not None, "A plain rigid box scene must activate masked reset"
+    solver = env.rigid_solver
+    live = {
+        item.name: qd_to_torch(item.array, copy=False)
+        for item in solver.data
+        if isinstance(item, ArrayItem)
+        and item.kind == DataKind.STATE
+        and item.name in env.reset_state.solvers["RigidSolver"].arrays
+    }
+    live["steps"] = env.scene.sim._steps
+    live["dynamic"] = qd_to_torch(solver.dyn_info.equalities.n_dynamic_constraints, copy=False)
+    collider = solver.collider.collider_state
+    live["contacts"] = qd_to_torch(collider.n_contacts, copy=False)
+    for field in ("link_a_idx", "link_b_idx", "geom_a_idx", "geom_b_idx", "pos", "normal", "force", "penetration"):
+        live[f"contact.{field}"] = qd_to_torch(getattr(collider.contact_data, field), copy=False)
+    for field in ("n_rows", "n_rows_equality", "n_rows_frictionloss", "n_rows_cone"):
+        live[field] = qd_to_torch(getattr(solver.constraint_solver.constraint_state, field), copy=False)
+
+    ids = torch.arange(env.num_envs, device=env.device)
+    for _ in range(16):
+        env.scene.step()
+    assert live["contacts"].any() and live["contact.force"].any()
+    solver.add_weld_constraint(env.entities["box"].links[0].idx, env.entities["plane"].links[0].idx)
+    assert live["dynamic"].all()
+    # Exercise vector components and counters that are normally zero for a free box.
+    live["dyn_state.links.cfrc_input_ang"].fill_(1)
+    live["n_rows_equality"].fill_(2)
+    live["errno"].fill_(1)  # Genesis 1.6 keeps errors in the solver until each row resets.
+    before = {k: v.clone() for k, v in live.items()}
+    for mask in (ids < 0, ids % 2 == 0, ids >= 0):
+        for key, value in live.items():
+            value.copy_(before[key])
+        if mask.any():
+            env.scene.reset(state=env.reset_state, envs_idx=ids[mask])
+        expected = {k: v.clone() for k, v in live.items()}
+        for key, value in live.items():
+            value.copy_(before[key])
+        fast(mask)
+        torch.testing.assert_close(live, expected, rtol=0, atol=0, equal_nan=True)
+    assert fast._graph is not None
+    return {"masks": 3}
+
+
+def _observation_replay() -> dict:
+    """Preview each frame eagerly without advancing history, then commit that frame through the graph."""
+    import torch
+
+    from eden.managers.terms.observations.common import episode_phase
+    from eden.managers.terms.observations.proprio import base_pos
+    from eden.options import ObservationGroupOptions, ObservationManagerOptions
+    from eden.terms import ObsTerm
+
+    options = ObservationManagerOptions(
+        policy=ObservationGroupOptions(
+            position=ObsTerm.configure(func=base_pos, params={"entity_name": "box"}),
+            phase=ObsTerm.configure(func=episode_phase),
+            history_length=3,
+        )
+    )
+    env = _box_env("scaled_height_reward", observation_options=options)
+    graph = env._obs_graph
+    assert graph is not None
+    previous = snapshot = captured = None
+    replays = 0
+    for step in range(12):
+        env.scene.step()
+        env.episode_length_buf.add_(1)
+        if step in (4, 8):
+            env.reset(envs_idx=slice(0, env.num_envs // 2))
+        expected = env.observation_manager.compute(update_history=False)["policy"].clone()
+        actual = graph()["policy"]
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        if previous is not None:
+            assert torch.equal(previous, snapshot)
+        previous, snapshot = actual, actual.clone()
+        if captured is not None:
+            assert graph._graph is captured
+            replays += 1
+        captured = graph._graph
+    return {"replays": replays}
+
+
+def _task_replay(task: str) -> int:
+    import torch
+
+    from eden.envs.base import env_class_for_config
+    from eden.tasks import TASK_REGISTRY
+
+    cfg = TASK_REGISTRY.build(task)
+    cfg.env_options.num_envs = 32
+    parkour = task == "extreme_parkour_teacher"
+    if parkour:
+        cfg.env_options.batch_dofs_info = True
+    env = env_class_for_config(cfg).from_config(cfg, show_viewer=False)
+    env.build()
+    if parkour:
+        env.load_state_dict({"common_step_counter": 24})
+    env.reset(seed=0)
+    action = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
+    with torch.inference_mode():
+        for step in range(20):
+            if step >= 6:
+                env.episode_length_buf[step % 4] = env.max_episode_length - 1
+            obs, *_ = env.step(action)
+            if task in ("assistmimic_bed", "piano") and step in (7, 18):
+                # Pose writes during reset invalidate Genesis' derived link state.
+                # Check the replay before any eager read can refresh those links.
+                eager = env.observation_manager.compute(update_history=False)
+                torch.testing.assert_close(obs, eager)
+            if parkour and step == 0:
+                assert obs["policy"][:, 53:185].abs().max() > 0  # scan due on restored step 25
+        graph = env._obs_graph
+        assert graph is not None and graph._graph is not None
+        if parkour:
+            # An interval event can write gains after post_reset, immediately before observations.
+            robot = env.entities["robot"]
+            kp = robot.default_dofs_kp.expand(env.num_envs, -1)
+            robot.set_dofs_kp(kp * 1.2, dofs_idx_local=robot.dofs_idx_local)
+            replayed = graph()["policy"][:, 199:211].clone()
+            eager = env.observation_manager.compute()["policy"][:, 199:211]
+            assert eager.abs().max() > 0.1
+            torch.testing.assert_close(replayed, eager, rtol=0, atol=0)
+    return len(graph._recaptures)
+
+
 def main(scenario: str, task: str | None) -> None:
-    import eden as en  # before genesis and torch (DDP import order)
+    import eden as en  # isort: skip  # before genesis and torch (DDP import order)
     import genesis as gs
 
     en.init(backend=gs.gpu, logging_level="WARNING")
@@ -319,6 +456,17 @@ def main(scenario: str, task: str | None) -> None:
         return capture(self, *args)
 
     GradedPhaseGraph._capture = counting_capture
+
+    if scenario in ("masked_reset", "observation_replay"):
+        _register_probe_terms()
+        result = _masked_reset() if scenario == "masked_reset" else _observation_replay()
+        print("RESULT " + json.dumps(result))
+        return
+
+    if scenario == "task_replay":
+        recaptures = _task_replay(task)
+        print("RESULT " + json.dumps({"captures": captures, "observation_recaptures": recaptures}))
+        return
 
     if scenario == "task":
         from eden.envs.base import env_class_for_config
@@ -410,7 +558,7 @@ def main(scenario: str, task: str | None) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("scenario", choices=("task", *BOX_REWARDS))
+    parser.add_argument("scenario", choices=("task", "task_replay", "masked_reset", "observation_replay", *BOX_REWARDS))
     parser.add_argument("task", nargs="?")
     args = parser.parse_args()
     main(args.scenario, args.task)

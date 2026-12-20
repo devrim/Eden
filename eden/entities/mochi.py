@@ -179,9 +179,19 @@ class MochiRigidEntity(RigidEntity):
             _, links_idx_local = self.find_named_links_idx_local(links, preserve_order=True)
         self._entity.set_contact_params(links_idx_local=links_idx_local, **params)
 
-    def set_friction(self, friction: float) -> None:
+    def set_friction(self, friction: float | torch.Tensor) -> None:
         """Set the Coulomb friction coefficient of every link."""
-        self._entity.set_friction(friction)
+        if isinstance(friction, torch.Tensor):
+            if friction.numel() != 1:
+                raise ValueError(
+                    f"MochiRigidEntity.set_friction expects a scalar float or 1-element tensor, got shape "
+                    f"{tuple(friction.shape)}: Mochi contact friction is shared across all environments rather "
+                    f"than batched per-env. Pass a single float or 0-D tensor instead."
+                )
+            value: float = float(friction.item())
+        else:
+            value = friction
+        self._entity.set_friction(value)
 
     def set_has_gravity(self, has_gravity: bool) -> None:
         """Switch gravity on or off for this body."""

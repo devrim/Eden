@@ -11,7 +11,7 @@
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/eden-world?period=total&units=ABBREVIATION&left_color=GREY&right_color=BLUE&left_text=downloads)](https://pepy.tech/projects/eden-world)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
-[![Genesis 1.5.1](https://img.shields.io/badge/genesis-1.5.1-ff69b4.svg)](https://github.com/Genesis-Embodied-AI/genesis-world/releases/tag/v1.5.1)
+[![Genesis 1.7.0](https://img.shields.io/badge/genesis-1.7.0-ff69b4.svg)](https://github.com/Genesis-Embodied-AI/genesis-world/releases/tag/v1.7.0)
 [![Docs](https://img.shields.io/badge/docs-online-brightgreen.svg)](https://embodied-ai-nexus.github.io/Eden)
 
 [Installation](#installation) · [Quick start](#quick-start) · [Gallery](#gallery) · [Documentation](https://embodied-ai-nexus.github.io/Eden) · [Citation](#citation)
@@ -64,7 +64,7 @@ uv sync --all-extras --all-groups # the groups add the extras' git-only packages
 source .venv/bin/activate         # Windows: .venv\Scripts\activate
 ```
 
-`uv sync` alone installs the core plus the dev tools (ruff, pre-commit, pytest).
+`uv sync` alone installs the core plus the dev tools (ruff, ty, pre-commit, pytest).
 
 ## Quick start
 
@@ -81,7 +81,7 @@ Sim-to-sim, sim-to-real and export:
 ```bash
 eden deploy --task <task> --checkpoint model.pt --mujoco    # sim-to-sim check
 eden deploy --task <task> --checkpoint model.pt             # real hardware
-eden export --task <task> --checkpoint model.pt             # ONNX / TorchScript + policy_spec.json
+eden export --task <task> --checkpoint model.pt             # ONNX + policy_spec.json
 ```
 
 ### A task is one config

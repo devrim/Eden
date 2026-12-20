@@ -1324,7 +1324,7 @@ def func_soft_contact_eval(
         if qd.static(record):
             for i in qd.static(range(sample_verts.n)):
                 qd.atomic_add(soft_state.verts_contact_force[sample_verts[i], i_b], (w * bary[i]) * force)
-            qd.atomic_add(dyn_state.links.contact_force[i_lb, i_b], -w * force)
+            qd.atomic_add(mochi_state.links_contact_force[i_lb, i_b], -w * force)
 
 
 @qd.kernel
@@ -2861,7 +2861,7 @@ def func_soft_collider_eval(
                                 qd.atomic_or(errno[i_b], MochiErrorCode.OVERFLOW_MOCHI_CONTACTS)
                         if qd.static(record):
                             if kind_a == 0:
-                                qd.atomic_add(dyn_state.links.contact_force[i_la, i_b], wf)
+                                qd.atomic_add(mochi_state.links_contact_force[i_la, i_b], wf)
                             else:
                                 sample_verts = soft_info.samples_verts[i_sample]
                                 bary = soft_info.samples_bary[i_sample]
@@ -4024,7 +4024,7 @@ def func_pc_collider_eval(
                     qd.atomic_or(errno[i_b], MochiErrorCode.OVERFLOW_MOCHI_CONTACTS)
             if qd.static(record):
                 if kind_a == 0:
-                    qd.atomic_add(dyn_state.links.contact_force[i_la, i_b], wf)
+                    qd.atomic_add(mochi_state.links_contact_force[i_la, i_b], wf)
                 else:
                     sample_verts = soft_info.samples_verts[i_sample]
                     bary = soft_info.samples_bary[i_sample]

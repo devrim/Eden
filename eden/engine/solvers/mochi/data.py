@@ -266,7 +266,7 @@ def get_mochi_samples_info(solver):
 class MochiInfo:
     kind: ClassVar[DataKind] = DataKind.CONSTANT
     links: MochiLinksInfo
-    geoms: MochiGeomsInfo
+    geoms: MochiGeomsInfo = field(kind=DataKind.INFO)
     samples: MochiSamplesInfo
     # Whether contact between two links is enabled (layer and entity filters folded in).
     links_pair_enabled: qd.Tensor = field(kind=DataKind.INFO)
@@ -426,6 +426,7 @@ class MochiState:
     links_vel: qd.Tensor = field(kind=DataKind.STATE)
     links_ang: qd.Tensor = field(kind=DataKind.STATE)
     links_vsym: qd.Tensor = field(kind=DataKind.STATE)
+    links_contact_force: qd.Tensor = field(kind=DataKind.DERIVED)
     # Step-start extrapolation and stage-start reference of the current solve (identical for single-stage schemes).
     qpos_step_start: qd.Tensor
     qpos_stage_start: qd.Tensor
@@ -520,6 +521,7 @@ def get_mochi_state(solver, max_pairs, has_dense):
         links_vel=V(dtype=gs.qd_vec3, shape=(n_links_, _B)),
         links_ang=V(dtype=gs.qd_vec3, shape=(n_links_, _B)),
         links_vsym=V(dtype=gs.qd_mat3, shape=(n_links_, _B)),
+        links_contact_force=V(dtype=gs.qd_vec3, shape=(n_links_, _B)),
         qpos_step_start=V(dtype=gs.qd_float, shape=(n_qs_, _B)),
         qpos_stage_start=V(dtype=gs.qd_float, shape=(n_qs_, _B)),
         dofs_vel_stage_start=V(dtype=gs.qd_float, shape=(n_dofs_rigid_, _B)),

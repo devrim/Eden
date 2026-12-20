@@ -468,10 +468,6 @@ every simulation step. Set `update_sensors_every_substep=True` to update on ever
 sensors advance their per-step state outside this loop, so they keep time either way (see
 [Engine add-ons](engine-addons.md)).
 
-!!! warning "`scene.read_sensors()` raises in a scene with an Eden sensor"
-    Genesis' `scene.read_sensors()` / `entity.read_sensors()` label results through `gs.sensors.types`, which cannot
-    name a sensor defined outside Genesis. Read sensors through `env.sensors[name].read()` or `SensorRead` instead.
-
 ## The viewer and browser recordings
 
 `show_viewer=True` (on `EnvBase` or `from_config`) opens Genesis' interactive viewer, which always rasterizes. These

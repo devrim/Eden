@@ -1,4 +1,4 @@
-"""Allocation-free external CUDA capture for Quadrants 1.5.0.
+"""Allocation-free external CUDA capture for Quadrants 1.6.0.
 
 Explicit-stream argument allocation is illegal in conditional bodies and
 ordinary replay can outlive the launch context (Quadrants #1271 and #1272).
@@ -89,9 +89,9 @@ class _Bindings:
     """
 
     def __init__(self):
-        if qd.__version__ != (1, 5, 0):
+        if qd.__version__ != (1, 6, 0):
             raise RuntimeError(
-                "warp_contacts=True requires Quadrants 1.5.0 for CUDA graph capture. Use warp_contacts=False for the native solver."
+                "warp_contacts=True requires Quadrants 1.6.0 for CUDA graph capture. Use warp_contacts=False for the native solver."
             )
         self.lib = _load_adapter()
         self.lib.bind_one.argtypes = [ptr, ptr, ptr, ct.c_int, ct.POINTER(ptr)]

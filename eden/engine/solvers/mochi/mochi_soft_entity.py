@@ -636,6 +636,10 @@ class MochiSoftEntity(Entity):
         return self._idx_in_solver
 
     @property
+    def idx_local(self):
+        return self._idx_in_solver
+
+    @property
     def is_shell(self):
         return self._is_shell
 

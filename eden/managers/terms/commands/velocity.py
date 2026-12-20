@@ -33,6 +33,7 @@ class UniformVelocityCommand(CommandTerm):
     heading_control_stiffness: float = 1.0
     rel_standing_envs: float = 0.0
     rel_heading_envs: float = 1.0
+    _resample_accepts_empty_mask = True
     lin_vel_x_range: tuple[float, float] = (0.0, 0.0)
     lin_vel_y_range: tuple[float, float] = (0.0, 0.0)
     ang_vel_z_range: tuple[float, float] = (0.0, 0.0)

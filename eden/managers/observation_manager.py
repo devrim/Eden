@@ -572,10 +572,14 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
         # overwritten) to avoid pinning tensors.
         self._raw_cache.clear()
         obs_buffer: dict[str, torch.Tensor | dict[str, torch.Tensor]] = dict()
-        # One pass for `compute_once` (ManagerBase): terms share an intermediate within it, across groups too.
-        with self.compute_pass():
-            for group_name in self._group_obs_term_names:
-                obs_buffer[group_name] = self.compute_group(group_name, update_history)
+        try:
+            with self.compute_pass():
+                for group_name in self._group_obs_term_names:
+                    obs_buffer[group_name] = self.compute_group(group_name, update_history)
+        finally:
+            # Raw frames may alias live actions and commands. Leaving those aliases reachable after
+            # warmup makes the graded graph watch temporary cache entries as persistent inputs.
+            self._raw_cache.clear()
         return obs_buffer
 
     def compute_group(self, group_name: str, update_history: bool = False) -> torch.Tensor | dict[str, torch.Tensor]:

@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from eden.options.managers.events import EventTermOptions
 
 
-@torch.jit.script
 def _fused_gaussian_kernel(
     x: torch.Tensor,
     y: torch.Tensor,

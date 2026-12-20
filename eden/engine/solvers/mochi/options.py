@@ -11,6 +11,8 @@ from genesis.options.solvers import GravityMixin, KinematicVisOptions, TimeBased
 from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, UnitInterval
 from pydantic import Field, StrictBool
 
+from eden.engine.solvers.aero.options import AeroOptions
+
 
 class MochiOptions(GravityMixin, TimeBasedMixin):
     """
@@ -198,6 +200,9 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         in it and allocated at the first solve). Defaults to 6.
     """
 
+    aero: AeroOptions | None = None
+    """Couple shells to incompressible air. Requires backward Euler and disabled sleeping."""
+
     IK_max_targets: PositiveInt = 6
     integrator: Literal["backward_euler", "bdf2"] = "backward_euler"
     use_newton_euler_inertia: StrictBool = False
@@ -250,5 +255,7 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     so griffe flags every entry there (``docs/hooks/griffe_warnings.py``)."""
 
     def model_post_init(self, context: Any) -> None:
+        if self.aero is not None and (self.integrator != "backward_euler" or self.use_sleeping):
+            gs.raise_exception("AERO requires backward_euler and use_sleeping=False.")
         if not (0.0 < self.linesearch_alpha < 1.0):
             gs.raise_exception("`linesearch_alpha` must be strictly between 0 and 1.")

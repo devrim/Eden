@@ -1,4 +1,4 @@
-// Graph adapter for a single ordinary Quadrants 1.5.0 kernel with fixed tensor
+// Graph adapter for a single ordinary Quadrants 1.6.0 kernel with fixed tensor
 // pointers, no return values, AD, print, checkpoints or dynamic arguments.
 // Inspect the launch with the CUDA driver, bind a graph-lifetime argument
 // buffer instead of replaying malloc, host-to-device copy and free.

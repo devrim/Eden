@@ -69,10 +69,11 @@ class SensorOptions(ConfigurableOptions):
         if "track_link_idx" not in getattr(sensor_cls, "model_fields", {}):
             raise ValueError(f"{sensor_cls.__name__} has no track_link_idx field; remove track_link_names.")
         n = len(names)
-        cur = tuple(self.sensor.track_link_idx)
+        cur_raw = getattr(self.sensor, "track_link_idx")
+        cur = tuple(cur_raw)
         # ``track_link_idx`` is resolved from ``track_link_names`` during env build. Preserve any
         # non-placeholder values if this model is revalidated after build or after an in-process reload.
-        if len(cur) != n and not any(idx != 0 for idx in cur):
+        if not any(idx != 0 for idx in cur) and (len(cur) != n or not isinstance(cur_raw, tuple)):
             self.sensor = self.sensor.model_copy(update={"track_link_idx": tuple(0 for _ in range(n))})
         return self
 

@@ -86,54 +86,49 @@ from eden.engine.sensors import SpatialAudio, SpatialAudioSensor
 assert SensorManager.SENSOR_TYPES_MAP[SpatialAudio] is SpatialAudioSensor  # no Genesis edit
 ```
 
-!!! warning "`scene.read_sensors()` raises `AttributeError` in a scene with an out-of-tree sensor"
-    The `gs.sensors.types.<Name>` tag namespace resolves names out of `genesis.options.sensors`, so it cannot see an
-    Eden-side options class, and `scene.read_sensors()` / `entity.read_sensors()` label their results through it.
-    They therefore raise `AttributeError` in any scene that holds an out-of-tree sensor. Nothing in Eden uses that
-    path: `env.sensors[name].read()` and the `SensorRead` observation term go through `sensor.read()`, which works.
-    `tests/engine/sensors/test_spatial_audio.py` pins the limitation, so a Genesis fix is noticed at the pin bump.
-
-A sensor subclasses `SimpleSensor`, declaring its options, shared-context and metadata classes as type parameters.
+A sensor splits into a per-sensor handle (`SimpleSensor`) and a batched per-type array (`SimpleSensorArray`), declaring its options and array classes as type parameters.
 Genesis reads them off `__orig_bases__`, so the parameterization is the registration:
 
 ```python
-class MySensor(SimpleSensor[MyOptions, MyContext, MyMetadata]):
-    _anchor_entity_cls = frozenset({None, RigidEntity})  # what it may be attached to; None admits a static sensor
-    def __init__(self, options): ...          # takes the options alone, and calls super().__init__(options) first
-    def build(self): ...                      # resolve handles, grow per-class metadata
-    def _get_return_format(self): ...         # read() shape; runs at construction
-    @classmethod
-    def _update_raw_data(cls, ctx, meta, raw_data_T): ...   # per step, batched over all instances
+class MySensorArray(SimpleSensorArray[MyOptions, torch.Tensor]):
+    def build(self, n_envs: int) -> None: ...               # resolve handles, allocate batched buffers
+    def _get_field_specs(self, sensor) -> FieldSpec: ...    # read() shape & dtype for each sensor
+    def _update_raw_data(self, raw_data) -> None: ...       # per step, batched over all instances
+
+class MySensor(SimpleSensor[MyOptions, MySensorArray]):
+    _anchor_entity_cls = frozenset({None, RigidEntity})     # what it may be attached to; None admits a static sensor
+    def __init__(self, options, idx_local, array, anchor): ...  # validate options/anchor, call super().__init__(...)
 ```
 
-Seven things to know before you write one:
+Six things to know before you write one:
 
-- **`_get_return_format()` runs during `__init__`, not `build()`.** The read cache is sized from it, so anything the
-  shape depends on has to be resolvable at construction. Eden creates entities before sensors, so resolving names
-  against the scene is fine (see `ActuationAudioSensor._resolve_dofs`).
-- **The per-step hooks are classmethods.** One call updates every instance of the class, which is why per-instance
-  state goes in the shared *metadata* (grown one column per sensor in `build()`) and not on `self`.
+- **`_get_field_specs(sensor)` runs during `SimpleSensorArray.build()`.** The read cache is sized from it, so
+  anything the shape depends on has to be resolvable at build (or construction). Eden creates entities before sensors,
+  so resolving names against the scene is fine (see `ActuationAudioSensor._resolve_dofs`).
+- **Per-step updates live on the `SimpleSensorArray`.** One `_update_raw_data(raw_data)` call updates every instance
+  of the sensor type at once, so shared/batched state belongs on the array (sized in `build(n_envs)`), while
+  per-sensor handles stay thin wrappers.
 - **The attachment is not in the options.** `eden.entities.sensor.Sensor.pre_build` resolves
   `SensorOptions.attach_entity_name` / `attach_link_name` into an anchor (the entity, or one of its links) and calls
   `scene.add_sensor(anchor, options)`. The constructor reads it back as `self.entity` / `self.link` once
-  `super().__init__(options)` returns; the deprecated `entity_idx` / `link_idx_local` fields stay at their defaults.
-  `_anchor_entity_cls` decides which anchors Genesis accepts. A sensor that needs an entity but tolerates the static
-  default checks `self.entity is None` in its constructor and names `attach_entity_name` in the error: that is the
-  knob the caller set. The options have no `_validate(sim)` hook any more; scene-wide checks (a material name that
-  must exist) go in the constructor too, through `self._manager.sim`.
+  `super().__init__(options, idx_local, array, anchor)` returns; the deprecated `entity_idx` / `link_idx_local` fields
+  stay at their defaults. `_anchor_entity_cls` decides which anchors Genesis accepts. A sensor that needs an entity
+  but tolerates the static default checks `self.entity is None` in its constructor and names `attach_entity_name` in
+  the error: that is the knob the caller set. The options have no `_validate(sim)` hook any more; scene-wide checks (a
+  material name that must exist) go in the constructor too, through `self._manager.sim`.
 - **A whole-entity sensor refuses a link anchor.** An entity anchor stands for its base link, so `self.link_idx` is
   the base link's index unless `attach_link_name` named another one. A sensor that voices a whole entity
   (`ActuationAudio`, `PianoAudio`) raises when `self.link_idx != self.entity.base_link.idx` rather than ignore the
   link.
-- **A link-attached sensor must use Genesis' attachment mixins.** Subclass `KinematicSensorMixin` (or
-  `RigidSensorMixin`) and mix `KinematicSensorMetadataMixin` into the metadata, as `SpatialAudioSensor` does. Eden's
-  `Sensor.get_pos()` / `get_quat()` / `set_pos_offset()` read the `offsets_pos` / `offsets_quat` those mixins
-  maintain, so a sensor that resolves its own link breaks all three, and gets `pos_offset` wrong unless it rotates it
-  into the link's frame. Conversely, an options base brings fields with it: if the sensor has no use for an inherited
-  one (`ActuationAudio` ignores `euler_offset`), refuse a non-default value in `model_post_init` rather than drop it.
-- **A `build()` override calls `super().build()` first.** The base build marks the sensor built, which its guarded
-  accessors read.
-- **Use a `SharedSensorContext` for anything scene-level**, as the next section explains.
+- **A link-attached sensor must use Genesis' attachment mixins.** Subclass `LinkPoseSensorMixin` (or
+  `RigidSensorMixin`) on the handle and `KinematicSensorArrayMixin` (or `RigidSensorArrayMixin`) on the array, as
+  `SpatialAudioSensor` / `SpatialAudioSensorArray` do. Eden's `Sensor.get_pos()` / `get_quat()` / `set_pos_offset()`
+  read the `attachment_info.offsets_pos` / `offsets_quat` those mixins maintain, so a sensor that resolves its own
+  link breaks all three, and gets `pos_offset` wrong unless it rotates it into the link's frame. Conversely, an
+  options base brings fields with it: if the sensor has no use for an inherited one (`ActuationAudio` ignores
+  `euler_offset`), refuse a non-default value in `model_post_init` rather than drop it.
+- **A `build(n_envs)` override calls `super().build(n_envs)` first**, and use a `SharedSensorContext` for anything
+  scene-level, as the next section explains.
 
 ### `SharedSensorContext`: the seam that avoids a fork
 
@@ -172,7 +167,7 @@ Each module then declares the Genesis class members it overrides, calls or reads
 guarantee:
 
 ```python
-require_members(__name__, {SimpleSensor: ("_update_raw_data", "_get_return_format"), RigidJoint: ("dof_start",)})
+require_members(__name__, {SimpleSensorArray: ("_update_raw_data", "_get_field_specs"), RigidJoint: ("dof_start",)})
 ```
 
 `eden.engine._surface.require_members` raises at import, naming the module, every missing member and the installed

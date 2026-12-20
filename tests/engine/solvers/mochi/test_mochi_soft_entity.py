@@ -10,6 +10,7 @@ from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 from eden.engine.solvers.mochi import MochiOptions, create_mochi_scene
 from eden.engine.solvers.mochi import materials as mochi_materials
+from eden.engine.solvers.mochi.data import MochiSoftState
 from eden.engine.solvers.mochi.linear_solver import kernel_condense_dense
 from eden.engine.solvers.mochi.mochi_solver import _kernel_activate_all_envs
 from eden.engine.solvers.mochi.soft import kernel_soft_condense_dense
@@ -115,7 +116,7 @@ def test_attachment_step_kernels_agree(show_viewer):
 
 
 @qd.kernel
-def _kernel_shift_vertex(i_v: int, k: int, delta: float, soft_state: qd.template()):
+def _kernel_shift_vertex(i_v: int, k: int, delta: float, soft_state: MochiSoftState):
     soft_state.verts_pos[i_v, 0][k] += delta
 
 
