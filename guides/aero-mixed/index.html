@@ -1383,6 +1383,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../aero-strong/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strong Shell and Air Coupling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-open-flow/" class="md-nav__link">
         
   
@@ -5138,12 +5166,14 @@ points and shell vertices interact with the air. Mochi owns the grid and
 steps it with the scene. Use <a href="../aero-rigid/">SharedRigidAero</a> only in
 rigid-only scenes.</p>
 <h2 id="how-the-solvers-exchange-momentum">How the solvers exchange momentum<a class="headerlink" href="#how-the-solvers-exchange-momentum" title="Permanent link">&para;</a></h2>
-<p>Each physics substep starts with both solid solvers predicting motion.
+<p>In split mode, each physics substep starts with both solid solvers predicting motion.
 AERO advances the air once and solves for normal impulses at all interfaces
 together. Each articulated tree uses its full generalized mass matrix.
 Shell vertices use lumped masses and pins have zero mobility. AERO applies
 the opposite impulses to the air and corrects the solid velocities. The
 position changes take effect on the next predictor.</p>
+<p><a href="../aero-strong/">Strong coupling</a> repeats the Mochi solve with the updated air
+load. Native rigid dynamics still advance once per substep.</p>
 <p>Inspect <code>aero.grid.velocity</code>, shell <code>aero.impulse</code> and <code>aero.slip</code>, and native
 <code>aero.rigid.impulse</code> and <code>aero.rigid.slip</code> after stepping. Slip measures the
 remaining difference in normal velocity in m/s. Environments have separate

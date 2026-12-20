@@ -16,7 +16,7 @@
         <link rel="prev" href="../physics/">
       
       
-        <link rel="next" href="../aero-open-flow/">
+        <link rel="next" href="../aero-strong/">
       
       
         
@@ -1468,6 +1468,34 @@
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../aero-strong/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strong Shell and Air Coupling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -5180,7 +5208,8 @@ Rigid attachments are unsupported. Each environment has its own grid shared by
 all its shells. Scene checkpoints include the air velocity, shell impulses and
 normal velocity mismatch, including for partial resets.</p>
 <h2 id="numerical-method-and-limits">Numerical method and limits<a class="headerlink" href="#numerical-method-and-limits" title="Permanent link">&para;</a></h2>
-<p>At every physics substep, Mochi predicts shell motion with its implicit elasticity
+<p>To solve for motion and air load in the same substep, see <a href="../aero-strong/">Strong coupling</a>.</p>
+<p>In the default split mode, Mochi predicts shell motion with its implicit elasticity
 and contact solve. AERO transports face velocities on a periodic staggered grid
 with conservative upwind fluxes, explicit viscosity and CFL substeps. A discrete
 FFT pressure projection removes divergence while preserving mean velocity.</p>
@@ -5195,7 +5224,7 @@ residual exceeds <code>tolerance</code>, increase <code>iterations</code> or ref
 spacing close to the vertex spacing to resolve nearby constraints.</p>
 <p>This Eden implementation takes inspiration from
 <a href="https://github.com/ExcitedButter/String/tree/ed8d6f8c0fc610da7dc59f6700e1335e4e1eefd9/String_World/AERO">STRING AERO</a>.
-It uses a uniform periodic grid and split velocity projection. STRING uses adaptive
+Eden defaults to a uniform periodic grid and split velocity projection. STRING uses adaptive
 air discretization and consensus ADMM. The default box measures 30 × 30 × 40 cm
 with 12.5 mm cells. Flow wraps across boundaries, so increase the domain to study
 sensitivity to periodic images. The examples exercise two-way coupling and do not
@@ -5309,13 +5338,13 @@ loads without interpreting them as drag coefficients.</p>
         
         
           
-          <a href="../aero-open-flow/" class="md-footer__link md-footer__link--next" aria-label="Next: Open Air Boundaries and Flow Sources">
+          <a href="../aero-strong/" class="md-footer__link md-footer__link--next" aria-label="Next: Strong Shell and Air Coupling">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Open Air Boundaries and Flow Sources
+                Strong Shell and Air Coupling
               </div>
             </div>
             <div class="md-footer__button md-icon">
