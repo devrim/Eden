@@ -69,10 +69,11 @@ from genesis.engine.render_context import (
     select_view_shapes,
 )
 from genesis.engine.simulator import Simulator
-from genesis.engine.solvers.base_solver import ErrorCode, GravityMixin, Solver, TimeBasedMixin
+from genesis.engine.solvers.base_solver import ERROR_CODE, GravityMixin, Solver, TimeBasedMixin
 from genesis.engine.solvers.rigid.data import GeomsState
 from genesis.engine.state_change import StateChange, mutates
 from genesis.utils.data import ArrayItem, Config, ConfigItem, DataItem, DataKind, eoa, iter_data
+from genesis.utils.geom import transform_pos_quat_by_trans_quat
 from genesis.utils.misc import qd_destroy_data, qd_isfinite
 
 from eden.engine._surface import require_members
@@ -128,7 +129,7 @@ require_members(
 )
 
 
-class NedoErrorCode(ErrorCode):
+class NedoErrorCode(ERROR_CODE):
     """The errors the kernels of the NeDO solver flag per environment, raised at the start of the next step."""
 
     NEDO_NON_FINITE = auto()
@@ -416,27 +417,23 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                 ),
                 NedoErrorCode.NEDO_BODY_CONTACT_OVERFLOW: self._body_contact_overflow_message,
                 NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW: lambda: (
-                    f"NeDO self-contact exhausted the vertex-triangle pool in environments "
-                    f"{self._flagged_envs(NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW)}. "
+                    "NeDO self-contact exhausted the vertex-triangle pool. "
                     "Increase NedoOptions.vertex_contact_buffer_size to reserve more shared slots."
                     if self._options.collision_backend == "counting"
                     else "NeDO self-contact: a vertex found more vertex-triangle pairs within self_contact_margin + "
                     "self_contact_gap than NedoOptions.vertex_contact_buffer_size "
-                    f"({self._options.vertex_contact_buffer_size}) holds, in environments "
-                    f"{self._flagged_envs(NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW)}. The extra pairs were dropped, "
+                    f"({self._options.vertex_contact_buffer_size}) holds. The extra pairs were dropped, "
                     "so those vertices can pass through triangles. Fix: raise vertex_contact_buffer_size (each slot "
                     "costs 4 float32 vectors per particle per environment), or lower self_contact_margin / "
                     "self_contact_gap. Masking the error flag leaves the dropped pairs dropped."
                 ),
                 NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW: lambda: (
-                    f"NeDO self-contact exhausted the edge-edge pool in environments "
-                    f"{self._flagged_envs(NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW)}. "
+                    "NeDO self-contact exhausted the edge-edge pool. "
                     "Increase NedoOptions.edge_contact_buffer_size to reserve more shared slots."
                     if self._options.collision_backend == "counting"
                     else "NeDO self-contact: an edge found more edge-edge pairs within self_contact_margin + "
                     "self_contact_gap than NedoOptions.edge_contact_buffer_size "
-                    f"({self._options.edge_contact_buffer_size}) holds, in environments "
-                    f"{self._flagged_envs(NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW)}. The extra pairs were dropped, "
+                    f"({self._options.edge_contact_buffer_size}) holds. The extra pairs were dropped, "
                     "so those edges can pass through each other. Fix: raise edge_contact_buffer_size (each slot costs "
                     "2 float32 vectors per bending edge per environment), or lower self_contact_margin / "
                     "self_contact_gap. Masking the error flag leaves the dropped pairs dropped."
@@ -499,7 +496,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         ]
         colliders = []
         for entity in self._collider_entities:
-            if entity._enable_heterogeneous:
+            if entity._is_heterogeneous:
                 gs.raise_exception(
                     f"Rigid entity '{entity.name}' is heterogeneous (a morph per environment), which the NeDO colliders "
                     "do not follow yet: they hold one set of geoms for every environment. Leave it out of "
@@ -540,9 +537,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             geoms = [(geom, link) for link in rigid_model.authored_links(entity.desc) for geom in link.geoms]
             for geom, link in geoms:
                 collider = colliders[i_collider]
-                pos, quat = gs.utils.geom.transform_pos_quat_by_trans_quat(
-                    geom.pos, geom.quat, link.world_pos, link.world_quat
-                )
+                pos, quat = transform_pos_quat_by_trans_quat(geom.pos, geom.quat, link.world_pos, link.world_quat)
                 if geom.type == gs.GEOM_TYPE.MESH:
                     gs.raise_exception(
                         f"Rigid entity '{entity.name}' has a mesh geom, which NeDO bodies do not collide with (they take "
@@ -732,9 +727,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                     body = link_body.get(i_l, -1)
                     pos, quat = vgeom.pos, vgeom.quat
                     if body == -1:
-                        pos, quat = gs.utils.geom.transform_pos_quat_by_trans_quat(
-                            pos, quat, link.world_pos, link.world_quat
-                        )
+                        pos, quat = transform_pos_quat_by_trans_quat(pos, quat, link.world_pos, link.world_quat)
                     vgeoms.append((entity, vgeom))
                     bodies.append(body)
                     local.append(np.concatenate((pos, np.roll(quat, -1))))
@@ -840,10 +833,6 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             f"{self._options.body_contact_slots}; at most {n_shapes}, the number of colliders/body shapes), or "
             "shrink `NedoOptions.soft_contact_gap`."
         )
-
-    def _flagged_envs(self, code: "NedoErrorCode") -> list[int]:
-        """The environments whose latched error flags hold `code`, for an error report."""
-        return torch.nonzero(self._errno_latched & int(code)).flatten().tolist()
 
     # ------------------------------------------------------------------------------------
     # ------------------------------------- stepping -------------------------------------
@@ -1199,7 +1188,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             envs_idx,
             (width,),
             dtype=torch.float32,
-            batched=True,
+            is_batched=True,
             batched_idx=True,
         )
         kernel_nedo_set_body_values(width, idx, envs_idx, values, array)

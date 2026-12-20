@@ -60,7 +60,6 @@ def native(name, precision, root):
             nedo_step_untracked(scene)
 
     def check():
-        solver.update_errno()
         solver.check_errno()
         p = points.cpu().numpy()
         assert np.isfinite(solver.nedo_state.particles.vel.to_numpy()).all()
