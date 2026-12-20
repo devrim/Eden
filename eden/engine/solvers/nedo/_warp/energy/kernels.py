@@ -131,10 +131,10 @@ def stretching_energy(
 def bending_energy(
     h: int, x: wp.array[wp.vec3], hinges: wp.array2d[wp.int32], weight: wp.array[float], values: wp.array2d[float]
 ):
-    i, j, k, l = hinges[h, 0], hinges[h, 1], hinges[h, 2], hinges[h, 3]
-    first = wp.cross(x[k] - x[i], x[l] - x[i])
-    second = wp.cross(x[l] - x[j], x[k] - x[j])
-    edge = x[l] - x[k]
+    i, j, k, fourth = hinges[h, 0], hinges[h, 1], hinges[h, 2], hinges[h, 3]
+    first = wp.cross(x[k] - x[i], x[fourth] - x[i])
+    second = wp.cross(x[fourth] - x[j], x[k] - x[j])
+    edge = x[fourth] - x[k]
     al, bl, el = wp.length(first), wp.length(second), wp.length(edge)
     if al >= 1e-6 and bl >= 1e-6 and el >= 1e-6:
         n1, n2, tangent = first / al, second / bl, edge / el

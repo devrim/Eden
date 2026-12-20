@@ -4,6 +4,8 @@ The regular `warp_contacts=True` path uses 16 Quadrants operations and the remai
 
 ## Reproduce on CUDA
 
+Install `nedo-warp` and `soma-retargeter` in separate environments. They require incompatible versions of Warp.
+
 Use one visible GPU, the released recorded sequence directories, the two configs and the December 5 checkpoint. The comparison used Python 3.12, Torch 2.16.0+cu132, Warp 1.20.1, Genesis 1.5.1 and Quadrants 1.5.0. On Linux the compatibility layer compiles a small driver adapter on first use in each process. Install a C++17 compiler (g++ or clang++), CUDA 13 headers and a compatible NVIDIA driver with libcuda.so.1. The adapter looks for the headers in the NVIDIA runtime wheel, then under CUDA_HOME (default /usr/local/cuda) or /usr/include.
 
 ```bash

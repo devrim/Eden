@@ -22,12 +22,6 @@ from eden.engine.solvers.nedo._warp.energy.kernels import (
 )
 from eden.engine.solvers.nedo._warp.nn.fused import FusedOptimizer
 from eden.engine.solvers.nedo._warp.nn.network import MeshGraph
-from eden.engine.solvers.nedo._warp.state import History
-from eden.engine.solvers.nedo._warp.warp_utils import from_torch
-from eden.engine.solvers.nedo.garment_compat import launch_qd
-
-wp.set_module_options({"enable_backward": False})
-
 from eden.engine.solvers.nedo._warp.solver.recorded import (
     DETECTIONS,
     ITER,
@@ -37,6 +31,11 @@ from eden.engine.solvers.nedo._warp.solver.recorded import (
     _predictor_advance,
     _predictor_init,
 )
+from eden.engine.solvers.nedo._warp.state import History
+from eden.engine.solvers.nedo._warp.warp_utils import from_torch
+from eden.engine.solvers.nedo.garment_compat import launch_qd
+
+wp.set_module_options({"enable_backward": False})
 
 
 @wp.kernel(enable_backward=False)
