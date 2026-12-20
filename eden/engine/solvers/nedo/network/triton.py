@@ -811,12 +811,13 @@ class NedoTritonNetwork:
             )
         least = min_envs_per_program(self.tile_rows)
         if precision in ("fp32", "fp16") and envs_per_program != least:
+            label = "IEEE float32" if precision == "fp32" else "FP16"
             raise ValueError(
-                f"NedoTritonNetwork: envs_per_program={envs_per_program!r} with precision={precision!r}; this precision runs "
+                f"NedoTritonNetwork: envs_per_program={envs_per_program!r} with precision={precision!r}; {label} runs "
                 f"{'one environment' if least == 1 else f'{least} environments'} per program with tiles of "
-                f"{self.tile_rows} rows (the fewest that fill a 16-row product), whose LayerNorm sums follow the "
-                "program's layout, so another count would change a row's bits with the batch.\nFix: leave envs_per_program=None, or use precision='tf32'. "
-                "Enabling it means giving fp32 the pinned LayerNorm of tf32 first."
+                f"{self.tile_rows} rows. LayerNorm sums depend on the "
+                "program layout, so changing this count can change the result.\n"
+                "Fix: leave envs_per_program=None, or use precision='tf32'."
             )
         most = max_program_rows(width)
         if envs_per_program not in (1, 2, 4, 8) or envs_per_program < least or envs_per_program * self.tile_rows > most:

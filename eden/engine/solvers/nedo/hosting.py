@@ -21,7 +21,7 @@ coupler, then every ``substep_post_coupling``. The RigidSolver's whole substep r
 under the legacy coupler, so the NeDO solver placed first reads the rigid colliders where they stand as the substep
 starts, in its own ``substep_pre_coupling``, and where the rigid substep left them, in its ``substep_post_coupling``,
 where it steps. A pose set between two steps (``set_qpos``, a reset) is therefore the start of the next step, never
-motion within it. Nothing in Genesis 1.5.1 assumes the RigidSolver comes first: the rigid-only shortcut of
+motion within it. The Genesis 1.7 simulation loop does not assume the RigidSolver comes first: the rigid-only shortcut of
 ``Simulator.build`` tests every active solver's class, ``Simulator.data``, the checkpoints and the coupler name or
 reach the solvers by class, and ``Scene.export``, the one reader of ``sim.solvers[0]``, is refused here.
 ``tests/engine/solvers/nedo/test_hosting.py`` pins the order and the poses read.

@@ -2,8 +2,6 @@
 # Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
 import math
 
-import torch
-
 from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision import BodyContactQuery, DATWorkspace, Detector
 from eden.engine.solvers.nedo._warp.energy import Energy
