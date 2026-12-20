@@ -10,12 +10,15 @@ The defaults are the materials of the pull request's example scenes, which NeDO 
 """
 
 import math
-from typing import ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Self
 
 import genesis as gs
 from genesis.constants import STRUCTURE
 from genesis.engine.materials.base import Material
 from genesis.typing import NonNegativeFloat, PositiveFloat
+
+if TYPE_CHECKING:
+    from eden.engine.solvers.nedo.entity import NedoEntity  # noqa: F401
 
 
 class NedoMaterial(Material["NedoEntity"]):

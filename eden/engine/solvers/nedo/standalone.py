@@ -526,12 +526,13 @@ class _RetryContacts(Exception):
 
 def _contact_retry(solver, config, overrides, compact, continuous):
     """Only retry a latched pair overflow. Never relax an explicit capacity or caller override."""
+    flags = int(np.bitwise_or.reduce(solver.nedo_state.errno.to_numpy()))
     overflow = False
     for code, key, option in (
         (NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW, "vt_buffer_size", "vertex_contact_buffer_size"),
         (NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW, "ee_buffer_size", "edge_contact_buffer_size"),
     ):
-        if solver._flagged_envs(code):
+        if flags & int(code):
             if config.get(key) is not None or option in overrides:
                 return None
             overflow = True
@@ -701,7 +702,6 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                 for step in events:
                     if step and graph is not None:
                         graph.advance(step - last)
-                        solver.update_errno()
                         last = step
                     elif step and direct:
                         if recorded_cuda:
@@ -720,7 +720,6 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                             solver.stepper._continuous = continuous and step > 1
                         with untracked_launches(refresh=True):
                             solver.substep_post_coupling()
-                        solver.update_errno()
                     elif step:
                         # This private scene has no state restores, edits or callbacks between steps.
                         solver.stepper._continuous = continuous and step > 1

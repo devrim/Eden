@@ -8,7 +8,7 @@ looks the class up along its MRO). :func:`~eden.engine.solvers.nedo.hosting.inst
 """
 
 from collections.abc import Iterable
-from typing import Annotated, Any, ClassVar
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 
 import genesis as gs
 from genesis.options.morphs import Morph
@@ -17,6 +17,9 @@ from genesis.typing import PositiveFloat
 from pydantic import Field, StrictBool, model_validator
 
 from eden.engine.solvers.nedo import materials as nedo_materials
+
+if TYPE_CHECKING:
+    from eden.engine.solvers.nedo.entity import NedoEntity  # noqa: F401
 
 
 class NedoMesh(Morph):
