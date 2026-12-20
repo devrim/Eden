@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from eden.engine.solvers.nedo.collision.qd_clip import clip
+from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
 from eden.engine.solvers.nedo.garment_kernels import finish, project
 
 
@@ -18,10 +19,13 @@ def cpu():
     eden.init(debug=True)
 
 
-def test_clip_crossing_vertex_keeps_stationary_face():
-    x = torch.tensor([[0.25, 0.25, 0.1], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+@pytest.mark.parametrize(("point", "side"), [((0.25, 0.25, 0.1), 1.0), ((0.033, 0.001, 0.001), 0.036)])
+def test_clip_crossing_vertex_keeps_stationary_face(point, side):
+    # The second projection is close to an edge. Computing the closest point
+    # via Voronoi regions tilts the normal enough to change the clip fraction.
+    x = torch.tensor([point, [0.0, 0.0, 0.0], [side, 0.0, 0.0], [0.0, side, 0.0]])
     d = torch.zeros_like(x)
-    d[0, 2] = -0.2
+    d[0, 2] = -2.0 * point[2]
     face = torch.tensor([[1, 2, 3]], dtype=torch.int32)
     edge = torch.tensor([[1, 2]], dtype=torch.int32)
     ids = torch.zeros(1, dtype=torch.int32)
@@ -29,8 +33,10 @@ def test_clip_crossing_vertex_keeps_stationary_face():
     stats[9] = 1
     fractions = torch.ones(4)
     result = fractions.view(torch.int32)
-    clip(32, x, d, face, edge, ids, ids, ids, ids, stats, ids, ids, 32, 1.0, result)
-    assert 0.45 < fractions[0] < 0.5
+    with without_fast_math():
+        clip(32, x, d, face, edge, ids, ids, ids, ids, stats, ids, ids, 32, 1.0, result)
+    # A stationary face gets 5% of the gap, plus the 1 µm separation band.
+    assert fractions[0].item() == pytest.approx((0.95 * point[2] - 1e-6) / (2 * point[2]), abs=1e-6)
     torch.testing.assert_close(fractions[1:], torch.ones(3))
 
 

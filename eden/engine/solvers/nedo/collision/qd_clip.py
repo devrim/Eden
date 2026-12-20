@@ -59,7 +59,7 @@ def clip(
                 i = v[pair]
                 j, k, l = faces[f[pair], 0], faces[f[pair], 1], faces[f[pair], 2]
                 eps = dat.func_dat_separation_epsilon(dat._coordinate_scale(x[i], x[j], x[k], x[l]))
-                valid, n, support, gap = dat.func_vertex_triangle_separator(x[i], x[j], x[k], x[l], eps)
+                valid, n, support, gap = dat.func_vertex_triangle_separator(x[i], x[j], x[k], x[l], eps, True)
                 if valid and gap > 0.0:
                     pos = qd.max(0.0, -n.dot(d[i]))
                     neg = qd.max(0.0, n.dot(d[j]), n.dot(d[k]), n.dot(d[l]))

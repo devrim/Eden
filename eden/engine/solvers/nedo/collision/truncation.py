@@ -47,6 +47,7 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     func_closest_point_edge_edge,
     func_distance_bin,
     func_partner,
+    func_standalone_closest_point,
     func_triangle_closest_point,
     ieee_kernel,
     without_fast_math,
@@ -164,36 +165,36 @@ def _closest_point_on_segment_stable(point, segment_a, segment_b):
 
 
 @qd.func
-def func_vertex_triangle_separator(vertex, triangle_a, triangle_b, triangle_c, separation_eps):
+def func_vertex_triangle_separator(
+    vertex, triangle_a, triangle_b, triangle_c, separation_eps, standalone: qd.template() = False
+):
     """``find_vertex_triangle_separator`` (``NW/rk:7741-7821``) with a zero normal hint: ``(valid, n, triangle
     support, gap)``, ``n`` pointing from the triangle toward the vertex.
     """
-    closest, _bary = func_triangle_closest_point(triangle_a, triangle_b, triangle_c, vertex)
+    # Recorded NeDO projects onto the face plane and then tests the edges.
+    # Newton uses Voronoi regions. Rounding near a feature boundary changes the separator.
+    closest = triangle_a
+    if qd.static(standalone):
+        closest, _ = func_standalone_closest_point(triangle_a, triangle_b, triangle_c, vertex)
+    else:
+        closest, _ = func_triangle_closest_point(triangle_a, triangle_b, triangle_c, vertex)
     closest_axis = vertex - closest
-    closest_axis_length = qd.sqrt(closest_axis.norm_sqr())
-    done = False
-    best_valid = False
-    best_n = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(0.0)], dt=qd.f32)
-    best_triangle_support = triangle_a
-    best_gap = qd.f32(0.0)
-    if closest_axis_length >= qd.f32(2.0) * separation_eps:
-        valid, n, _vertex_support, triangle_support, gap = _certify(
-            closest_axis, vertex, vertex, 1, triangle_a, triangle_b, triangle_c, 3
-        )
-        if valid and gap >= qd.f32(2.0) * separation_eps:
-            done = True
-            best_valid = valid
-            best_n = n
-            best_triangle_support = triangle_support
-            best_gap = gap
+    best_valid, best_n, _, best_triangle_support, best_gap = _certify_unoriented(
+        closest_axis, vertex, vertex, 1, triangle_a, triangle_b, triangle_c, 3
+    )
+    done = best_valid and best_gap >= qd.f32(2.0) * separation_eps
+    if qd.static(not standalone):
+        done = done and closest_axis.norm() >= qd.f32(2.0) * separation_eps
+    if not best_valid:
+        best_n = qd.Vector.zero(qd.f32, 3)
+        best_triangle_support = triangle_a
+        best_gap = qd.f32(0.0)
     if not done:
         face_axis = _normalized_feature_cross(triangle_b - triangle_a, triangle_c - triangle_a)
         # candidate 5, the normal hint, is zero for soft self-contact and never certifies
-        for candidate_index in qd.static(range(5)):
-            candidate_axis = closest_axis
-            if qd.static(candidate_index == 1):
-                candidate_axis = face_axis
-            elif qd.static(candidate_index == 2):
+        for candidate_index in qd.static(range(1, 5)):
+            candidate_axis = face_axis
+            if qd.static(candidate_index == 2):
                 candidate_axis = face_axis.cross(triangle_b - triangle_a)
             elif qd.static(candidate_index == 3):
                 candidate_axis = face_axis.cross(triangle_c - triangle_a)

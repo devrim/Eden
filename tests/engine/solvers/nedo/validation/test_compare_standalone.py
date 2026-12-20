@@ -120,3 +120,22 @@ def test_small_garment_error_is_reported_separately(tmp_path):
     np.savez(b, positions=points, **(common | {"component_id": [0] * 6}))
     with pytest.raises(ValueError, match="component_id"):
         compare(a, b)
+
+
+def test_stretch_uses_rest_mesh_and_all_saved_frames(tmp_path):
+    a, b, mesh = (tmp_path / name for name in ("a.npz", "b.npz", "garment.npz"))
+    rest = np.eye(3)
+    faces = [[2, 0, 1]]
+    np.savez(mesh, rest=rest, triangles=faces)
+    shared = {"saved_steps": [0, 10, 20], "times": [0, 0.1, 0.2], "body_positions": np.empty((3, 0, 3)), "faces": faces}
+    initial = rest * 2
+    spike = initial.copy()
+    spike[2] = initial[0] + 5 * (rest[2] - rest[0])
+    np.savez(a, positions=[initial, spike, initial], **shared)
+    np.savez(b, positions=[initial, rest * 4, initial], **shared)
+    stretch = compare(a, b, garment=mesh)["stretch"]
+    assert stretch["candidate"] == {"peak_ratio": 5, "peak_step": 10, "peak_edge": [0, 2], "frames_over_4x": 1}
+    assert stretch["reference"]["frames_over_4x"] == 0
+    np.savez(mesh, rest=rest, triangles=[[0, 1, 2]])
+    with pytest.raises(ValueError, match="triangles differ"):
+        compare(a, b, garment=mesh)

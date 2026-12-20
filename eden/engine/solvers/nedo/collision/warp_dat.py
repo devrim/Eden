@@ -11,6 +11,7 @@ from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision import dat
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch
 from eden.engine.solvers.nedo.collision.qd_clip import clip
+from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
 from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 
@@ -116,23 +117,26 @@ class GarmentDAT:
         refresh = from_torch(refresh_out)
         n = len(current)
         self._filter(snapshot.contacts, ref, from_torch(proposed, dtype=wp.vec3), origin, refresh, pair_counts, n)
-        self._launch_clip(origin)
-        launch_qd(
-            garment.project,
-            n,
-            [
-                ref,
-                origin,
-                w._disp_wp,
-                w._fractions_wp,
-                self.radius,
-                from_torch(positions_out, dtype=wp.vec3),
-                self.radius * (1 - 1e-06),
-                -1,
-                refresh,
-                w._stats_wp,
-            ],
-        )
+        # Preserve compensated edge products and the rounding of the displacement budget.
+        # This setting matters on first compilation, before CUDA graph capture.
+        with without_fast_math():
+            self._launch_clip(origin)
+            launch_qd(
+                garment.project,
+                n,
+                [
+                    ref,
+                    origin,
+                    w._disp_wp,
+                    w._fractions_wp,
+                    self.radius,
+                    from_torch(positions_out, dtype=wp.vec3),
+                    self.radius * (1 - 1e-06),
+                    -1,
+                    refresh,
+                    w._stats_wp,
+                ],
+            )
         return dat.Projection(positions_out, refresh_out)
 
     def _filter(self, pairs, ref, proposed, origin, refresh, pair_counts, n):

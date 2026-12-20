@@ -19,6 +19,18 @@ done
 
 Use a distinct OUT for each trial. Run the same standalone command at a2dde14 for the previous Warp baseline. Compare completed rollouts with identical plans and topology. Report throughput from step 120 to the final step, median over three runs per scene per revision. Compare RMS over time and vertices for each garment and the body against both versions’ repeat variation. Check edge stretch against rest length at every saved pose.
 
+For a comparison against original NeDO, run its `infer.py` at `7fdfb8c` with the same config and weights. With `REF` pointing to the corresponding output root and `SEQUENCES` to the recorded assets, run
+
+```bash
+for name in two-layers basketball; do
+    uv run python -m tests.engine.solvers.nedo.validation.compare_standalone \
+        "$OUT/$name/rollout.npz" "$REF/$name/rollout.npz" \
+        --garment "$SEQUENCES/$name/garment.npz"
+done
+```
+
+The first frame is already draped. Use the rest geometry in `garment.npz` as the denominator. The comparison identifies the worst edge by original vertex IDs and counts saved frames with any edge over four times rest length. This is a diagnostic threshold. The solver does not clamp output positions. Compare repeat pairs within each implementation as well as across implementations.
+
 ## Ownership and lifetime
 
 - Quadrants handles prediction, velocity finalization, body animation, spring initialization, joint update, cloth and joint acceptance, truncation application, body rest state, attachment targets, vertex and elasticity gradients, stitch constraints, snapshot, bucket scatter and contact clipping. Both finish paths share one kernel.
