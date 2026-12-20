@@ -1505,6 +1505,18 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/resonance",
+    "path": "examples/recipes/physics/resonance.py",
+    "tier": "recipe",
+    "purpose": "Hear center and off-center drum strikes or drive a spruce plate from a recorded harp.",
+    "capabilities": [
+      "solver.vibration"
+    ],
+    "hardware": "cpu",
+    "run": "uv run python examples/recipes/physics/resonance.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/rigid_collision_tower",
     "path": "examples/recipes/physics/rigid_collision_tower.py",
     "tier": "recipe",

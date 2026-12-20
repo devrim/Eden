@@ -133,6 +133,10 @@ def frames(case, data, sound):
 
 
 def render(path, case, data, sound):
+    encode(path, frames(case, data, sound))
+
+
+def encode(path, images):
     command = [
         "ffmpeg",
         "-loglevel",
@@ -170,7 +174,7 @@ def render(path, case, data, sound):
     ]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as proc:
         with proc.stdin as stream:
-            for frame in frames(case, data, sound):
+            for frame in images:
                 stream.write(frame.tobytes())
         if proc.wait():
             raise subprocess.CalledProcessError(proc.returncode, command)
