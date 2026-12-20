@@ -2,13 +2,27 @@
 
 from types import SimpleNamespace
 
+import eden  # isort: skip
+import genesis as gs
 import pytest
 import torch
 
 
-def test_overflow_latches_across_steps():
+@pytest.fixture
+def runtime(request):
+    gs.destroy()
+    backend = request.param
+    gs.init(backend=backend, precision="32", seed=0, logging_level="warning", theme="raw")
+    yield
+    gs.destroy()
+    eden.init(debug=True)
+
+
+@pytest.mark.parametrize("runtime", [gs.cpu], indirect=True)
+def test_overflow_latches_across_steps(runtime):
     wp = pytest.importorskip("warp")
-    from eden.engine.solvers.nedo.warp_garment import _begin, _snapshot
+    from eden.engine.solvers.nedo.garment_kernels import snapshot
+    from eden.engine.solvers.nedo.warp_garment import _begin
 
     status = wp.zeros(8, dtype=wp.int32, device="cpu")
     x = wp.ones(2, dtype=wp.vec3, device="cpu")
@@ -24,8 +38,14 @@ def test_overflow_latches_across_steps():
     ):
         summary = wp.array(counts, dtype=wp.int64, device="cpu")
         wp.launch(_begin, 1, inputs=[status, 5], device="cpu")
-        wp.launch(
-            _snapshot, 2, inputs=[x, reference, summary, 8, 8, 9, 9, status, histogram, cursors, ends], device="cpu"
+        snapshot(
+            2,
+            *(wp.to_torch(t) for t in (x, reference, summary)),
+            8,
+            8,
+            9,
+            9,
+            *(wp.to_torch(t) for t in (status, histogram, cursors, ends)),
         )
         assert ends.numpy().tolist() == list(range(1, 17)) * 2
         assert cursors.numpy().tolist() == list(range(16)) * 2
@@ -34,7 +54,8 @@ def test_overflow_latches_across_steps():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="DAT uses native CUDA half2 ballot kernels")
-def test_warp_dat_matches_unfused():
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+def test_warp_dat_matches_unfused(runtime):
     wp = pytest.importorskip("warp")
     from eden.engine.solvers.nedo._warp.collision.dat import DAT
     from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
@@ -65,3 +86,69 @@ def test_warp_dat_matches_unfused():
             torch.testing.assert_close(actual.needs_refresh, expected.needs_refresh)
             if any(counts):
                 assert not torch.equal(actual.positions, proposed)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Scatter requires CUDA block synchronization")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+@pytest.mark.parametrize("use_status,remap", [(0, 0), (1, 0), (1, 1)])
+def test_bucket_scatter_preserves_pairs(runtime, use_status, remap):
+    pytest.importorskip("warp")
+    from eden.engine.solvers.nedo.garment_compat import launch_qd
+    from eden.engine.solvers.nedo.garment_kernels import scatter
+
+    # Two full blocks and a tail, with interleaved distance buckets.
+    n = 531
+    src = torch.arange(n, dtype=torch.int32, device="cuda")
+    bucket = src % 16
+    dst = ((bucket << 28) | (src + 1)).int()
+    starts = torch.bincount(bucket, minlength=16).cumsum(0).int()
+    cursor = starts.roll(1).repeat(2)
+    cursor[0] = cursor[16] = 0
+    status = torch.zeros(8, dtype=torch.int32, device="cuda")
+    if use_status:
+        status[4:6] = n
+    explicit = 0 if use_status else n
+    outputs = [torch.full_like(src, -1) for _ in range(4)]
+    surface = src + 1000
+    launch_qd(
+        scatter, 512, [use_status, status, explicit, explicit, cursor, src, dst, src, dst, *outputs, surface, remap]
+    )
+    torch.testing.assert_close(cursor, starts.repeat(2))
+    for i in (0, 2):
+        ids = outputs[i] - (1000 if remap and i == 0 else 0)
+        torch.testing.assert_close(ids.sort().values, src)
+        torch.testing.assert_close(ids % 16, bucket.sort().values)
+        torch.testing.assert_close(outputs[i + 1], ids + 1)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="External capture requires CUDA")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+def test_graph_replay_preserves_bound_arguments(runtime):
+    pytest.importorskip("warp")
+    from eden.engine.solvers.nedo.garment_compat import capture_bindings, launch_qd
+    from eden.engine.solvers.nedo.garment_kernels import spring
+
+    x = torch.ones(4, 3, device="cuda")
+    target = torch.zeros_like(x)
+    first, second = torch.empty_like(x), torch.empty_like(x)
+
+    def compute():
+        for out, k in ((first, 2.0), (second, 3.0)):
+            launch_qd(spring, len(x), [x, target, out, 0, k])
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        compute()
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with capture_bindings() as bindings, torch.cuda.graph(graph, stream=stream):
+        compute()
+    # Each launch must retain its own scalar and output after capture ends.
+    # Only tensor contents should change when the graph is replayed.
+    for value in (5.0, -1.0):
+        x.fill_(value)
+        graph.replay()
+        torch.testing.assert_close(first, 2.0 * x)
+        torch.testing.assert_close(second, 3.0 * x)
+    del graph, bindings

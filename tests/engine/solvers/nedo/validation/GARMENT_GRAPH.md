@@ -1,0 +1,28 @@
+# Recorded garment graph
+
+The regular `warp_contacts=True` path uses 16 Quadrants operations and the remaining specialized Warp kernels. The native Quadrants solver still runs by default. There is no separate experimental runner.
+
+## Reproduce on CUDA
+
+Use one visible GPU, the released recorded sequence directories, the two configs and the December 5 checkpoint. The comparison used Python 3.12, Torch 2.16.0+cu132, Warp 1.20.1, Genesis 1.5.1 and Quadrants 1.5.0. On Linux the compatibility layer compiles a small driver adapter on first use in each process. Install a C++17 compiler (g++ or clang++), CUDA 13 headers and a compatible NVIDIA driver with libcuda.so.1. The adapter looks for the headers in the NVIDIA runtime wheel, then under CUDA_HOME (default /usr/local/cuda) or /usr/include.
+
+```bash
+V=tests/engine/solvers/nedo
+uv run --extra nedo-warp pytest -q "$V/test_warp_dat.py" "$V/validation/test_qd_clip.py"
+for name in two-layers basketball; do
+    args=(--config "data/examples/configs/$name.yaml" --weights data/checkpoints/2026-12-05.pt)
+    uv run --extra nedo-warp python -m tests.engine.solvers.nedo.validation.check_warp_scene "${args[@]}"
+    uv run --extra nedo-warp python -m eden.engine.solvers.nedo.standalone "${args[@]}" \
+        --backend cuda --warp-contacts --output "$OUT/$name"
+done
+```
+
+Use a distinct OUT for each trial. Run the same standalone command at a2dde14 for the previous Warp baseline. Compare completed rollouts with identical plans and topology. Report throughput from step 120 to the final step, median over three runs per scene per revision. Compare RMS over time and vertices for each garment and the body against both versions’ repeat variation. Check edge stretch against rest length at every saved pose.
+
+## Ownership and lifetime
+
+- Quadrants handles prediction, velocity finalization, body animation, spring initialization, joint update, cloth and joint acceptance, truncation application, body rest state, attachment targets, vertex and elasticity gradients, stitch constraints, snapshot, bucket scatter and contact clipping. Both finish paths share one kernel.
+- Warp handles the remaining contact queries, packed bounds, pair compaction, contact gradients and CUDA graph control flow. The network uses Triton.
+- Clipping updates the int32 view of nonnegative float32 fractions. Their bit patterns preserve order in [0, 1]. The implementation canonicalizes zero. This optimization does not generalize to arbitrary signed floats.
+- A graph owns its tensor views and packed device arguments. Tensor contents may change. Moving a buffer or changing a scalar requires a new graph. Captured launches are forward-only. Avoid concurrent graph construction on the same Quadrants runtime.
+- Keep the private ABI checks, launch-context retention and temporary compilation in garment_compat.py and garment_compat.cpp. They address Quadrants [#1271](https://github.com/Genesis-Embodied-AI/quadrants/issues/1271) and [#1272](https://github.com/Genesis-Embodied-AI/quadrants/issues/1272). Replace the adapter when the runtime provides allocation-free conditional capture with graph-owned arguments. Use the default solver on unsupported systems.

@@ -10,6 +10,7 @@ import torch
 import triton
 import warp as wp
 
+from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision import GridQuery
 from eden.engine.solvers.nedo._warp.collision.joint import BodyDAT, JointBodyConfig
 from eden.engine.solvers.nedo._warp.collision.topology import mesh_topology
@@ -20,95 +21,21 @@ from eden.engine.solvers.nedo._warp.energy.kernels import (
     cloth_vt_gradient,
     combined_ee_gradient,
     combined_vt_gradient,
-    elasticity_gradient,
-    vertex_gradient,
 )
 from eden.engine.solvers.nedo._warp.energy.physical import _stretching_coefficients
 from eden.engine.solvers.nedo._warp.nn.fused import FusedOptimizer
 from eden.engine.solvers.nedo._warp.nn.network import MeshGraph
-from eden.engine.solvers.nedo._warp.solver.solver import _INIT_MODES, _predict_step
+from eden.engine.solvers.nedo._warp.solver.solver import _INIT_MODES
 from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot, History
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch
+from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 wp.set_module_options({"enable_backward": False})
 
 # Status buffer layout (slots 4 & 5 match CountingEngine._scatter_bucketed_impl).
-_ITER, _REFRESH, _LIMIT, _UPDATED = wp.constant(0), wp.constant(1), wp.constant(2), wp.constant(3)
+_ITER, _REFRESH, _UPDATED = wp.constant(0), wp.constant(1), wp.constant(3)
 _VT_COUNT, _EE_COUNT, _OVERFLOW, _DETECTIONS = wp.constant(4), wp.constant(5), wp.constant(6), wp.constant(7)
 _STATUS_SIZE = 8
-
-
-@wp.kernel(enable_backward=False)
-def _body_anim_delta(
-    x_prev: wp.array[wp.vec3],
-    body_curr: wp.array[wp.vec3],
-    body_next: wp.array[wp.vec3],
-    x_pred: wp.array[wp.vec3],
-    nv: int,
-):
-    i = wp.tid()
-    x_pred[nv + i] = x_prev[nv + i] + (body_next[i] - body_curr[i])
-
-
-@wp.kernel(enable_backward=False)
-def _body_rest_shape(
-    target_surf: wp.array[wp.vec3],
-    surf_faces: wp.array2d[wp.int32],
-    dm_out: wp.array3d[float],
-    area_out: wp.array[float],
-):
-    idx = wp.tid()
-    a, b, c = target_surf[surf_faces[idx, 0]], target_surf[surf_faces[idx, 1]], target_surf[surf_faces[idx, 2]]
-    e1, e2 = b - a, c - a
-    l1 = wp.max(wp.length(e1), 1.0e-8)
-    u1 = e1 / l1
-    n = wp.cross(e1, e2)
-    area2 = wp.max(wp.length(n), 1.0e-12)
-    u2 = wp.cross(n / area2, u1)
-    x2 = wp.dot(e2, u1)
-    y2 = wp.max(wp.dot(e2, u2), 1.0e-8)
-    dm_out[idx, 0, 0] = 1.0 / l1
-    dm_out[idx, 0, 1] = -x2 / (l1 * y2)
-    dm_out[idx, 1, 0] = 0.0
-    dm_out[idx, 1, 1] = 1.0 / y2
-    area_out[idx] = 0.5 * area2
-
-
-@wp.kernel(enable_backward=False)
-def _attachment_targets_surf(
-    x_curr: wp.array[wp.vec3],
-    att_body_ids: wp.array2d[wp.int32],
-    att_bary: wp.array2d[float],
-    att_offsets: wp.array[wp.vec3],
-    targets_out: wp.array[wp.vec3],
-    nv: int,
-):
-    row = wp.tid()
-    p0 = x_curr[nv + att_body_ids[row, 0]]
-    p1 = x_curr[nv + att_body_ids[row, 1]]
-    p2 = x_curr[nv + att_body_ids[row, 2]]
-    e1 = p1 - p0
-    first = e1 / wp.max(wp.length(e1), 1.0e-12)
-    n_raw = wp.cross(first, p2 - p0)
-    normal = n_raw / wp.max(wp.length(n_raw), 1.0e-12)
-    second = wp.cross(normal, first)
-    off = att_offsets[row]
-    targets_out[row] = (
-        att_bary[row, 0] * p0
-        + att_bary[row, 1] * p1
-        + att_bary[row, 2] * p2
-        + off[0] * first
-        + off[1] * second
-        + off[2] * normal
-    )
-
-
-@wp.kernel(enable_backward=False)
-def _init_body_spring_gradient(
-    x_curr: wp.array[wp.vec3], body_target: wp.array[wp.vec3], grad: wp.array[wp.vec3], nv: int, k_target: float
-):
-    i = wp.tid()
-    grad[nv + i] = k_target * (x_curr[nv + i] - body_target[i])
 
 
 @wp.kernel(enable_backward=False)
@@ -128,77 +55,9 @@ def _body_laplacian_gradient(
 
 
 @wp.kernel(enable_backward=False)
-def _apply_joint_updates(
-    x_curr: wp.array[wp.vec3], c_upd: wp.array[wp.vec3], b_upd: wp.array[wp.vec3], x_prop: wp.array[wp.vec3], nv: int
-):
-    i = wp.tid()
-    x_prop[i] = x_curr[i] + (c_upd[i] if i < nv else b_upd[i - nv])
-
-
-@wp.kernel(enable_backward=False)
 def _apply_pins(x_prop: wp.array[wp.vec3], pin_indices: wp.array[wp.int64], pin_targets: wp.array[wp.vec3]):
     i = wp.tid()
     x_prop[pin_indices[i]] = pin_targets[i]
-
-
-@wp.kernel(enable_backward=False)
-def _accept_joint(
-    x_curr: wp.array[wp.vec3],
-    x_new: wp.array[wp.vec3],
-    c_g: wp.array[wp.vec3],
-    c_ls: wp.array[wp.vec3],
-    b_g: wp.array[wp.vec3],
-    b_ls: wp.array[wp.vec3],
-    c_lg: wp.array[wp.vec3],
-    c_lu: wp.array[wp.vec3],
-    c_log_scale: wp.array[wp.vec3],
-    b_lg: wp.array[wp.vec3],
-    b_lu: wp.array[wp.vec3],
-    b_log_scale: wp.array[wp.vec3],
-    status: wp.array[int],
-    condition: wp.array[int],
-    host_refresh: wp.array[int],
-    nv: int,
-    max_ls: float,
-):
-    i = wp.tid()
-    d = x_new[i] - x_curr[i]
-    x_curr[i] = x_new[i]
-    if i < nv:
-        c_lu[i] = d
-        c_lg[i] = c_g[i]
-    else:
-        j = i - nv
-        b_lu[j] = d
-        b_lg[j] = b_g[j]
-    if i == 0:
-        cs, bs = c_ls[0], b_ls[0]
-        c_log_scale[0] = wp.vec3(wp.min(cs[0], max_ls), wp.min(cs[1], max_ls), wp.min(cs[2], max_ls))
-        b_log_scale[0] = wp.vec3(wp.min(bs[0], max_ls), wp.min(bs[1], max_ls), wp.min(bs[2], max_ls))
-        status[_ITER] += 1
-        status[_REFRESH] = host_refresh[0]
-        condition[0] = wp.int32(status[_ITER] < status[_LIMIT] and status[_REFRESH] == 0)
-
-
-@wp.kernel(enable_backward=False)
-def _maybe_finish_joint(
-    x_curr: wp.array[wp.vec3],
-    x_prev: wp.array[wp.vec3],
-    c_vel: wp.array[wp.vec3],
-    c_prev_vel: wp.array[wp.vec3],
-    status: wp.array[int],
-    finish_flag: wp.array[int],
-    dt: float,
-    total_iters: int,
-    nv: int,
-):
-    if finish_flag[0] == 0 or status[_ITER] != total_iters or status[_REFRESH] != 0:
-        return
-    i = wp.tid()
-    if i < nv:
-        c_prev_vel[i] = c_vel[i]
-        c_vel[i] = (x_curr[i] - x_prev[i]) / dt
-    x_prev[i] = x_curr[i]
 
 
 @wp.kernel(enable_backward=False)
@@ -409,10 +268,10 @@ class _DeformableBodyGraph:
 
     def _launch_finish(self):
         owner = self.owner
-        wp.launch(
-            _maybe_finish_joint,
+        launch_qd(
+            garment.finish,
             owner.nv + owner.n_surf,
-            inputs=[
+            [
                 self.x_curr_wp,
                 self.x_prev_wp,
                 self.cloth_vel_wp,
@@ -421,7 +280,6 @@ class _DeformableBodyGraph:
                 self.finish_flag_wp,
                 float(owner.solver.model.config.dt),
                 int(owner.solver.config.iterations),
-                int(owner.nv),
             ],
         )
 
@@ -499,10 +357,10 @@ class _DeformableBodyGraph:
         self.status[_REFRESH : _REFRESH + 1].zero_()
         dt = solver.model.config.dt
         damping = math.exp(-solver.model.config.damping_rate * dt) if solver.model.config.damping_rate else 1.0
-        wp.launch(
-            _predict_step,
+        launch_qd(
+            garment.predict,
             nv,
-            inputs=[
+            [
                 self.cloth_prev_wp,
                 self.cloth_vel_wp,
                 self.cloth_prev_vel_wp,
@@ -523,10 +381,10 @@ class _DeformableBodyGraph:
             wp.launch(
                 _apply_pins, len(solver.pin_indices), inputs=[self.x_pred_wp, self.pin_indices_wp, self.pin_targets_wp]
             )
-        wp.launch(
-            _body_anim_delta,
+        launch_qd(
+            garment.animate,
             n_surf,
-            inputs=[self.x_prev_wp, self.body_curr_target_wp, self.body_next_target_wp, self.x_pred_wp, int(nv)],
+            [self.x_prev_wp, self.body_curr_target_wp, self.body_next_target_wp, self.x_pred_wp, int(nv)],
         )
         owner._launch_body_rest_shape(self.body_next_target_wp, self.body_dm_wp, self.body_area_wp)
         owner.joint.dat.project(
@@ -575,10 +433,10 @@ class _DeformableBodyGraph:
         mass, faces, dm, area, hinges, bending_weight, _ = base_energy.static
         bulk, slope = _stretching_coefficients(mat)
 
-        wp.launch(
-            vertex_gradient,
+        launch_qd(
+            garment.vertex,
             nv,
-            inputs=[
+            [
                 self.cloth_curr_wp,
                 self.cloth_inertial_wp,
                 self.cloth_prev_wp,
@@ -598,10 +456,10 @@ class _DeformableBodyGraph:
         )
         elastic_count = max(len(solver.model.faces), len(solver.model.bending_indices))
         if elastic_count:
-            wp.launch(
-                elasticity_gradient,
+            launch_qd(
+                garment.elastic,
                 elastic_count,
-                inputs=[
+                [
                     self.cloth_curr_wp,
                     faces,
                     dm,
@@ -616,10 +474,10 @@ class _DeformableBodyGraph:
             )
         if self.stitch is not None:
             if self.att_targets_wp is not None and owner._att_surf_ids_wp is not None:
-                wp.launch(
-                    _attachment_targets_surf,
+                launch_qd(
+                    garment.attach,
                     len(self.stitch.attachment_ids),
-                    inputs=[
+                    [
                         self.x_curr_wp,
                         owner._att_surf_ids_wp,
                         owner._att_bary_wp,
@@ -630,16 +488,10 @@ class _DeformableBodyGraph:
                 )
             self.stitch._constraints(self.cloth_curr, self.stitch.empty_values, self.cloth_grad)
 
-        wp.launch(
-            _init_body_spring_gradient,
+        launch_qd(
+            garment.spring,
             n_surf,
-            inputs=[
-                self.x_curr_wp,
-                self.body_next_target_wp,
-                self.grad_wp,
-                int(nv),
-                float(owner.config.target_stiffness),
-            ],
+            [self.x_curr_wp, self.body_next_target_wp, self.grad_wp, int(nv), float(owner.config.target_stiffness)],
         )
         owner._launch_contact_gradients(
             self.x_curr_wp,
@@ -673,10 +525,10 @@ class _DeformableBodyGraph:
         b_update, b_hist = self.body_net(
             gradient=self.body_grad[None], history=self.body_history, pinned=owner.body_pinned, graph=owner.body_graph
         )
-        wp.launch(
-            _apply_joint_updates,
+        launch_qd(
+            garment.update,
             n_tot,
-            inputs=[
+            [
                 self.x_curr_wp,
                 from_torch(c_update[0], dtype=wp.vec3),
                 from_torch(b_update[0], dtype=wp.vec3),
@@ -698,10 +550,10 @@ class _DeformableBodyGraph:
             refresh_out=self.refresh_flag,
         )
         host_refresh_wp = self.no_refresh_wp if self.query is not None else self.refresh_flag_wp
-        wp.launch(
-            _accept_joint,
+        launch_qd(
+            garment.joint,
             n_tot,
-            inputs=[
+            [
                 self.x_curr_wp,
                 self.x_next_wp,
                 from_torch(c_hist.last_gradient.reshape(-1, 3), dtype=wp.vec3),
@@ -840,7 +692,7 @@ class DeformableBody:
 
     def _launch_body_rest_shape(self, target_wp, dm_wp, area_wp):
         if self.config.regularization == "membrane" and self.config.membrane_stiffness > 0.0:
-            wp.launch(_body_rest_shape, len(self.surf_faces), inputs=[target_wp, self.surf_faces_wp, dm_wp, area_wp])
+            launch_qd(garment.rest, len(self.surf_faces), [target_wp, self.surf_faces_wp, dm_wp, area_wp])
 
     def _launch_contact_gradients(
         self,
@@ -1018,10 +870,10 @@ class DeformableBody:
         if reg == "membrane" and k_reg > 0.0:
             bulk_b = 3.0 * k_reg
             slope_b = (bulk_b * (1.0e-10 - 1.0) - k_reg) / 2.0e-10
-            wp.launch(
-                elasticity_gradient,
+            launch_qd(
+                garment.elastic,
                 len(self.surf_faces),
-                inputs=[
+                [
                     body_curr_wp,
                     self.surf_faces_wp,
                     body_dm_wp,

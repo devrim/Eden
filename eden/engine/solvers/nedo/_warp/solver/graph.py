@@ -7,71 +7,20 @@ import torch
 import triton
 import warp as wp
 
+from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision import GridQuery
 from eden.engine.solvers.nedo._warp.energy import StitchEnergy
 from eden.engine.solvers.nedo._warp.state import BodyContact, ContactPairs, ContactPlanes, ContactSnapshot, State
-from eden.engine.solvers.nedo._warp.warp_utils import from_torch
+from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 # Status buffer layout shared between Python and captured Warp kernels.
 ITER_INDEX = wp.constant(0)
 _REFRESH = wp.constant(1)
-_LIMIT = wp.constant(2)
 _UPDATED = wp.constant(3)
 _VT_COUNT = wp.constant(4)
 _EE_COUNT = wp.constant(5)
 _OVERFLOW = wp.constant(6)
 _STATUS_SIZE = 7
-
-
-@wp.kernel(enable_backward=False)
-def _maybe_finish(
-    candidate: wp.array[wp.vec3],
-    positions: wp.array[wp.vec3],
-    velocity: wp.array[wp.vec3],
-    previous_velocity: wp.array[wp.vec3],
-    status: wp.array[int],
-    finish_flag: wp.array[int],
-    dt: float,
-    total_iters: int,
-):
-    if finish_flag[0] == 0 or status[ITER_INDEX] != total_iters or status[_REFRESH] != 0:
-        return
-    i = wp.tid()
-    previous_velocity[i] = velocity[i]
-    velocity[i] = (candidate[i] - positions[i]) / dt
-    positions[i] = candidate[i]
-
-
-@wp.kernel
-def _accept(
-    previous: wp.array[wp.vec3],
-    proposed: wp.array[wp.vec3],
-    gradient: wp.array[wp.vec3],
-    scale: wp.array[wp.vec3],
-    positions: wp.array[wp.vec3],
-    last_gradient: wp.array[wp.vec3],
-    last_update: wp.array[wp.vec3],
-    log_scale: wp.array[wp.vec3],
-    status: wp.array[int],
-    condition: wp.array[int],
-    refresh: wp.array[int],
-    max_log_scale: float,
-):
-    i = wp.tid()
-    last_update[i] = proposed[i] - previous[i]
-    last_gradient[i] = gradient[i]
-    positions[i] = proposed[i]
-    if i < log_scale.shape[0]:
-        s = scale[i]
-        log_scale[i] = wp.vec3(
-            wp.min(s[0], max_log_scale),
-            wp.min(s[1], max_log_scale),
-            wp.min(s[2], max_log_scale),
-        )
-    if i == 0:
-        status[ITER_INDEX] += 1
-        status[_REFRESH] = refresh[0]
-        condition[0] = wp.int32(status[ITER_INDEX] < status[_LIMIT] and status[_REFRESH] == 0)
 
 
 @wp.kernel
@@ -203,7 +152,6 @@ class IterationGraph:
         self.condition_wp = wp.from_torch(self.condition)
         self.safe_wp = wp.from_torch(self.safe)
         self.prepare_pending_wp = wp.from_torch(self.prepare_pending)
-        self.finish_flag_wp = wp.from_torch(self.finish_flag)
 
         if solver.config.initialization != "inertial" and solver.model.config.gravity != 0.0 and solver.dat is not None:
             self.pred_remaining = torch.zeros_like(self.condition)
@@ -242,16 +190,16 @@ class IterationGraph:
 
     def _launch_finish(self):
         state = self.state
-        wp.launch(
-            _maybe_finish,
+        launch_qd(
+            garment.finish,
             len(state.positions),
-            inputs=[
-                from_torch(state.candidate, dtype=wp.vec3),
-                from_torch(state.positions, dtype=wp.vec3),
-                from_torch(state.velocity, dtype=wp.vec3),
-                from_torch(state.previous_velocity, dtype=wp.vec3),
-                self.status_wp,
-                self.finish_flag_wp,
+            [
+                state.candidate,
+                state.positions,
+                state.velocity,
+                state.previous_velocity,
+                self.status,
+                self.finish_flag,
                 float(self.solver.model.config.dt),
                 int(self.solver.config.iterations),
             ],
@@ -434,7 +382,7 @@ class IterationGraph:
             proposal = projection.positions
             refresh = projection.needs_refresh
         arrays = [
-            from_torch(tensor.reshape(-1, 3), dtype=wp.vec3)
+            tensor.reshape(-1, 3)
             for tensor in (
                 current,
                 proposal,
@@ -448,10 +396,10 @@ class IterationGraph:
         ]
         host_refresh = self.no_refresh if self.query is not None else refresh
         max_log_scale = 1.0e30 if solver.max_log_scale is None else solver.max_log_scale
-        wp.launch(
-            _accept,
+        launch_qd(
+            garment.accept,
             len(current),
-            inputs=[*arrays, self.status_wp, self.condition_wp, wp.from_torch(host_refresh), float(max_log_scale)],
+            [*arrays, self.status, self.condition, host_refresh, float(max_log_scale)],
         )
         if self.query is not None:
             wp.capture_if(wp.from_torch(refresh), self.refresh)

@@ -4,19 +4,19 @@ import torch
 import warp as wp
 from torch.autograd.function import once_differentiable
 
+from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.config import SolverConfig
 from eden.engine.solvers.nedo._warp.energy.kernels import (
     EnergyTrajectory,
     build_primitive_boxes,
     cloth_ee_gradient,
     cloth_vt_gradient,
-    elasticity_gradient,
     physical_energy,
     physical_values,
-    vertex_gradient,
     weighted_gradients,
 )
 from eden.engine.solvers.nedo._warp.warp_utils import KernelLauncher, from_torch, warp_stream
+from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 TERM_NAMES = (
     "inertia",
@@ -125,10 +125,10 @@ class Energy:
         self._static_tensors = (
             model.vertex_mass,
             model.faces.int().contiguous(),
-            model.dm_inverse,
-            model.face_area,
+            model.dm_inverse.contiguous(),
+            model.face_area.contiguous(),
             model.bending_indices.int().contiguous(),
-            model.bending_weight,
+            model.bending_weight.contiguous(),
             model.edges.int().contiguous(),
         )
         self.static = [from_torch(tensor) for tensor in self._static_tensors]
@@ -250,10 +250,10 @@ class Energy:
         bulk, slope = _stretching_coefficients(material)
 
         with wp.ScopedStream(warp_stream(candidate.device), sync_enter=False, sync_exit=False):
-            self.launcher.launch(
-                vertex_gradient,
+            launch_qd(
+                garment.vertex,
                 len(candidate),
-                inputs=[
+                [
                     x,
                     inertia,
                     previous,
@@ -271,10 +271,10 @@ class Energy:
             )
             elastic_count = max(len(model.faces), len(model.bending_indices)) if self.has_cloth_elasticity else 0
             if elastic_count:
-                self.launcher.launch(
-                    elasticity_gradient,
+                launch_qd(
+                    garment.elastic,
                     elastic_count,
-                    inputs=[x, faces, dm, area, hinges, bending_weight, material.tri_ke, bulk, slope, grad_arg],
+                    [x, faces, dm, area, hinges, bending_weight, material.tri_ke, bulk, slope, grad_arg],
                 )
             if cloth_pairs is not None and cloth_k != 0.0:
                 counts = self._empty_counts if pair_counts is None else pair_counts

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import torch
 import warp as wp
 
+from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision.separators import (
     ee_division_plane,
     plane_truncation_t,
@@ -17,14 +18,13 @@ from eden.engine.solvers.nedo._warp.collision.separators import (
 )
 from eden.engine.solvers.nedo._warp.state import ContactSnapshot
 from eden.engine.solvers.nedo._warp.warp_utils import KernelLauncher, from_torch, warp_stream
+from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 wp.set_module_options({"enable_backward": False})
 
 
 # Conservative slack for division_plane's 5% minimum ratio (1 / (1 - 0.05) ~= 1 / 0.94).
 _MARGIN_SCALE = wp.constant(1.0 / 0.94)
-_ORD_POS_INF = wp.constant(0x7F800000)
-_ORD_NEG_INF = wp.constant(-0x7F800001)  # float_to_ord(-inf) == (int32)0x807FFFFF
 _SURV_CAP = 2_097_152
 
 
@@ -525,57 +525,6 @@ def _ee_truncate(
             _clip_ee_pair(pair, origin, displacement, edges, edge_a, edge_b, gamma, fractions)
 
 
-@wp.kernel(module="unique", module_options={"fuse_fp": False, "enable_backward": False})
-def _apply_truncation(
-    reference: wp.array[wp.vec3],
-    current: wp.array[wp.vec3],
-    displacement: wp.array[wp.vec3],
-    fractions: wp.array[float],
-    radius: float,
-    positions: wp.array[wp.vec3],
-    refresh_radius: float,
-    moved_start: int,
-    refresh: wp.array[wp.int32],
-    stats: wp.array[wp.int32],
-):
-    i = wp.tid()
-    if i == 0:
-        stats[0] = 0
-        stats[1] = 0
-        stats[2] = 0
-        stats[3] = _ORD_POS_INF
-        stats[4] = _ORD_POS_INF
-        stats[5] = _ORD_POS_INF
-        stats[6] = _ORD_NEG_INF
-        stats[7] = _ORD_NEG_INF
-        stats[8] = _ORD_NEG_INF
-        stats[9] = 0
-        stats[10] = 0
-        stats[11] = 0
-    point = current[i]
-    direction = displacement[i] * fractions[i]
-    offset = point - reference[i]
-    a = wp.dot(direction, direction)
-    b = 2.0 * wp.dot(offset, direction)
-    c = wp.dot(offset, offset) - radius * radius
-    budget = wp.float32(1.0)
-    if wp.length(offset + direction) > radius and a > 0.0:
-        disc = wp.sqrt(wp.max(b * b - 4.0 * a * c, 0.0))
-        # Avoid cancellation for small outward steps.
-        root = wp.float32(0.0)
-        if b >= 0.0:
-            root = -2.0 * c / wp.max(b + disc, 1.0e-30)
-        else:
-            root = (-b + disc) / wp.max(2.0 * a, 1.0e-30)
-        budget = wp.clamp(root, 0.0, 1.0)
-    pos = point + direction * budget
-    positions[i] = pos
-    if budget < 1.0 or wp.length(pos - reference[i]) >= refresh_radius:
-        wp.atomic_max(refresh, 0, 1)
-    if moved_start >= 0 and i >= moved_start and (pos[0] != point[0] or pos[1] != point[1] or pos[2] != point[2]):
-        wp.atomic_max(refresh, 1, 1)
-
-
 @wp.kernel(grid_stride=False, module="unique", module_options={"fuse_fp": False, "enable_backward": False})
 def _init_projection(
     reference: wp.array[wp.vec3],
@@ -777,8 +726,8 @@ class DAT:
                             self._fractions_wp,
                         ],
                     )
-            self.launcher.launch(
-                _apply_truncation,
+            launch_qd(
+                garment.project,
                 n_verts,
                 [
                     ref_arg,
@@ -787,7 +736,7 @@ class DAT:
                     self._fractions_wp,
                     self.radius,
                     (positions, wp.vec3),
-                    self.radius * (1 - 1e-6),
+                    self.radius * (1 - 1e-06),
                     track_moved_from,
                     refresh,
                     self._stats_wp,

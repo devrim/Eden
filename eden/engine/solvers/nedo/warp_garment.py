@@ -11,7 +11,7 @@ import warp as wp
 import yaml
 from genesis.utils.misc import qd_to_torch
 
-from eden.engine.solvers.nedo._warp.collision.counting import _bucket_prefix_impl, _k_scatter_bucketed
+from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.config import Material, PhysicsConfig, SolverConfig
 from eden.engine.solvers.nedo._warp.energy import StitchEnergy, scalar_terms
 from eden.engine.solvers.nedo._warp.model import ModelBuilder
@@ -24,9 +24,10 @@ from eden.engine.solvers.nedo._warp.solver.deformable_body import (
 from eden.engine.solvers.nedo._warp.solver.graph import IterationGraph
 from eden.engine.solvers.nedo._warp.solver.solver import ClothOperators
 from eden.engine.solvers.nedo._warp.state import Control, State
-from eden.engine.solvers.nedo._warp.warp_utils import from_torch, stream_from_torch
+from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
 from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
 from eden.engine.solvers.nedo.collision.warp_dat import GarmentDAT
+from eden.engine.solvers.nedo.garment_compat import capture_bindings, launch_qd
 
 
 @wp.kernel(enable_backward=False)
@@ -35,48 +36,6 @@ def _begin(status: wp.array[int], limit: int):
     status[1] = 0
     status[2] = limit
     status[3] = 0
-
-
-@wp.func
-def _publish(summary: wp.array[wp.int64], vt: int, ee: int, rows_v: int, rows_e: int, status: wp.array[int]):
-    # Fail closed. Publish zero lengths on overflow so even a later iteration
-    # of the same unrolled graph cannot read past the end of either buffer.
-    if (
-        summary[0] > wp.int64(vt)
-        or summary[2] > wp.int64(ee)
-        or summary[1] > wp.int64(rows_v)
-        or summary[3] > wp.int64(rows_e)
-    ):
-        status[6] = 1
-        status[4] = 0
-        status[5] = 0
-    else:
-        status[4] = wp.int32(summary[0])
-        status[5] = wp.int32(summary[2])
-        status[3] = 1
-        if status.shape[0] > 7:
-            status[7] += 1
-
-
-@wp.kernel(enable_backward=False)
-def _snapshot(
-    x: wp.array[wp.vec3],
-    reference: wp.array[wp.vec3],
-    summary: wp.array[wp.int64],
-    vt: int,
-    ee: int,
-    rows_v: int,
-    rows_e: int,
-    status: wp.array[int],
-    histogram: wp.array[int],
-    cursors: wp.array[int],
-    ends: wp.array[int],
-):
-    i = wp.tid()
-    reference[i] = x[i]
-    if i == 0:
-        _publish(summary, vt, ee, rows_v, rows_e, status)
-        _bucket_prefix_impl(i, histogram, cursors, ends)
 
 
 class _RecordedGraph:
@@ -89,42 +48,41 @@ class _RecordedGraph:
         v, f, a, b = self.pairs.tensors()
         # One launch publishes the pair lengths, computes the distance-bin
         # offsets and records the exact positions used by the counting grid.
-        wp.launch(
-            _snapshot,
+        launch_qd(
+            garment.snapshot,
             len(x),
-            inputs=[
-                from_torch(x, dtype=wp.vec3),
-                from_torch(self.snapshot.reference, dtype=wp.vec3),
-                from_torch(summary),
+            [
+                x,
+                self.snapshot.reference,
+                summary,
                 len(v),
                 len(a),
                 engine.vt_cap,
                 engine.ee_cap,
-                self.status_wp,
-                from_torch(engine.scalars),
-                from_torch(engine.bcur),
-                self.bucket_ends_wp,
+                self.status,
+                engine.scalars,
+                engine.bcur,
+                self.bucket_ends,
             ],
         )
-        wp.launch(
-            _k_scatter_bucketed,
+        launch_qd(
+            garment.scatter,
             engine.narrow_threads,
-            block_dim=256,
-            inputs=[
+            [
                 1,
-                self.status_wp,
+                self.status,
                 0,
                 0,
-                from_torch(engine.bcur),
-                from_torch(engine.vt_osrc),
-                from_torch(engine.vt_odst),
-                from_torch(engine.ee_osrc),
-                from_torch(engine.ee_odst),
-                from_torch(v),
-                from_torch(f),
-                from_torch(a),
-                from_torch(b),
-                from_torch(engine._empty_i32),
+                engine.bcur,
+                engine.vt_osrc,
+                engine.vt_odst,
+                engine.ee_osrc,
+                engine.ee_odst,
+                v,
+                f,
+                a,
+                b,
+                engine._empty_i32,
                 0,
             ],
         )
@@ -152,6 +110,7 @@ class _RecordedGraph:
         self.pool = torch.cuda.MemPool()
         self.graph = torch.cuda.CUDAGraph()
         with (
+            capture_bindings() as bindings,
             torch.cuda.graph(self.graph, stream=stream),
             torch.cuda.use_mem_pool(self.pool),
             wp.ScopedStream(ws, sync_enter=False, sync_exit=False),
@@ -168,6 +127,7 @@ class _RecordedGraph:
                 self._launch_finish()
             finally:
                 self.wp_graph = wp.capture_end(stream=ws)
+        self._qd_bindings = bindings
         self.snapshot_source = None
         self.status.zero_()
         self.load(*args)

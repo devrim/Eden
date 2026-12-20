@@ -1,4 +1,4 @@
-"""CPU arithmetic checks for the isolated CUDA block experiments."""
+"""CPU arithmetic checks for the recorded garment graph."""
 
 import eden  # isort: skip
 import genesis as gs
@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from eden.engine.solvers.nedo.collision.qd_clip import clip
+from eden.engine.solvers.nedo.garment_kernels import finish, project
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -49,3 +50,33 @@ def test_clips_crossing_edges_after_partial_vertex_warp(vt_count):
     assert fractions[0] == 0.25
     assert 0.45 < fractions[1] < 0.5
     torch.testing.assert_close(fractions[2:], torch.ones(3))
+
+
+def test_projection_caps_motion_and_requests_refresh():
+    x = torch.zeros(3, 3)
+    x[:, 0] = torch.tensor([0.0, 0.25, -0.25])
+    out = torch.empty_like(x)
+    delta = torch.zeros_like(x)
+    delta[:, 0] = torch.tensor([0.1, 1.0, 1.0])
+    refresh = torch.zeros(1, dtype=torch.int32)
+    stats = torch.full((12,), 99, dtype=torch.int32)
+    project(3, torch.zeros_like(x), x, delta, torch.tensor([0.5, 1.0, 1.0]), 0.5, out, 0.49999, -1, refresh, stats)
+    torch.testing.assert_close(out[:, 0], torch.tensor([0.05, 0.5, 0.5]))
+    assert refresh.item() == 1
+    assert stats.tolist() == [0] * 3 + [0x7F800000] * 3 + [-0x7F800001] * 3 + [0] * 3
+
+
+def test_finish_only_updates_cloth_velocity():
+    x = torch.arange(9, dtype=torch.float32).reshape(3, 3)
+    old = torch.zeros_like(x)
+    velocity = torch.ones(2, 3)
+    previous = torch.zeros_like(velocity)
+    status = torch.tensor([4, 0], dtype=torch.int32)
+    flag = torch.ones(1, dtype=torch.int32)
+    finish(3, x, old, velocity, previous, status, flag, 0.25, 5)
+    assert old.count_nonzero() == 0
+    status[0] = 5
+    finish(3, x, old, velocity, previous, status, flag, 0.25, 5)
+    torch.testing.assert_close(old, x)
+    torch.testing.assert_close(previous, torch.ones_like(velocity))
+    torch.testing.assert_close(velocity, x[:2] * 4.0)

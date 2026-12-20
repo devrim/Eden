@@ -7,8 +7,11 @@ Uses the conservative box, bucket and separating plane functions from NeDO
 import torch
 import warp as wp
 
+from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision import dat
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch
+from eden.engine.solvers.nedo.collision.qd_clip import clip
+from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 
 @wp.kernel(grid_stride=False, module="unique", module_options={"enable_backward": False, "fuse_fp": False})
@@ -84,38 +87,12 @@ def _compact(
     dat._pair_filter_impl(i, edges, edges, a, b, counts, stats, ends, radius, 1, stride, ee)
 
 
-@wp.kernel(grid_stride=False, enable_backward=False)
-def _clip(
-    x: wp.array[wp.vec3],
-    dx: wp.array[wp.vec3],
-    faces: wp.array2d[int],
-    edges: wp.array2d[int],
-    v: wp.array[int],
-    f: wp.array[int],
-    a: wp.array[int],
-    b: wp.array[int],
-    stats: wp.array[int],
-    vt: wp.array[int],
-    ee: wp.array[int],
-    stride: int,
-    gamma: float,
-    fractions: wp.array[float],
-):
-    # Round the split to a warp boundary. The first active warps handle VT,
-    # the remainder EE, irrespective of the ratio of the reserved capacities.
-    split = ((stats[9] + 31) // 32) * 32
-    for i in range(wp.tid(), split + stats[10], stride):
-        if i >= split:
-            dat._clip_ee_pair(ee[i - split], x, dx, edges, a, b, gamma, fractions)
-        elif i < stats[9]:
-            dat._clip_vt_pair(vt[i], x, dx, faces, v, f, gamma, fractions)
-
-
 class GarmentDAT:
     """Specialize a DAT workspace for a graph with two fixed contact capacities."""
 
     def __init__(self, workspace, pairs):
         self.workspace = workspace
+        self.fraction_bits = wp.to_torch(workspace._fractions_wp).view(torch.int32)
         self.gamma = workspace.gamma
         self.query_radius = workspace.query_radius
         self.radius = workspace.radius
@@ -180,17 +157,17 @@ class GarmentDAT:
             ],
         )
         self._launch_clip(origin)
-        wp.launch(
-            dat._apply_truncation,
+        launch_qd(
+            garment.project,
             n,
-            inputs=[
+            [
                 ref,
                 origin,
                 w._disp_wp,
                 w._fractions_wp,
                 self.radius,
                 from_torch(positions_out, dtype=wp.vec3),
-                self.radius * (1 - 1e-6),
+                self.radius * (1 - 1e-06),
                 -1,
                 refresh,
                 w._stats_wp,
@@ -200,11 +177,10 @@ class GarmentDAT:
 
     def _launch_clip(self, origin):
         w = self.workspace
-        wp.launch(
-            _clip,
+        launch_qd(
+            clip,
             self.clip_threads,
-            block_dim=128,
-            inputs=[
+            [
                 origin,
                 w._disp_wp,
                 w._faces_wp,
@@ -215,6 +191,6 @@ class GarmentDAT:
                 self.ee,
                 self.clip_threads,
                 self.gamma,
-                w._fractions_wp,
+                self.fraction_bits,
             ],
         )

@@ -3,41 +3,16 @@
 import math
 
 import torch
-import warp as wp
 
+from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision import DAT, BodyContactQuery, Detector
 from eden.engine.solvers.nedo._warp.energy import Energy
 from eden.engine.solvers.nedo._warp.nn.fused import FusedOptimizer
 from eden.engine.solvers.nedo._warp.nn.network import MeshGraph
 from eden.engine.solvers.nedo._warp.state import ContactSnapshot, Control, State
-from eden.engine.solvers.nedo._warp.warp_utils import KernelLauncher, warp_stream
+from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 _INIT_MODES = {"inertial": 0, "adaptive": 1, "gravity": 2}
-
-
-@wp.kernel(enable_backward=False)
-def _predict_step(
-    positions: wp.array[wp.vec3],
-    velocity: wp.array[wp.vec3],
-    previous_velocity: wp.array[wp.vec3],
-    vel_scale: float,
-    dt: float,
-    gravity_step: float,
-    mode: int,
-    inertial: wp.array[wp.vec3],
-    target: wp.array[wp.vec3],
-):
-    i = wp.tid()
-    v = velocity[i]
-    inert = positions[i] + vel_scale * v
-    inertial[i] = inert
-    if mode == 0 or gravity_step == 0.0:
-        target[i] = inert
-    elif mode == 2:
-        target[i] = wp.vec3(inert[0], inert[1] - gravity_step, inert[2])
-    else:
-        dy = wp.clamp((previous_velocity[i][1] - v[1]) * dt, 0.0, gravity_step)
-        target[i] = wp.vec3(inert[0], inert[1] - dy, inert[2])
 
 
 class ClothOperators:
@@ -46,7 +21,6 @@ class ClothOperators:
     def __init__(self, model, network, body_faces, config):
         self.model, self.network, self.config = model, network, config
         self.has_pins = self.prescribe_pins = False
-        self._launcher = KernelLauncher()
         self.energy = Energy(model, config)
         self.detector = Detector(model, config)
         self.body_query = BodyContactQuery(body_faces)
@@ -78,22 +52,21 @@ class ClothOperators:
         if target_out is None:
             target_out = inertial_out if (mode == 0 or gravity_step == 0.0) else torch.empty_like(state.positions)
         prev_vel = state.velocity if state.previous_velocity is None else state.previous_velocity
-        with wp.ScopedStream(warp_stream(state.positions.device), sync_enter=False, sync_exit=False):
-            self._launcher.launch(
-                _predict_step,
-                len(state.positions),
-                [
-                    (state.positions, wp.vec3),
-                    (state.velocity, wp.vec3),
-                    (prev_vel, wp.vec3),
-                    float(dt * damping),
-                    float(dt),
-                    float(gravity_step),
-                    int(mode),
-                    (inertial_out, wp.vec3),
-                    (target_out, wp.vec3),
-                ],
-            )
+        launch_qd(
+            garment.predict,
+            len(state.positions),
+            [
+                state.positions,
+                state.velocity,
+                prev_vel,
+                float(dt * damping),
+                float(dt),
+                float(gravity_step),
+                int(mode),
+                inertial_out,
+                target_out,
+            ],
+        )
         if self.has_pins:
             inertial_out[self.pin_indices] = control.pin_targets
             if target_out is not inertial_out:

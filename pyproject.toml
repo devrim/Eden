@@ -101,7 +101,8 @@ dependencies = [
 
 [project.optional-dependencies]
 # Optional CUDA cloth graph. Linux CUDA PyTorch provides the matching Triton build.
-nedo-warp = ["warp-lang>=1.20.1"]
+# The CUDA conditional graph adapter checks the Quadrants launch ABI.
+nedo-warp = ["warp-lang>=1.20.1", "quadrants==1.5.0"]
 
 # Human pose estimation from video (`eden pose gvhmr`). Installs additively next to Eden — no
 # downgrades. Checkpoints are a separate download (`gvhmr-download-checkpoints`) and the
@@ -379,6 +380,7 @@ convention = "numpy"
 "eden.resources" = ["*.md"]
 # Vendored code ships with its license: MIT and Apache-2.0 both require the notice in every copy.
 "eden.extensions.retargeting.flashdexretarget" = ["LICENSE"]
+"eden.engine.solvers.nedo" = ["garment_compat.cpp"]
 "eden.engine.solvers.nedo._warp" = ["LICENSE"]
 
 [tool.setuptools.packages.find]

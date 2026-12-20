@@ -24,8 +24,10 @@ import torch
 import triton
 import warp as wp
 
+from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.state import ContactPairs
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch, warp_stream
+from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 wp.set_module_options({"enable_backward": False, "fast_math": False})
 
@@ -1286,123 +1288,6 @@ def _bucket_prefix_impl(
 ): ...
 
 
-# Coalesced block-radix 16-bucket scatter for VT and EE pairs (replaces plain copy_pairs/copy_exact).
-@wp.func_native(r"""
-    __shared__ int s_cnt[16], s_off[16], s_gbase[16];
-    __shared__ int s_src[256], s_dst[256];
-    const int tid = threadIdx.x;
-    const int stride = gridDim.x * 256;
-    const int n_vt = (use_status ? status.data[4] : n_vt_arg);
-    const int n_ee = (use_status ? status.data[5] : n_ee_arg);
-
-    for (int base = blockIdx.x * 256; base < n_vt; base += stride) {
-        if (tid < 16) s_cnt[tid] = 0;
-        __syncthreads();
-        int i = base + tid;
-        bool valid = (i < n_vt);
-        int src = 0, dst = 0;
-        uint32_t bkt = 0u;
-        int lr = 0;
-        if (valid) {
-            src = vt_osrc.data[i];
-            uint32_t raw = (uint32_t)vt_odst.data[i];
-            bkt = raw >> 28u;
-            dst = (int)(raw & 0x0FFFFFFFu);
-            lr = atomicAdd(&s_cnt[bkt], 1);
-        }
-        __syncthreads();
-        if (tid == 0) {
-            int acc = 0;
-            for (int b = 0; b < 16; ++b) {
-                s_off[b] = acc;
-                acc += s_cnt[b];
-                s_gbase[b] = (s_cnt[b] > 0) ? atomicAdd(bcur.data + b, s_cnt[b]) : 0;
-            }
-        }
-        __syncthreads();
-        if (valid) {
-            int pos = s_off[bkt] + lr;
-            s_src[pos] = remap ? surface_ids.data[src] : src;
-            s_dst[pos] = dst;
-        }
-        __syncthreads();
-        if (valid) {
-            int b = 0;
-            if (tid >= s_off[b + 8]) b += 8;
-            if (tid >= s_off[b + 4]) b += 4;
-            if (tid >= s_off[b + 2]) b += 2;
-            if (tid >= s_off[b + 1]) b += 1;
-            int gpos = s_gbase[b] + (tid - s_off[b]);
-            dst_v.data[gpos] = s_src[tid];
-            dst_f.data[gpos] = s_dst[tid];
-        }
-        __syncthreads();
-    }
-
-    for (int base = blockIdx.x * 256; base < n_ee; base += stride) {
-        if (tid < 16) s_cnt[tid] = 0;
-        __syncthreads();
-        int i = base + tid;
-        bool valid = (i < n_ee);
-        int src = 0, dst = 0;
-        uint32_t bkt = 0u;
-        int lr = 0;
-        if (valid) {
-            src = ee_osrc.data[i];
-            uint32_t raw = (uint32_t)ee_odst.data[i];
-            bkt = raw >> 28u;
-            dst = (int)(raw & 0x0FFFFFFFu);
-            lr = atomicAdd(&s_cnt[bkt], 1);
-        }
-        __syncthreads();
-        if (tid == 0) {
-            int acc = 0;
-            for (int b = 0; b < 16; ++b) {
-                s_off[b] = acc;
-                acc += s_cnt[b];
-                s_gbase[b] = (s_cnt[b] > 0) ? atomicAdd(bcur.data + 16 + b, s_cnt[b]) : 0;
-            }
-        }
-        __syncthreads();
-        if (valid) {
-            int pos = s_off[bkt] + lr;
-            s_src[pos] = src;
-            s_dst[pos] = dst;
-        }
-        __syncthreads();
-        if (valid) {
-            int b = 0;
-            if (tid >= s_off[b + 8]) b += 8;
-            if (tid >= s_off[b + 4]) b += 4;
-            if (tid >= s_off[b + 2]) b += 2;
-            if (tid >= s_off[b + 1]) b += 1;
-            int gpos = s_gbase[b] + (tid - s_off[b]);
-            dst_a.data[gpos] = s_src[tid];
-            dst_b.data[gpos] = s_dst[tid];
-        }
-        __syncthreads();
-    }
-""")
-def _scatter_bucketed_impl(
-    gid: wp.int32,
-    use_status: wp.int32,
-    status: wp.array[wp.int32],
-    n_vt_arg: wp.int32,
-    n_ee_arg: wp.int32,
-    bcur: wp.array[wp.int32],
-    vt_osrc: wp.array[wp.int32],
-    vt_odst: wp.array[wp.int32],
-    ee_osrc: wp.array[wp.int32],
-    ee_odst: wp.array[wp.int32],
-    dst_v: wp.array[wp.int32],
-    dst_f: wp.array[wp.int32],
-    dst_a: wp.array[wp.int32],
-    dst_b: wp.array[wp.int32],
-    surface_ids: wp.array[wp.int32],
-    remap: wp.int32,
-): ...
-
-
 @wp.kernel(grid_stride=False)
 def _k_build_bloom(
     rows: wp.array[wp.int32], cols: wp.array[wp.int32], b0: wp.array[wp.uint64], b1: wp.array[wp.uint64]
@@ -1852,44 +1737,6 @@ def _k_write_summary(scalars: wp.array[wp.int32], summary: wp.array[wp.int64], c
 @wp.kernel(grid_stride=False)
 def _k_bucket_prefix(scalars: wp.array[wp.int32], bcur: wp.array[wp.int32], bucket_ends: wp.array[wp.int32]):
     _bucket_prefix_impl(wp.tid(), scalars, bcur, bucket_ends)
-
-
-@wp.kernel(grid_stride=False)
-def _k_scatter_bucketed(
-    use_status: int,
-    status: wp.array[wp.int32],
-    n_vt_arg: int,
-    n_ee_arg: int,
-    bcur: wp.array[wp.int32],
-    vt_osrc: wp.array[wp.int32],
-    vt_odst: wp.array[wp.int32],
-    ee_osrc: wp.array[wp.int32],
-    ee_odst: wp.array[wp.int32],
-    dst_v: wp.array[wp.int32],
-    dst_f: wp.array[wp.int32],
-    dst_a: wp.array[wp.int32],
-    dst_b: wp.array[wp.int32],
-    surface_ids: wp.array[wp.int32],
-    remap: int,
-):
-    _scatter_bucketed_impl(
-        wp.tid(),
-        use_status,
-        status,
-        n_vt_arg,
-        n_ee_arg,
-        bcur,
-        vt_osrc,
-        vt_odst,
-        ee_osrc,
-        ee_odst,
-        dst_v,
-        dst_f,
-        dst_a,
-        dst_b,
-        surface_ids,
-        remap,
-    )
 
 
 def _vertex_adj8(edges: torch.Tensor, n_verts: int) -> torch.Tensor:
@@ -2416,11 +2263,10 @@ class CountingEngine:
                 ],
                 stream=st,
             )
-            wp.launch(
-                _k_scatter_bucketed,
+            launch_qd(
+                garment.scatter,
                 self.narrow_threads,
-                block_dim=256,
-                inputs=[
+                [
                     0,
                     from_torch(self._empty_i32),
                     vt_total,
@@ -2437,7 +2283,6 @@ class CountingEngine:
                     from_torch(self._empty_i32),
                     0,
                 ],
-                stream=st,
             )
         return ContactPairs(v_ids, f_ids, e_a, e_b, bucket_ends=bucket_ends, bucket_radius=self.radius)
 
@@ -2456,11 +2301,10 @@ class CountingEngine:
             ],
             stream=st,
         )
-        wp.launch(
-            _k_scatter_bucketed,
+        launch_qd(
+            garment.scatter,
             self.narrow_threads,
-            block_dim=256,
-            inputs=[
+            [
                 1,
                 status_wp,
                 0,
@@ -2477,5 +2321,4 @@ class CountingEngine:
                 surf_wp,
                 int(surface_ids_wp is not None),
             ],
-            stream=st,
         )
