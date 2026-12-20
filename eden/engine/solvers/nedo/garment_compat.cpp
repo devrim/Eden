@@ -58,6 +58,7 @@ extern "C" int bind_one(CUgraph graph, CUdeviceptr device, void* host, int capac
       cp.srcZ || cp.dstXInBytes || cp.dstY || cp.dstZ)
     return -3;
   std::vector<Task> tasks;
+  tasks.reserve(params.size());
   for (auto& kp : params) {
     if (!kp.kernelParams || kp.extra) return -8;
     size_t off = 0, size = 0;
@@ -69,13 +70,13 @@ extern "C" int bind_one(CUgraph graph, CUdeviceptr device, void* host, int capac
       return -5;
     tasks.emplace_back();
     auto* op = &tasks.back();
-    std::memcpy(host, cp.srcHost, cp.WidthInBytes);
     std::memcpy(op->context, kp.kernelParams[0], size);
     std::memcpy(op->context, &device, sizeof(device));
     op->params = kp;
     op->params.kernelParams = nullptr;
   }
-  *result = new Launch{tasks};
+  std::memcpy(host, cp.srcHost, cp.WidthInBytes);
+  *result = new Launch{std::move(tasks)};
   return 0;
 }
 extern "C" int replay(Launch* op, CUstream stream) {

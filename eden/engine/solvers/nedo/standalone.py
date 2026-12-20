@@ -620,6 +620,8 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
         try:
             from eden.engine.solvers.nedo.warp_garment import run
         except ModuleNotFoundError as exc:
+            if exc.name is None or exc.name.split(".")[0] not in ("warp", "triton"):
+                raise
             raise ImportError("Install warp-lang and Triton or disable --warp-contacts.") from exc
         simulation, inverse = _morton_order(example)
         scene, _, motion = simulation.build(weights, warp_contacts=True, **overrides)

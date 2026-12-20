@@ -10,6 +10,7 @@ import ctypes as ct
 import os
 import shutil
 import subprocess
+import sys
 import sysconfig
 import tempfile
 from contextlib import contextmanager
@@ -20,7 +21,6 @@ from threading import RLock
 
 import quadrants as qd
 import torch
-import warp as wp
 from genesis.engine.state_change import untracked_launches
 from quadrants.lang.stream import Stream
 
@@ -67,6 +67,18 @@ def _load_adapter():
         return ct.CDLL(str(out))
 
 
+@lru_cache(maxsize=1)
+def _load_driver():
+    driver = ct.CDLL("libcuda.so.1")
+    driver.cuStreamBeginCapture_v2.argtypes = [ptr, ct.c_int]
+    driver.cuStreamBeginCapture_v2.restype = ct.c_int
+    driver.cuStreamEndCapture.argtypes = [ptr, ct.POINTER(ptr)]
+    driver.cuStreamEndCapture.restype = ct.c_int
+    driver.cuGraphDestroy.argtypes = [ptr]
+    driver.cuGraphDestroy.restype = ct.c_int
+    return driver
+
+
 class _Bindings:
     """Keep each packed argument list alive for the entire captured rollout.
 
@@ -81,9 +93,12 @@ class _Bindings:
             )
         self.lib = _load_adapter()
         self.lib.bind_one.argtypes = [ptr, ptr, ptr, ct.c_int, ct.POINTER(ptr)]
+        self.lib.bind_one.restype = ct.c_int
         self.lib.replay.argtypes = [ptr, ptr]
+        self.lib.replay.restype = ct.c_int
         self.lib.release.argtypes = [ptr]
         self.lib.release.restype = None
+        self.driver = _load_driver()
         self.st = torch.cuda.Stream()
         self.host = torch.zeros((512, 4096), dtype=torch.uint8, pin_memory=True)
         self.device = torch.empty_like(self.host, device="cuda")
@@ -103,23 +118,34 @@ class _Bindings:
             raise RuntimeError(
                 "NeDO garment graph exceeds the 512 argument slots. Reduce solver iterations or disable warp_contacts."
             )
-        driver = ct.CDLL("libcuda.so.1")
+        driver = self.driver
         g = ptr()
         st = ptr(self.st.cuda_stream)
         # Capture only the already compiled Quadrants call on a distinct stream.
         with _lock, retain_contexts(), untracked_launches(), torch.cuda.stream(self.st):
             if driver.cuStreamBeginCapture_v2(st, 2):
                 raise RuntimeError("Cannot start binding")
+            fn_failed = False
             try:
                 fn(*args, qd_stream=Stream(self.st.cuda_stream))
+            except BaseException:
+                fn_failed = True
+                raise
             finally:
-                if driver.cuStreamEndCapture(st, ct.byref(g)):
+                end_rc = driver.cuStreamEndCapture(st, ct.byref(g))
+                if fn_failed:
+                    if g.value:
+                        driver.cuGraphDestroy(g)
+                elif end_rc:
+                    if g.value:
+                        driver.cuGraphDestroy(g)
                     raise RuntimeError("Cannot end binding")
             op = ptr()
             try:
                 rc = self.lib.bind_one(g, self.device[slot].data_ptr(), self.host[slot].data_ptr(), 4096, ct.byref(op))
             finally:
-                driver.cuGraphDestroy(g)
+                if g.value:
+                    driver.cuGraphDestroy(g)
             if rc:
                 raise RuntimeError(f"Unsupported CUDA launch layout ({rc})")
         self.references.append(args)
@@ -128,7 +154,8 @@ class _Bindings:
         return op
 
     def upload(self):
-        self.device[: len(self.ops)].copy_(self.host[: len(self.ops)], non_blocking=True)
+        if self.ops:
+            self.device[: len(self.ops)].copy_(self.host[: len(self.ops)], non_blocking=False)
 
     def launch(self, op):
         rc = self.lib.replay(op, torch.cuda.current_stream().cuda_stream)
@@ -140,6 +167,9 @@ class _Bindings:
             self.lib.release(op)
         self.ops.clear()
         self.cache.clear()
+        # The device argument slab is already populated; drop host staging and capture stream.
+        self.host = None
+        self.st = None
 
 
 @contextmanager
@@ -159,7 +189,8 @@ def capture_bindings():
 def _view(arg):
     if isinstance(arg, tuple):
         return arg[0]  # (Torch tensor, Warp dtype)
-    if not isinstance(arg, wp.array):
+    wp = sys.modules.get("warp")
+    if wp is None or not isinstance(arg, wp.array):
         return arg
     if arg.size:
         return wp.to_torch(arg)

@@ -217,6 +217,9 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             return
         self._destroyed = True
         super().destroy()
+        warp = getattr(self._stepper, "warp", None)
+        if warp is not None:
+            warp.close()
         self._stepper = None
         if self not in self._sim._active_systems:
             arrays = {

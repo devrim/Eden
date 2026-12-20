@@ -6,9 +6,11 @@ A port to quadrants of the particle side of ``SolverNeDO`` from newton-physics/n
 ``64911417``, Apache-2.0): the step of Newton's ``SolverVBD`` whose iterations are a force pass and a learned
 optimizer (NeDO deformable) for cloth and tetrahedral solids, coupled one way to Genesis' rigid bodies.
 
-**Provenance.** Written anew against the pull request and Newton 1.8.0; no module is copied from either. The hosting
-follows the MochiSolver's (:mod:`eden.engine.solvers.mochi.hosting`), with one difference: the NeDO solver shares the
-scene with Genesis' RigidSolver and sits ahead of it in the simulator's solvers (see :mod:`.hosting`).
+**Provenance.** The core Quadrants solver is written anew against newton-neural PR 8 and Newton 1.8.0. The optional
+CUDA garment acceleration under :mod:`eden.engine.solvers.nedo._warp` adapts operators from ``zhojyu/nedo`` at
+``7fdfb8c`` (Apache-2.0; see ``_warp/LICENSE``). The hosting follows the MochiSolver's
+(:mod:`eden.engine.solvers.mochi.hosting`), with one difference: the NeDO solver shares the scene with Genesis'
+RigidSolver and sits ahead of it in the simulator's solvers (see :mod:`.hosting`).
 
 - :mod:`.options`: ``NedoOptions`` and the per-collider contact parameters ``NedoColliderContact``;
 - :mod:`.materials`, :mod:`.specs`: the ``NedoCloth``, ``NedoElastic`` and ``NedoRigid`` materials, their specs, and
