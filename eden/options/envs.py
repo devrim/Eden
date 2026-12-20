@@ -45,6 +45,18 @@ class CudaGraphOptions(ConfigurableOptions):
     require_cuda : bool
         Raise at build when the env is not on a CUDA device. ``False`` runs the graded phase eagerly there, for a
         task config that must also build on a CPU or Metal host. Defaults to True.
+    capture_observations : bool
+        Also capture phase 19 (``observation_manager.compute(update_history=True)``) into a CUDA graph when the
+        observation manager is graph-compatible (no cameras, no host-syncing ``nan_policy``). Defaults to True.
+    capture_motion : bool
+        Also capture ``motion_manager.fill_data()`` into a CUDA graph on mimic environments. Defaults to True.
+    fast_masked_reset : bool
+        Use a sync-free, CUDA-graphed masked ``scene.reset`` on pure rigid-body CUDA scenes instead of the
+        per-step ``reset_buf.nonzero()`` GPU->CPU sync. Note that when active, ``RLEnvBase.step()`` emits
+        ``extras["log"]`` on every step (with zeroed episode averages on 0-reset steps); Eden's ``rsl_rl``
+        runners filter those out once per iteration via :class:`MaskedResetLogFilterMixin`, while direct
+        ``RLEnvBase.step()`` callers or custom loggers that average ``extras["log"]`` should filter on
+        ``reset_buf.any()`` or set ``fast_masked_reset=False``. Defaults to True.
     """
 
     warmup_steps: PositiveInt = 2
@@ -52,6 +64,9 @@ class CudaGraphOptions(ConfigurableOptions):
     recapture_window: PositiveInt = 100
     max_recaptures_per_window: NonNegativeInt = 2
     require_cuda: bool = True
+    capture_observations: bool = True
+    capture_motion: bool = True
+    fast_masked_reset: bool = True
 
 
 class EnvOptions(ConfigurableOptions):

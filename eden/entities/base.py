@@ -523,7 +523,9 @@ class Entity(ConfigurableMixin[EntityOptions]):
         staleness = self._step_output_staleness
         return value if staleness is None else staleness.zero_stale(value, envs_idx)
 
-    def _query_contacts(self, query: Callable[[bool], dict[str, Any]], is_padded: bool) -> dict[str, Any]:
+    def _query_contacts(
+        self, query: Callable[[bool], dict[str, Any]], is_padded: bool, envs_idx: Any = None
+    ) -> dict[str, Any]:
         """Run a contact query, ``query(is_padded)``, in the form ``is_padded`` asks for or the env requires.
 
         The padded form (every contact slot of each env, ``valid_mask`` marking the live ones) is taken when
@@ -544,7 +546,7 @@ class Entity(ConfigurableMixin[EntityOptions]):
             contacts = query(padded)
         staleness = self._step_output_staleness
         if staleness is not None:
-            contacts = staleness.drop_stale_contacts(contacts)
+            contacts = staleness.drop_stale_contacts(contacts, envs_idx)
         elif not padded:
             return contacts
         valid = contacts["valid_mask"]

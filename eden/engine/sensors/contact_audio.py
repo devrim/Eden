@@ -37,7 +37,6 @@ Limitations: one dominant contact per sensor link drives the timbre; slip speed 
 ignoring the lever arm of a rotating body; radiation is a point source at the sensor link with no directivity.
 """
 
-from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 import genesis as gs
@@ -46,17 +45,18 @@ import torch
 from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.render_context import Points, Shape
 from genesis.engine.sensors.base_sensor import (
-    RigidSensorMetadataMixin,
+    FieldSpec,
+    RigidSensorArrayMixin,
     RigidSensorMixin,
     SimpleSensor,
-    SimpleSensorMetadata,
+    SimpleSensorArray,
 )
 from genesis.engine.solvers.rigid.collider.collider import Collider
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors.options import RigidSensorOptionsMixin, SimpleSensorOptions
 from genesis.typing import PositiveInt
-from genesis.utils.misc import concat_with_tensor
+from genesis.utils.misc import concat_with_tensor, qd_to_torch
 from pydantic import Field
 
 import eden as en
@@ -67,15 +67,10 @@ require_members(
     __name__,
     {
         # `_anchor_entity_cls` is the attribute the base constructor checks the anchor against, overridden here
-        SimpleSensor: (
-            "_update_raw_data",
-            "_get_return_format",
-            "_get_cache_dtype",
-            "build",
-            "_update_markers",
-            "_anchor_entity_cls",
-        ),
-        RigidSensorMixin: ("_register_link", "set_pos_offset", "link"),
+        SimpleSensor: ("_anchor_entity_cls",),
+        SimpleSensorArray: ("_update_raw_data", "_get_field_specs", "build", "destroy", "_update_markers"),
+        RigidSensorMixin: ("set_pos_offset", "link"),
+        RigidSensorArrayMixin: ("build",),
         RigidSolver: ("get_links_vel", "get_links_ang"),
         Collider: ("get_contacts",),
     },
@@ -382,17 +377,15 @@ class ContactVoice(AudioSource):
         "_block",
     )
 
-    def __init__(
-        self, solver: "RigidSolver", metadata: "ContactAudioSensorMetadata", n_modes: int, audio_substeps: int
-    ):
+    def __init__(self, solver: "RigidSolver", metadata: "ContactAudioSensorArray", n_modes: int, audio_substeps: int):
         """Create an empty voice; sensors join through :meth:`add_sensor`.
 
         Parameters
         ----------
         solver : RigidSolver
             Solver to read contacts and link velocities from.
-        metadata : ContactAudioSensorMetadata
-            The sensor class's shared metadata, read for each sensor's link and radiation offset.
+        metadata : ContactAudioSensorArray
+            The sensor class's array, read for each sensor's link and radiation offset.
         n_modes : int
             Size of the modal bank.
         audio_substeps : int
@@ -683,21 +676,73 @@ class ContactVoice(AudioSource):
         self._block.copy_(out)
 
 
-@dataclass
-class ContactAudioSensorMetadata(RigidSensorMetadataMixin, SimpleSensorMetadata):
-    """Per-class state of every :class:`ContactAudioSensor`: the link buckets, and the one voice they share."""
+class ContactAudioSensorArray(RigidSensorArrayMixin, SimpleSensorArray[ContactAudio, torch.Tensor]):
+    """Array of all :class:`ContactAudioSensor` instances: the link buckets, and the one voice they share."""
 
-    voice: ContactVoice | None = None
-    last_render: int = 0  # AudioContext.n_updates at the last read-cache refresh
+    @property
+    def offsets_pos(self) -> torch.Tensor:
+        return qd_to_torch(self.attachment_info.offsets_pos, transpose=True)
 
-    def destroy(self):
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+        self._context: AudioContext = self._manager.get_context(AudioContext)
+        self._voice: ContactVoice | None = None
+        self._last_render: int = 0
+        for sensor in self._sensors:
+            options = sensor.options
+            if self._voice is None:
+                self._voice = ContactVoice(self.solver, self, options.n_modes, options.audio_substeps)
+                self._context.register(self._voice, type(options).__name__)
+            else:
+                self._context.require_audio_substeps(options.audio_substeps, type(options).__name__)
+                if options.n_modes != self._voice._n_modes:
+                    gs.raise_exception(
+                        f"ContactAudio declares n_modes={options.n_modes} but the scene's other ContactAudio sensors use "
+                        f"n_modes={self._voice._n_modes}. They share one modal bank, so n_modes must agree."
+                    )
+            self._voice.add_sensor(options, self._sim.entities)
+
+    def _get_field_specs(self, sensor: "ContactAudioSensor") -> FieldSpec:
+        return FieldSpec((sensor.options.audio_substeps,), dtype=gs.tc_float)
+
+    def _update_raw_data(self, raw_data: torch.Tensor) -> None:
+        """Copy the voice's already-synthesized block into this array's read cache."""
+        self._context.blocks_since(self._last_render, ContactAudio.__name__)
+        self._last_render = self._context.n_updates
+        raw_data.copy_(self._voice.block)
+
+    def destroy(self) -> None:
         """Drop the voice, releasing its synthesis buffers."""
-        self.voice = None
+        self._voice = None
+        super().destroy()
+
+    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Points, ...]:
+        """A sphere at each debug link whose radius grows with the loudness of the last block."""
+        debug_idx = self._debug_sensors_idx
+        env_sel = slice(None) if envs_idx is None else envs_idx
+        out: list[Points] = []
+        for k, i_s in enumerate(debug_idx):
+            sensor = self._sensors[i_s]
+            amp = float(sensor.read(envs_idx).abs().max())
+            pos = (
+                markers[k].pos
+                if k < len(markers)
+                else torch.zeros((self.n_envs_, 1, 3), dtype=gs.tc_float, device=gs.device)
+            )
+            pos[env_sel] = sensor.link.get_pos(envs_idx, relative=False)[..., None, :]
+            out.append(
+                Points(
+                    pos,
+                    0.01 + min(amp, 1.0) * 0.05,
+                    (1.0, 0.3, 0.0, 0.6),
+                    is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
+                    invalidated_by={sensor.link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                )
+            )
+        return tuple(out)
 
 
-class ContactAudioSensor(
-    RigidSensorMixin[ContactAudioSensorMetadata], SimpleSensor[ContactAudio, AudioContext, ContactAudioSensorMetadata]
-):
+class ContactAudioSensor(RigidSensorMixin, SimpleSensor[ContactAudio, ContactAudioSensorArray]):
     """Joins the scene's :class:`ContactVoice` and reads back its own column of the block.
 
     The voice does the synthesis, driven once per step by
@@ -719,78 +764,3 @@ class ContactAudioSensor(
             )
         for key in options.properties:
             _material_links(self._manager.sim.entities, key)
-
-    def build(self):
-        """Create the class's voice if this is its first sensor, and add this sensor's column to it."""
-        super().build()
-
-        sm, context, options = self._shared_metadata, self._shared_context, self._options
-        if sm.voice is None:
-            sm.voice = ContactVoice(sm.solver, sm, options.n_modes, options.audio_substeps)
-            context.register(sm.voice, type(options).__name__)
-        else:
-            context.require_audio_substeps(options.audio_substeps, type(options).__name__)
-            if options.n_modes != sm.voice._n_modes:
-                gs.raise_exception(
-                    f"ContactAudio declares n_modes={options.n_modes} but the scene's other ContactAudio sensors use "
-                    f"n_modes={sm.voice._n_modes}. They share one modal bank, so n_modes must agree."
-                )
-        sm.voice.add_sensor(options, self._manager.sim.entities)
-
-    def _get_return_format(self) -> tuple[int, ...]:
-        return (self._options.audio_substeps,)
-
-    @classmethod
-    def _get_cache_dtype(cls) -> torch.dtype:
-        return gs.tc_float
-
-    @classmethod
-    def _update_raw_data(
-        cls, shared_context: AudioContext, shared_metadata: ContactAudioSensorMetadata, raw_data_T: torch.Tensor
-    ):
-        """Copy the voice's already-synthesized block into this class's read cache.
-
-        Parameters
-        ----------
-        shared_context : AudioContext
-            The registry that drove synthesis earlier this step; told about this refresh so a gapped ``read()``
-            is reported.
-        shared_metadata : ContactAudioSensorMetadata
-            Holds the voice.
-        raw_data_T : torch.Tensor
-            Transposed write target, ``(n_sensors * audio_substeps, B)``.
-        """
-        shared_context.blocks_since(shared_metadata.last_render, ContactAudio.__name__)
-        shared_metadata.last_render = shared_context.n_updates
-        block = shared_metadata.voice.block  # (B, n_sensors, K)
-        raw_data_T[:] = block.permute(1, 2, 0).reshape(-1, block.shape[0])
-
-    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Points]:
-        """A sphere at the link whose radius grows with the loudness of the last block.
-
-        One radius serves every environment, so it follows the loudest of ``envs_idx``; the marker is remade at each
-        call for it, since a ``Points`` marker's radius is fixed.
-
-        Parameters
-        ----------
-        markers : tuple[Shape, ...]
-            The marker the last call returned, none at the first call.
-        envs_idx : torch.Tensor | None
-            The environments to write, ``None`` in a scene without parallel environments.
-        """
-        amp = float(self.read(envs_idx).abs().max())
-        pos = (
-            markers[0].pos
-            if markers
-            else torch.zeros((self._manager.n_envs_, 1, 3), dtype=gs.tc_float, device=gs.device)
-        )
-        pos[envs_idx] = self.link.get_pos(envs_idx, relative=False)[..., None, :]
-        return (
-            Points(
-                pos,
-                0.01 + min(amp, 1.0) * 0.05,
-                (1.0, 0.3, 0.0, 0.6),
-                is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
-                invalidated_by={self.link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
-            ),
-        )

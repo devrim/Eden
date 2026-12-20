@@ -6,11 +6,11 @@ from typing import TYPE_CHECKING
 
 import genesis as gs
 import torch
-from genesis.utils.geom import euler_to_quat
+from genesis.utils.geom import euler_to_quat, transform_by_quat
+from genesis.utils.misc import qd_to_torch
 
 from eden.options.sensors import SensorOptions
 from eden.utils.common import ConfigurableMixin, mirror_options_onto
-from genesis.utils.geom import transform_by_quat
 
 from eden.utils.geom import quat_mul
 from eden.utils.misc import resolve_named_entity
@@ -226,7 +226,9 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         link_pos = link.get_pos(envs_idx, relative=False)  # (num_envs, 3)
         link_quat = link.get_quat(envs_idx, relative=False)  # (num_envs, 4) wxyz
 
-        offset_pos = self._sensor._shared_metadata.offsets_pos[:, self._sensor._idx]  # (B, 3)
+        offset_pos = qd_to_torch(self._sensor._array.attachment_info.offsets_pos, transpose=True)[
+            :, self._sensor.idx_local
+        ]  # (B, 3)
         if envs_idx is not None:
             offset_pos = offset_pos[envs_idx]
 
@@ -253,7 +255,9 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         # relative=False: world-frame link orientation (pre-1.1.1 default).
         link_quat = link.get_quat(envs_idx, relative=False)  # (num_envs, 4) wxyz
 
-        offset_quat = self._sensor._shared_metadata.offsets_quat[:, self._sensor._idx]  # (B, 4)
+        offset_quat = qd_to_torch(self._sensor._array.attachment_info.offsets_quat, transpose=True)[
+            :, self._sensor.idx_local
+        ]  # (B, 4)
         if envs_idx is not None:
             offset_quat = offset_quat[envs_idx]
 

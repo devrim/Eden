@@ -411,7 +411,7 @@ def kernel_reset_history(
         S = qd.Matrix.zero(gs.qd_float, 3, 3)
         if mochi_info.links.is_dynamic[i_l]:
             ang = dyn_state.links.cd_ang[i_l, i_b]
-            vel = dyn_state.links.cd_vel[i_l, i_b] + ang.cross(dyn_state.links.i_pos[i_l, i_b])
+            vel = dyn_state.links.cd_vel[i_l, i_b] + ang.cross(dyn_state.links.inertial_pos[i_l, i_b])
             S = vsym_from_omega(ang, dt, EPS)
         mochi_state.links_vel[i_l, i_b] = vel
         mochi_state.links_ang[i_l, i_b] = ang

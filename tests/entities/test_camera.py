@@ -812,7 +812,7 @@ def test_scene_shadow_setting_reaches_a_rasterizer_sensor(env):
 
     Eden's default matches Genesis' (on), so only ``False`` can tell the forwarding from its absence.
     """
-    context = env.cameras["sensor"]._sensor._shared_metadata.context
+    context = env.cameras["sensor"]._sensor._array.context
     assert context is not env.scene.visualizer.context
     assert context.shadow is False
 
@@ -825,10 +825,10 @@ def test_the_shadow_shim_raises_when_genesis_reworks_the_sensor_context(context)
     """
 
     class _ReworkedSensor:
-        class _shared_metadata:  # noqa: N801 - mirrors the Genesis attribute name
+        class _array:  # noqa: N801 - mirrors the Genesis attribute name
             pass
 
-    _ReworkedSensor._shared_metadata.context = context
+    _ReworkedSensor._array.context = context
     with pytest.raises(RuntimeError, match="no longer exposes"):
         _apply_rasterizer_sensor_shadow_setting(_ReworkedSensor(), shadow=False)
 

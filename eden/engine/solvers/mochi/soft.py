@@ -1324,7 +1324,7 @@ def func_soft_contact_eval(
         if qd.static(record):
             for i in qd.static(range(sample_verts.n)):
                 qd.atomic_add(soft_state.verts_contact_force[sample_verts[i], i_b], (w * bary[i]) * force)
-            qd.atomic_add(dyn_state.links.contact_force[i_lb, i_b], -w * force)
+            qd.atomic_add(mochi_state.links_contact_force[i_lb, i_b], -w * force)
 
 
 @qd.kernel
@@ -2861,7 +2861,7 @@ def func_soft_collider_eval(
                                 qd.atomic_or(errno[i_b], MochiErrorCode.OVERFLOW_MOCHI_CONTACTS)
                         if qd.static(record):
                             if kind_a == 0:
-                                qd.atomic_add(dyn_state.links.contact_force[i_la, i_b], wf)
+                                qd.atomic_add(mochi_state.links_contact_force[i_la, i_b], wf)
                             else:
                                 sample_verts = soft_info.samples_verts[i_sample]
                                 bary = soft_info.samples_bary[i_sample]
@@ -3018,7 +3018,7 @@ def kernel_init_shell_fields(
         soft_info.shell_elems_area[i_t] = area
         soft_info.shell_elems_A_inv[i_t] = A_inv
         soft_info.shell_elems_B[i_t] = B
-        rho = soft_info.entities_rho[i_e]
+        rho = soft_info.shell_elems_density[i_t]
         is_collider = soft_info.entities_collider_type[i_e] == COLLIDER_TYPE.POINT_CLOUD
         for k in qd.static(range(3)):
             i_v = soft_info.shell_elems_v[i_t][k]
@@ -3113,7 +3113,7 @@ def func_shell_assemble(
         is_missing = func_shell_missing(i_t, soft_info)
         h = mochi_state.dt_stage[i_b]
         area = soft_info.shell_elems_area[i_t]
-        rho = soft_info.entities_rho[i_e]
+        rho = soft_info.shell_elems_density[i_t]
         factor = soft_info.entities_stiffness_damping[i_e] / h
         scale = 1.0 + factor
         ss_weight = factor / scale
@@ -4024,7 +4024,7 @@ def func_pc_collider_eval(
                     qd.atomic_or(errno[i_b], MochiErrorCode.OVERFLOW_MOCHI_CONTACTS)
             if qd.static(record):
                 if kind_a == 0:
-                    qd.atomic_add(dyn_state.links.contact_force[i_la, i_b], wf)
+                    qd.atomic_add(mochi_state.links_contact_force[i_la, i_b], wf)
                 else:
                     sample_verts = soft_info.samples_verts[i_sample]
                     bary = soft_info.samples_bary[i_sample]
@@ -4093,3 +4093,110 @@ def kernel_pc_hash_build(
         rigid_config,
         skip_ls_done,
     )
+
+
+@qd.kernel
+def kernel_shell_expand_bounds_air(
+    impulse: qd.types.ndarray(),
+    mochi_info: MochiInfo,
+    soft_info: MochiSoftInfo,
+    soft_state: MochiSoftState,
+    rigid_config: qd.template(),
+):
+    """Expand shell conservative bounds for the current trial air impulse, trial positions, and pin targets."""
+    dt = mochi_info.dt[None]
+    margin = mochi_info.broadphase_margin[None]
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_b, i_v in qd.ndrange(impulse.shape[0], impulse.shape[1]):
+        i_e = soft_info.verts_entity_idx[i_v]
+        if soft_state.verts_is_fixed[i_v, i_b]:
+            target = soft_state.verts_target[i_v, i_b]
+            for k in qd.static(range(3)):
+                qd.atomic_min(soft_state.entities_step_aabb_min[i_e, i_b][k], target[k] - margin)
+                qd.atomic_max(soft_state.entities_step_aabb_max[i_e, i_b][k], target[k] + margin)
+            continue
+        mass = soft_info.verts_mass[i_v]
+        if mass <= 0.0:
+            continue
+        imp = qd.Vector([impulse[i_b, i_v, k] for k in qd.static(range(3))], dt=gs.qd_float)
+        speed = soft_state.verts_vel_stage_start[i_v, i_b].norm() + imp.norm() / mass
+        speed = CONSERVATIVE_SPEED_SCALE * speed + CONSERVATIVE_MAX_ACCEL * dt
+        if soft_info.entities_has_gravity[i_e]:
+            speed += mochi_info.gravity[i_b].norm() * dt
+        pad = margin + speed * dt
+        pos_start = soft_state.verts_pos_stage_start[i_v, i_b]
+        pos_trial = soft_state.verts_pos[i_v, i_b]
+        for k in qd.static(range(3)):
+            qd.atomic_min(
+                soft_state.entities_step_aabb_min[i_e, i_b][k],
+                qd.min(pos_start[k] - pad, pos_trial[k] - margin),
+            )
+            qd.atomic_max(
+                soft_state.entities_step_aabb_max[i_e, i_b][k],
+                qd.max(pos_start[k] + pad, pos_trial[k] + margin),
+            )
+
+
+@qd.kernel
+def kernel_shell_air_load(
+    impulse: qd.types.ndarray(),
+    mochi_state: MochiState,
+    soft_info: MochiSoftInfo,
+    soft_state: MochiSoftState,
+    rigid_config: qd.template(),
+    assem_obj: qd.template(),
+    assem_res: qd.template(),
+    skip_ls_done: qd.i32,
+):
+    """External work of a constant trial force, including line-search evaluations."""
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_b, i_v in qd.ndrange(impulse.shape[0], impulse.shape[1]):
+        if func_is_env_active(i_b, mochi_state, skip_ls_done) and not soft_state.verts_is_fixed[i_v, i_b]:
+            force = (
+                qd.Vector([impulse[i_b, i_v, k] for k in qd.static(range(3))], dt=gs.qd_float)
+                / mochi_state.dt_stage[i_b]
+            )
+            if qd.static(assem_res):
+                func_add_soft_vec(mochi_state.res, i_v, i_b, -force, soft_info)
+            if qd.static(assem_obj):
+                dx = soft_state.verts_pos[i_v, i_b] - soft_state.verts_pos_stage_start[i_v, i_b]
+                qd.atomic_add(mochi_state.obj[i_b], -force.dot(dx))
+
+
+@qd.kernel
+def kernel_shell_restart(
+    active: qd.types.ndarray(),
+    mochi_state: MochiState,
+    soft_state: MochiSoftState,
+    rigid_config: qd.template(),
+    rollback: qd.i32,
+):
+    """Restart Newton from the original stage without advancing history or moving pins twice."""
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
+    for i_b in range(active.shape[0]):
+        if not active[i_b]:
+            mochi_state.is_active[i_b] = False
+            mochi_state.status[i_b] = SOLVE_STATUS.CONVERGED
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_v, i_b in qd.ndrange(soft_state.verts_pos.shape[0], active.shape[0]):
+        if active[i_b]:
+            x = soft_state.verts_pos_stage_start[i_v, i_b]
+            if not rollback and soft_state.verts_is_fixed[i_v, i_b]:
+                x = soft_state.verts_target[i_v, i_b]
+            soft_state.verts_pos[i_v, i_b] = x
+            soft_state.verts_vel[i_v, i_b] = soft_state.verts_vel_stage_start[i_v, i_b]
+
+
+@qd.kernel
+def kernel_shell_failure_flags(mochi_state: MochiState, rigid_config: qd.template()) -> qd.i32:
+    # The derived status array is published only after the substep commits.
+    stopped = 0
+    diverged = 0
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
+    for i_b in range(mochi_state.status.shape[0]):
+        status = mochi_state.status[i_b]
+        if status == SOLVE_STATUS.STOPPED:
+            stopped += 1
+        elif status != SOLVE_STATUS.CONVERGED:
+            diverged += 1
+    return (1 if stopped > 0 else 0) + (2 if diverged > 0 else 0)

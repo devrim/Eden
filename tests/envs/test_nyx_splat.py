@@ -236,14 +236,21 @@ def test_a_splat_light_field_carries_its_multiplier_in_the_tint(tmp_path):
     assert (tint.x, tint.y, tint.z) == pytest.approx((2.5, 2.0, 1.0))
 
 
-def test_user_nyx_camera_options_are_not_mutated_by_env_construction():
+def test_user_nyx_camera_options_are_not_mutated_by_env_construction(tmp_path):
+    splat = tmp_path / "splat.spz"
+    splat.touch()
+    env_map = NyxSplatEnvBase._default_constant_env_map_uri(0.5)
     sensor_opts = NyxCameraOptions(spp=4)
     camera = CameraOptions(cam_pos=(1.0, 0.0, 0.5), cam_lookat=(0.0, 0.0, 0.0), sensor_options=sensor_opts)
-    env = _construct(NyxSplatOptions(tone_mapper="Neutral"), main=camera)
+    env = _construct(
+        NyxSplatOptions(tone_mapper="Neutral", env_map_paths=[env_map], bg=PCDOptions(path=str(splat))),
+        main=camera,
+    )
     try:
         assert sensor_opts.env_maps == ()
         assert sensor_opts.light_fields == ()
-        assert len(env.cameras["main"].options.sensor_options.env_maps) > 0
+        assert len(env.cameras["main"].options.sensor_options.env_maps) == 1
+        assert len(env.cameras["main"].options.sensor_options.light_fields) == 1
     finally:
         env.destroy()
 

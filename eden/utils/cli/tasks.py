@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, closing, contextmanager
 from functools import partial
 from typing import Any, Literal, NamedTuple
@@ -23,7 +23,17 @@ _DEFAULT_POLICY_INFERENCE_STEPS = 1000
 def smoke_task(extra_args: list[str]) -> None:
     """Build a registered task and step it a few times with no action (end-to-end smoke check)."""
     from eden.tasks.parser import get_task_argparser, get_task_config_from_args
+    from eden.utils.cli.result import (
+        CommandResult,
+        NextAction,
+        add_result_json_arg,
+        emit_and_exit,
+        extract_result_json_arg,
+        parse_args_with_result_json,
+        stdout_to_stderr_if,
+    )
 
+    result_json_hint = extract_result_json_arg(extra_args)
     parser = get_task_argparser(
         description="Build a task by name and step it a few times — a one-call end-to-end sanity check.",
         argv=extra_args,
@@ -41,49 +51,167 @@ def smoke_task(extra_args: list[str]) -> None:
         "--profile_warmup", type=int, default=10, help="Warmup steps before measuring, with --profile (default: 10)."
     )
     parser.add_argument("--profile_steps", type=int, default=50, help="Measured steps, with --profile (default: 50).")
-    args = parser.parse_args(extra_args)
-    _validate_task_arg(args, parser)
-    if args.num_envs <= 0:
-        parser.error("--num_envs must be a positive integer.")
-    if args.steps <= 0:
-        parser.error("--steps must be a positive integer.")
-    if args.profile and (args.profile_warmup < 0 or args.profile_steps <= 0):
-        parser.error("--profile_warmup must be >= 0 and --profile_steps must be a positive integer.")
+    add_result_json_arg(parser)
 
-    import eden as en
-    import genesis as gs
+    def _invalid(
+        message: str,
+        reason_code: str,
+        next_actions: list[NextAction] | None = None,
+        dest: str | None = None,
+    ) -> None:
+        target = dest if dest is not None else result_json_hint
+        if target is not None:
+            emit_and_exit(
+                CommandResult(
+                    command="smoke",
+                    status="invalid_input",
+                    reason_code=reason_code,
+                    message=message,
+                    next_actions=next_actions or [],
+                ),
+                target,
+            )
+        parser.error(message)
 
-    en.init(
-        backend=gs.gpu if not args.cpu else gs.cpu,
-        log_root_path=f"logs/smoke/{args.task}",
-        performance_mode=True,
-    )
-
-    config = get_task_config_from_args(args, run_name=args.run_name)
-
-    if args.profile:
-        from eden.utils.profiling import run_smoke_profile
-
-        report, path = run_smoke_profile(
-            config,
-            num_envs=args.num_envs,
-            warmup=args.profile_warmup,
-            measure=args.profile_steps,
-            eval_mode=args.eval_mode,
+    args = parse_args_with_result_json(parser, extra_args, command="smoke", result_json=result_json_hint)
+    result_json = args.result_json if args.result_json is not None else result_json_hint
+    if not args.task:
+        _invalid(
+            "--task is required (run 'eden list' to see available tasks).",
+            "missing_task",
+            [NextAction(summary="List registered tasks", command=["eden", "list", "--json"])],
+            dest=result_json,
         )
-        print(report.render())
-        print(f"📊 wrote {path}")
+    from eden.tasks import TASK_REGISTRY
+
+    if args.task not in TASK_REGISTRY:
+        _invalid(
+            TASK_REGISTRY.missing_task_message(args.task),
+            "unknown_task",
+            [NextAction(summary="List registered tasks", command=["eden", "list", "--json"])],
+            dest=result_json,
+        )
+    if args.num_envs <= 0:
+        _invalid("--num_envs must be a positive integer.", "invalid_num_envs", dest=result_json)
+    if args.steps <= 0:
+        _invalid("--steps must be a positive integer.", "invalid_steps", dest=result_json)
+    if args.profile and (args.profile_warmup < 0 or args.profile_steps <= 0):
+        _invalid(
+            "--profile_warmup must be >= 0 and --profile_steps must be a positive integer.",
+            "invalid_profile_args",
+            dest=result_json,
+        )
+
+    profile_result: tuple[object, object] | None = None
+    try:
+        with stdout_to_stderr_if(result_json == "-"):
+            import eden as en
+            import genesis as gs
+
+            en.init(
+                backend=gs.gpu if not args.cpu else gs.cpu,
+                log_root_path=f"logs/smoke/{args.task}",
+                performance_mode=True,
+            )
+
+            config = get_task_config_from_args(args, run_name=args.run_name)
+
+            if args.profile:
+                from eden.utils.profiling import run_smoke_profile
+
+                report, path = run_smoke_profile(
+                    config,
+                    num_envs=args.num_envs,
+                    warmup=args.profile_warmup,
+                    measure=args.profile_steps,
+                    eval_mode=args.eval_mode,
+                )
+                profile_result = (report, path)
+            else:
+                from eden.utils.smoke import build_and_step
+
+                build_and_step(
+                    config,
+                    num_envs=args.num_envs,
+                    num_steps=args.steps,
+                    eval_mode=args.eval_mode,
+                    show_viewer=args.show_viewer,
+                )
+    except Exception as exc:
+        if result_json is None:
+            raise
+        err_name = type(exc).__name__
+        err_msg = str(exc)
+        is_offline_or_missing = isinstance(exc, FileNotFoundError) or "LocalEntryNotFoundError" in err_name
+        status = "blocked" if is_offline_or_missing else "failed"
+        reason_code = "missing_prerequisite" if is_offline_or_missing else f"runtime_error:{err_name}"
+        next_actions = (
+            [
+                NextAction(
+                    summary="Run preflight diagnostics for this task",
+                    command=["eden", "doctor", "--task", args.task, "--result-json"],
+                )
+            ]
+            if args.task
+            else []
+        )
+        emit_and_exit(
+            CommandResult(
+                command="smoke",
+                status=status,
+                reason_code=reason_code,
+                message=f"{err_name}: {err_msg}",
+                data={"task": args.task, "num_envs": args.num_envs, "steps": args.steps, "cpu": bool(args.cpu)},
+                next_actions=next_actions,
+            ),
+            result_json,
+        )
         return
 
-    from eden.utils.smoke import build_and_step
+    if profile_result is not None:
+        report, path = profile_result
+        if result_json is None:
+            print(report.render())
+            print(f"📊 wrote {path}")
+            return
+        emit_and_exit(
+            CommandResult(
+                command="smoke",
+                status="ok",
+                reason_code="ok",
+                message=f"Profiled '{args.task}' ({args.num_envs} env(s), {args.profile_steps} step(s)).",
+                data={
+                    "task": args.task,
+                    "num_envs": args.num_envs,
+                    "profile_warmup": args.profile_warmup,
+                    "profile_steps": args.profile_steps,
+                    "eval_mode": args.eval_mode,
+                    "cpu": bool(args.cpu),
+                },
+                artifacts={"term_cost": str(path)},
+            ),
+            result_json,
+        )
+        return
 
-    build_and_step(
-        config,
-        num_envs=args.num_envs,
-        num_steps=args.steps,
-        eval_mode=args.eval_mode,
-        show_viewer=args.show_viewer,
-    )
+    if result_json is not None:
+        emit_and_exit(
+            CommandResult(
+                command="smoke",
+                status="ok",
+                reason_code="ok",
+                message=f"smoke OK: built '{args.task}' with {args.num_envs} env(s) and ran {args.steps} step(s).",
+                data={
+                    "task": args.task,
+                    "num_envs": args.num_envs,
+                    "steps": args.steps,
+                    "eval_mode": args.eval_mode,
+                    "cpu": bool(args.cpu),
+                },
+            ),
+            result_json,
+        )
+        return
     print(f"✅ smoke OK: built '{args.task}' with {args.num_envs} env(s) and ran {args.steps} step(s).")
 
 
@@ -675,13 +803,13 @@ def inference_task(extra_args: list[str]) -> None:
 
 
 def export_task(extra_args: list[str]) -> None:
-    """``eden export --task <name> --checkpoint <path> [--format onnx,jit] [--out DIR]``.
+    """``eden export --task <name> --checkpoint <path> [--format onnx] [--out DIR]``.
 
-    Writes the checkpoint's policy as a graph a runtime outside Eden can load (ONNX, TorchScript) and a
+    Writes the checkpoint's policy as an ONNX graph a runtime outside Eden can load and a
     ``policy_spec.json`` describing its observations, actions and control rate (:mod:`eden.learning.export`).
     The env is built from the checkpoint's own ``config.json``, as ``eden inference`` builds it, with one env in
     eval mode and without the event terms that would randomize what the spec records as nominal: the spec is read
-    off it, and every graph is checked against the policy on its observations.
+    off it, and the graph is checked against the policy on its observations.
     """
     from eden.learning.export import (
         EXPORT_FORMATS,
@@ -692,14 +820,15 @@ def export_task(extra_args: list[str]) -> None:
     from eden.tasks.parser import get_task_argparser, get_task_config_from_args
 
     parser = get_task_argparser(
-        description="Export a trained checkpoint's policy (ONNX / TorchScript) and its policy_spec.json "
-        "for a runtime outside Eden.",
+        description="Export a trained checkpoint's policy as ONNX and its policy_spec.json for a runtime outside Eden.",
         argv=extra_args,
     )
     parser.add_argument(
         "--format",
         default=",".join(EXPORT_FORMATS),
-        help=f"Comma-separated formats to write, from {', '.join(EXPORT_FORMATS)} (default: all of them).",
+        help=(
+            f"Comma-separated formats to write, from {', '.join(EXPORT_FORMATS)} (default: {','.join(EXPORT_FORMATS)})."
+        ),
     )
     parser.add_argument(
         "--out",
@@ -3280,7 +3409,7 @@ def _run_deploy(
     gain_ramp_steps: int | None = None,
     base_policy: str = "none",
     base_command: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    extension_policies: list[str] = (),
+    extension_policies: Sequence[str] = (),
     robot_name: str = "G1Dofs29",
     motion_file: str | None = None,
     estimate_lin_vel: bool = False,
@@ -4023,24 +4152,21 @@ def _check_rsl_rl_algorithm(options) -> None:
     """
     import eden as en
     from eden.envs.wrappers.rsl_rl_env import import_class_path
-    from eden.options.learning.rsl_rl.translate import detect_rsl_rl_major_version, translate_runner_dict
+    from eden.options.learning.rsl_rl.translate import translate_runner_dict
 
     algorithm = options.algorithm
-    name = algorithm.class_name
+    translated = translate_runner_dict(options.dict(), algorithm)
+    name = translated["algorithm"]["class_name"]
     if ":" in name:
         alg_cls = import_class_path(name, "runner_options.algorithm.class_name")[1]
         if alg_cls is None:
             raise ValueError(f"runner_options.algorithm.class_name={name!r}: no such attribute.")
-    elif detect_rsl_rl_major_version() >= 5:
+    else:
         from rsl_rl.utils import resolve_callable
 
         alg_cls = resolve_callable(name)
-    else:
-        return  # rsl-rl-lib < 5 resolves its bare names itself, from a differently shaped dict
     if en.distributed.is_distributed() and getattr(alg_cls, "distributed_unsupported", None):
         sys.exit(alg_cls.distributed_unsupported)
-    if detect_rsl_rl_major_version() < 5:
-        return
     from rsl_rl.algorithms import PPO, Distillation
 
     if not (isinstance(alg_cls, type) and issubclass(alg_cls, (PPO, Distillation))):
@@ -4049,7 +4175,7 @@ def _check_rsl_rl_algorithm(options) -> None:
         return
     accepted, required = _accepted_keywords(alg_cls)
     # What rsl_rl's ``PPO.construct_algorithm`` passes as keywords: the translated dict, less what it consumes itself.
-    passed = set(translate_runner_dict(options.dict(), algorithm)["algorithm"]) - {"class_name", "share_cnn_encoders"}
+    passed = set(translated["algorithm"]) - {"class_name", "share_cnn_encoders"}
     unknown = sorted(passed - accepted) if accepted is not None else []
     missing = sorted(required - passed - {"device", "multi_gpu_cfg"})
     if missing:

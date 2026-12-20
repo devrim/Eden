@@ -16,7 +16,7 @@ import copy
 import functools
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Annotated, ClassVar, Literal, TypeAlias
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeAlias
 
 import genesis as gs
 import numpy as np
@@ -234,7 +234,7 @@ _SOL_PARAMS_ERROR = (
 )
 
 
-def _extract_sol_params_items(value: object) -> tuple[object, ...] | None:
+def _extract_sol_params_items(value: Any) -> tuple[Any, ...] | None:
     """Return elements from a tuple, list, or 1-D array/tensor; raise on N-D arrays/tensors."""
     if isinstance(value, (tuple, list)):
         return tuple(value)
@@ -956,7 +956,7 @@ class PrimitiveOptions(BaseEntityOptions):
         # ValueError (not TypeError): pydantic only wraps ValueError into a ValidationError.
         raise ValueError(f"morph override must be a genesis Morph or a kwargs dict, got {type(value).__name__}")
 
-    def _collect_morph_kwargs(self, **kwargs) -> dict[str, object]:
+    def _collect_morph_kwargs(self, **kwargs) -> dict[str, Any]:
         """Collect kwargs forwarded to Genesis morph constructors."""
         kwargs.update(
             pos=self.default_root_pos,
@@ -1137,7 +1137,7 @@ class RodOptions(PrimitiveOptions):
         # ``eden.engine.solvers.mochi.morphs.Rod`` inherits only ``Morph`` (no ``fixed`` / ``contype`` /
         # ``conaffinity`` / ``batch_fixed_verts``), and genesis options forbid extras, so the generic
         # ``_collect_morph_kwargs`` would be rejected — assemble the accepted subset by hand.
-        kwargs: dict[str, object] = {
+        kwargs: dict[str, Any] = {
             "points": np.asarray(self.points, dtype=float),
             "radius": self.radius,
             "n_cross_section_segments": self.n_cross_section_segments,
@@ -1270,9 +1270,9 @@ class TerrainOptions(BaseEntityOptions):
         """
         if self.uv_scale is None:
             return None
-        if isinstance(self.uv_scale, (tuple, list)):
-            return float(self.uv_scale[0]), float(self.uv_scale[1])
-        return float(self.uv_scale), float(self.uv_scale)
+        if isinstance(self.uv_scale, (int, float, np.floating, np.integer)):
+            return float(self.uv_scale), float(self.uv_scale)
+        return float(self.uv_scale[0]), float(self.uv_scale[1])
 
 
 class GroupedEntityOptions(BaseEntityOptions):
@@ -1483,8 +1483,8 @@ class GroupedEntityOptions(BaseEntityOptions):
             origin = (
                 "the group's own"
                 if source is self
-                else f"taken from grouped_entities[{self.grouped_entities.index(source)}], the first variant that sets "
-                f"one, as the group sets none"
+                else f"taken from grouped_entities[{next(i for i, v in enumerate(self.grouped_entities) if v is source)}], "
+                f"the first variant that sets one, as the group sets none"
             )
             for i, variant in enumerate(self.grouped_entities):
                 mine = getattr(variant, name)
@@ -1870,7 +1870,7 @@ class CompositeEntityOptions(ConfigurableOptions):
             )
         return roots[0]
 
-    def expand(self) -> tuple[dict[str, "BaseEntityOptions"], dict[str, tuple[str, str]]]:
+    def expand(self) -> tuple[dict[str, "BaseEntityOptions"], dict[str, AttachmentSpec]]:
         """Return ``(named_entities, attachments)`` for the scene build loop.
 
         The sub-entity Options are deep-copied so one composite instance can be placed in
@@ -1901,6 +1901,11 @@ class SceneOptions(DynamicConfigurableOptions):
     """
 
     attachments_dict: dict[str, AttachmentSpec] = {}
+
+    if TYPE_CHECKING:
+        # Unpacking ``dict[str, EntityOptions]`` (``SceneOptions(**scene_kwargs)``) cannot match a
+        # named ``attachments_dict`` kwarg in Python typing, so accept both in ``**entities``.
+        def __init__(self, **entities: BaseEntityOptions | EntityOptionsLike | dict[str, AttachmentSpec]) -> None: ...
 
     def model_post_init(self, context):
         super().model_post_init(context)

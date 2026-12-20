@@ -31,7 +31,6 @@ Limitation: parametric synthesis, not a measured motor model. The timbre is plau
 any real actuator, so treat absolute amplitudes as arbitrary units.
 """
 
-from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 import genesis as gs
@@ -39,7 +38,7 @@ import numpy as np
 import torch
 from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.entities.rigid_entity.rigid_joint import RigidJoint
-from genesis.engine.sensors.base_sensor import LinkAttachedSensorMixin, SimpleSensor, SimpleSensorMetadata
+from genesis.engine.sensors.base_sensor import FieldSpec, LinkAttachedSensorMixin, SimpleSensor, SimpleSensorArray
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.options.sensors.options import RigidEntitySensorOptionsMixin, SimpleSensorOptions
 from genesis.typing import PositiveInt
@@ -57,7 +56,8 @@ require_members(
     __name__,
     {
         # `_anchor_entity_cls` is the attribute the base constructor checks the anchor against, overridden here
-        SimpleSensor: ("_update_raw_data", "_get_return_format", "_get_cache_dtype", "build", "_anchor_entity_cls"),
+        SimpleSensor: ("_anchor_entity_cls",),
+        SimpleSensorArray: ("_update_raw_data", "_get_field_specs", "build", "destroy"),
         LinkAttachedSensorMixin: ("link_idx",),
         RigidSolver: ("get_dofs_control_force", "get_dofs_velocity"),
         RigidJoint: ("n_dofs", "dof_start", "dof_end", "link"),
@@ -434,25 +434,47 @@ class ActuationVoice(AudioSource):
         self._block.copy_(whine + idle + friction + click)
 
 
-@dataclass
-class ActuationAudioMetadata(SimpleSensorMetadata):
-    """Per-class state of every :class:`ActuationAudioSensor`.
+class ActuationAudioSensorArray(SimpleSensorArray[ActuationAudio, torch.Tensor]):
+    """Array of all :class:`ActuationAudioSensor` instances in a scene.
 
-    Each sensor contributes its voice and the offset of its rows in the class read cache, so the
-    per-step classmethod hook can copy every voice's block without reaching back to instances.
+    Builds and registers one :class:`ActuationVoice` per sensor in :class:`~eden.engine.sensors.audio.AudioContext`,
+    then copies each voice's already-synthesized block into the array's read buffer.
     """
 
-    voices: list[ActuationVoice] = field(default_factory=list)
-    cache_offsets: list[int] = field(default_factory=list)
-    last_render: int = 0  # AudioContext.n_updates at the last read-cache refresh
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+        self._context: AudioContext = self._manager.get_context(AudioContext)
+        self._voices: list[ActuationVoice] = []
+        self._last_render: int = 0
+        for sensor in self._sensors:
+            voice = ActuationVoice(
+                sensor.options,
+                self._sim.rigid_solver,
+                sensor._dof_idx,
+                sensor._emit_links,
+                sensor._properties,
+            )
+            sensor._voice = voice
+            self._context.register(voice, type(sensor.options).__name__)
+            self._voices.append(voice)
 
-    def destroy(self):
+    def _get_field_specs(self, sensor: "ActuationAudioSensor") -> FieldSpec:
+        return FieldSpec((len(sensor._dof_idx), sensor.options.audio_substeps), dtype=gs.tc_float, elem_ndim=1)
+
+    def _update_raw_data(self, raw_data: torch.Tensor) -> None:
+        """Copy each voice's already-synthesized block into this array's read cache."""
+        self._context.blocks_since(self._last_render, ActuationAudio.__name__)
+        self._last_render = self._context.n_updates
+        for voice, sl in zip(self._voices, self._return_layouts[0].sensor_slices):
+            raw_data[:, sl] = voice.block
+
+    def destroy(self) -> None:
         """Drop the voices, releasing their synthesis buffers."""
-        self.voices.clear()
-        self.cache_offsets.clear()
+        self._voices = []
+        super().destroy()
 
 
-class ActuationAudioSensor(LinkAttachedSensorMixin, SimpleSensor[ActuationAudio, AudioContext, ActuationAudioMetadata]):
+class ActuationAudioSensor(LinkAttachedSensorMixin, SimpleSensor[ActuationAudio, ActuationAudioSensorArray]):
     """Registers an :class:`ActuationVoice` with the audio registry and reads back its block.
 
     The voice does the synthesis, driven once per step by
@@ -463,13 +485,12 @@ class ActuationAudioSensor(LinkAttachedSensorMixin, SimpleSensor[ActuationAudio,
     _anchor_entity_cls = frozenset({None, RigidEntity})
 
     def __init__(self, options: ActuationAudio):
-        # Resolved here rather than in `build` because `_get_return_format` runs during construction and
-        # the read-cache size depends on how many DOFs the options actually cover.
         self._dof_idx: list[int] = []
         self._emit_links: list[int] = []
         self._properties: list[ActuationAudioProperties] = []
         self._voice: ActuationVoice | None = None
         super().__init__(options)
+        self._resolve_dofs()
         if self.link_idx != self.entity.base_link.idx:
             gs.raise_exception(
                 f"ActuationAudio covers a whole entity, but it was attached to link '{self.link.name}'. Each DOF "
@@ -479,7 +500,6 @@ class ActuationAudioSensor(LinkAttachedSensorMixin, SimpleSensor[ActuationAudio,
 
     def _resolve_dofs(self) -> None:
         """Map the requested joint names to solver-global DOF and link indices, or fail naming the gap."""
-        # Runs within the base constructor (`_get_return_format`), which has resolved the entity but not yet the link
         entity = self.entity
         if entity is None:
             gs.raise_exception(
@@ -523,53 +543,3 @@ class ActuationAudioSensor(LinkAttachedSensorMixin, SimpleSensor[ActuationAudio,
                 f"ActuationAudio on entity '{entity.name}' resolved no actuated DOFs "
                 f"(joints={self._options.joints}); it would emit nothing."
             )
-
-    def _get_return_format(self) -> tuple[int, ...]:
-        if not self._dof_idx:
-            self._resolve_dofs()
-        return (len(self._dof_idx), self._options.audio_substeps)
-
-    @classmethod
-    def _get_cache_dtype(cls) -> torch.dtype:
-        return gs.tc_float
-
-    def build(self):
-        """Build this sensor's voice and register it with the scene's audio registry."""
-        super().build()
-
-        context = self._shared_context
-        self._voice = ActuationVoice(
-            self._options,
-            self._manager.sim.rigid_solver,
-            self._dof_idx,
-            self._emit_links,
-            self._properties,
-        )
-        context.register(self._voice, type(self._options).__name__)
-
-        sm = self._shared_metadata
-        sm.voices.append(self._voice)
-        sm.cache_offsets.append(self._cache_offset)
-
-    @classmethod
-    def _update_raw_data(
-        cls, shared_context: AudioContext, shared_metadata: ActuationAudioMetadata, raw_data_T: torch.Tensor
-    ):
-        """Copy each voice's already-synthesized block into this class's read cache.
-
-        Parameters
-        ----------
-        shared_context : AudioContext
-            The registry that drove synthesis earlier this step; told about this refresh so a gapped ``read()``
-            is reported.
-        shared_metadata : ActuationAudioMetadata
-            Holds the voices and their row offsets in the class cache.
-        raw_data_T : torch.Tensor
-            Transposed write target, ``(class_cache_size, B)``.
-        """
-        shared_context.blocks_since(shared_metadata.last_render, ActuationAudio.__name__)
-        shared_metadata.last_render = shared_context.n_updates
-        for voice, offset in zip(shared_metadata.voices, shared_metadata.cache_offsets):
-            block = voice.block  # (B, n_emit, K)
-            span = block.shape[1] * block.shape[2]
-            raw_data_T[offset : offset + span] = block.reshape(block.shape[0], span).T

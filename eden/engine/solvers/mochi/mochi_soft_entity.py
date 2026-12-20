@@ -204,6 +204,7 @@ class MochiSoftEntity(Entity):
         self._vface_start = vface_start
         self._attachments = []
         self._contact_skin = None
+        self._shell_density = None
 
         self.sample()
 
@@ -476,6 +477,31 @@ class MochiSoftEntity(Entity):
             ]
         )
 
+    def set_shell_density(self, density):
+        """Set mass per area in kg/m² in shell triangle order before build. Elasticity stays unchanged."""
+        if not self._is_shell:
+            raise ValueError(
+                f"Only shell entities support set_shell_density(), got material {type(self.material).__name__}."
+            )
+        if self._is_built:
+            raise ValueError("Set shell density before building the scene (entity is already built).")
+        values = np.asarray(density, dtype=gs.np_float)
+        if values.shape != (self.n_elements,) or not np.isfinite(values).all() or (values <= 0).any():
+            raise ValueError(
+                f"Expected one finite positive areal density per shell triangle with shape ({self.n_elements},), "
+                f"got shape {values.shape}."
+            )
+        self._shell_density = values.copy()
+
+    @property
+    def shell_density(self):
+        """Triangle areal densities, defaulting to the shell material."""
+        if not self._is_shell:
+            raise ValueError(f"Only shells have triangle areal densities, got material {type(self.material).__name__}.")
+        if self._shell_density is None:
+            return np.full(self.n_elements, self.material.areal_density, dtype=gs.np_float)
+        return self._shell_density.copy()
+
     def set_contact_skin(self, file, pos=(0.0, 0.0, 0.0), euler=(0.0, 0.0, 0.0), scale=1.0):
         """Carry the contact samples of this solid on a triangle surface embedded in its simulation tetrahedra.
 
@@ -636,6 +662,10 @@ class MochiSoftEntity(Entity):
         return self._idx_in_solver
 
     @property
+    def idx_local(self):
+        return self._idx_in_solver
+
+    @property
     def is_shell(self):
         return self._is_shell
 
@@ -736,5 +766,8 @@ class MochiSoftEntity(Entity):
         if self._is_rod:
             return self.material.resolve(self.rod_radius)["linear_density"] * self.length
         if self._is_shell:
-            return self.material.areal_density * self.area
+            if self._shell_density is None:
+                return self.material.areal_density * self.area
+            a, b, c = self.init_positions[self.elems].transpose(1, 0, 2)
+            return float(self._shell_density @ np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2)
         return self.material.rho * self.volume

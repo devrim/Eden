@@ -34,7 +34,6 @@ Limitation: parametric synthesis, not a sampled instrument. It is recognizably a
 pitch, dynamics and damping, not a grand piano; amplitudes are arbitrary units.
 """
 
-from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 import genesis as gs
@@ -42,7 +41,7 @@ import numpy as np
 import torch
 from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.entities.rigid_entity.rigid_joint import RigidJoint
-from genesis.engine.sensors.base_sensor import LinkAttachedSensorMixin, SimpleSensor, SimpleSensorMetadata
+from genesis.engine.sensors.base_sensor import FieldSpec, LinkAttachedSensorMixin, SimpleSensor, SimpleSensorArray
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.options.sensors.options import RigidEntitySensorOptionsMixin, SimpleSensorOptions
 from genesis.typing import PositiveFloat, PositiveInt, UnitInterval
@@ -56,7 +55,8 @@ require_members(
     __name__,
     {
         # `_anchor_entity_cls` is the attribute the base constructor checks the anchor against, overridden here
-        SimpleSensor: ("_update_raw_data", "_get_return_format", "_get_cache_dtype", "build", "_anchor_entity_cls"),
+        SimpleSensor: ("_anchor_entity_cls",),
+        SimpleSensorArray: ("_update_raw_data", "_get_field_specs", "build", "destroy"),
         LinkAttachedSensorMixin: ("link_idx",),
         RigidSolver: ("get_dofs_position", "get_dofs_limit"),
         RigidJoint: ("n_dofs", "dof_start", "link"),
@@ -456,21 +456,38 @@ class PianoVoice(AudioSource):
             self._recorded.append(self._block[:, 0].clone())
 
 
-@dataclass
-class PianoAudioMetadata(SimpleSensorMetadata):
-    """Per-class state of every :class:`PianoAudioSensor`: each one's voice and its offset in the read cache."""
+class PianoAudioSensorArray(SimpleSensorArray[PianoAudio, torch.Tensor]):
+    """Array of all :class:`PianoAudioSensor` instances in a scene."""
 
-    voices: list[PianoVoice] = field(default_factory=list)
-    cache_offsets: list[int] = field(default_factory=list)
-    last_render: int = 0  # AudioContext.n_updates at the last read-cache refresh
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+        self._context: AudioContext = self._manager.get_context(AudioContext)
+        self._voices: list[PianoVoice] = []
+        self._last_render: int = 0
+        for sensor in self._sensors:
+            dof_idx, notes, base_link = sensor._resolve_keys()
+            voice = PianoVoice(sensor.options, self._sim.rigid_solver, dof_idx, notes, base_link)
+            sensor._voice = voice
+            self._context.register(voice, type(sensor.options).__name__)
+            self._voices.append(voice)
 
-    def destroy(self):
+    def _get_field_specs(self, sensor: "PianoAudioSensor") -> FieldSpec:
+        return FieldSpec((sensor.options.audio_substeps,), dtype=gs.tc_float)
+
+    def _update_raw_data(self, raw_data: torch.Tensor) -> None:
+        """Copy each voice's already-synthesized block into this array's read cache."""
+        self._context.blocks_since(self._last_render, PianoAudio.__name__)
+        self._last_render = self._context.n_updates
+        for i_s, voice in enumerate(self._voices):
+            raw_data[:, i_s] = voice.block[:, 0]
+
+    def destroy(self) -> None:
         """Drop the voices, releasing their synthesis buffers."""
-        self.voices.clear()
-        self.cache_offsets.clear()
+        self._voices = []
+        super().destroy()
 
 
-class PianoAudioSensor(LinkAttachedSensorMixin, SimpleSensor[PianoAudio, AudioContext, PianoAudioMetadata]):
+class PianoAudioSensor(LinkAttachedSensorMixin, SimpleSensor[PianoAudio, PianoAudioSensorArray]):
     """Registers a :class:`PianoVoice` with the audio registry and reads back its block.
 
     Attached to a rigid entity, the keyboard, or to its base link. Static, it raises naming the option to set rather
@@ -529,25 +546,6 @@ class PianoAudioSensor(LinkAttachedSensorMixin, SimpleSensor[PianoAudio, AudioCo
             notes = list(key_notes.values())
         return [joint.dof_start for joint in hinges], notes, entity.base_link.idx
 
-    def _get_return_format(self) -> tuple[int, ...]:
-        return (self._options.audio_substeps,)
-
-    @classmethod
-    def _get_cache_dtype(cls) -> torch.dtype:
-        return gs.tc_float
-
-    def build(self):
-        """Build this sensor's voice and register it with the scene's audio registry."""
-        super().build()
-
-        dof_idx, notes, base_link = self._resolve_keys()
-        self._voice = PianoVoice(self._options, self._manager.sim.rigid_solver, dof_idx, notes, base_link)
-        self._shared_context.register(self._voice, type(self._options).__name__)
-
-        sm = self._shared_metadata
-        sm.voices.append(self._voice)
-        sm.cache_offsets.append(self._cache_offset)
-
     @property
     def keys_down(self) -> torch.Tensor:
         """``(B, n_keys)`` bool: which keys are down, by the same test that throws the hammers.
@@ -599,25 +597,3 @@ class PianoAudioSensor(LinkAttachedSensorMixin, SimpleSensor[PianoAudio, AudioCo
     def stop_recording(self) -> None:
         """Stop keeping blocks and drop what was kept, raising if no recording is open."""
         self._voice.stop_recording()
-
-    @classmethod
-    def _update_raw_data(
-        cls, shared_context: AudioContext, shared_metadata: PianoAudioMetadata, raw_data_T: torch.Tensor
-    ):
-        """Copy each voice's already-synthesized block into this class's read cache.
-
-        Parameters
-        ----------
-        shared_context : AudioContext
-            The registry that drove synthesis earlier this step; told about this refresh so a gapped ``read()``
-            is reported.
-        shared_metadata : PianoAudioMetadata
-            Holds the voices and their row offsets in the class cache.
-        raw_data_T : torch.Tensor
-            Transposed write target, ``(class_cache_size, B)``.
-        """
-        shared_context.blocks_since(shared_metadata.last_render, PianoAudio.__name__)
-        shared_metadata.last_render = shared_context.n_updates
-        for voice, offset in zip(shared_metadata.voices, shared_metadata.cache_offsets):
-            block = voice.block[:, 0]  # (B, K)
-            raw_data_T[offset : offset + block.shape[1]] = block.T

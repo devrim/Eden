@@ -31,15 +31,15 @@ def test_nyx_extra_is_platform_gated():
 
 
 def test_nyx_extra_floors_the_bridge_plugin_at_the_first_release_admitting_the_pinned_genesis():
-    """Every plugin before 0.1.12 declares `genesis-world < 1.5.0` and reads render state that 1.5.0 moved.
+    """Every plugin before 0.1.13 declares `genesis-world < 1.6.0`.
 
     uv resolves ONE universal lockfile, so one of those makes `uv sync` fail for every user rather than only for the
-    ones who asked for the extra. 0.1.12 declares `genesis-world ~= 1.5.0`, and `examples/recipes/mochi/_nyx.py`
+    ones who asked for the extra. 0.1.13 declares `genesis-world ~= 1.6.0`, and `examples/recipes/mochi/_nyx.py`
     patches its internals by name.
     """
     plugin = _nyx_requirements()["gs-nyx-plugin"].specifier
-    assert not plugin.contains("0.1.10")
-    assert plugin.contains("0.1.12")
+    assert not plugin.contains("0.1.12")
+    assert plugin.contains("0.1.13")
 
 
 def test_nyx_extra_floors_the_renderer_at_the_one_the_plugin_pins():
@@ -194,10 +194,27 @@ def test_the_release_refuses_what_the_checkout_installs_and_the_wheel_would_not(
         "foo ([tool.uv] dev-dependencies)",
         "genesis-world (group 'dev')",
     ]
-    # Today's pin: genesis-world comes from PyPI and nothing overrides it
-    assert module.swapped_requirements(_load_pyproject()) == (
-        ["genesis-world ([tool.uv.sources])"] if _genesis_source() else []
+    # Today's pin: only intentional genesis-world source/override entries (if any) are allowed.
+    real_pyproject = _load_pyproject()
+    expected = []
+    if _genesis_source():
+        expected.append("genesis-world ([tool.uv.sources])")
+    pinned_genesis = next(
+        Requirement(req)
+        for req in real_pyproject["project"]["dependencies"]
+        if Requirement(req).name.lower().replace("_", "-") == "genesis-world"
     )
+    genesis_overrides = [
+        Requirement(req)
+        for req in real_pyproject.get("tool", {}).get("uv", {}).get("override-dependencies", ())
+        if Requirement(req).name.lower().replace("_", "-") == "genesis-world"
+    ]
+    if genesis_overrides:
+        assert len(genesis_overrides) == 1
+        assert genesis_overrides[0].url is None
+        assert genesis_overrides[0].specifier == pinned_genesis.specifier
+        expected.append("genesis-world ([tool.uv] override-dependencies)")
+    assert module.swapped_requirements(real_pyproject) == sorted(expected)
 
 
 def _genesis_source() -> str | None:

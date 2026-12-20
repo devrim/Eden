@@ -65,6 +65,7 @@ class TestCommandTable:
             "smoke",
             "datagen",
             "examples",
+            "skills",
             "gello",
             "lerobot",
             "metaquest",

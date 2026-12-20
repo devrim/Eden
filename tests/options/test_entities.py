@@ -995,3 +995,26 @@ def test_sol_params_two_tuple_with_glob_star_applies_at_build():
             set_contact_sol_params(env, None, sol_params=(0.008, 0.9, 0.9), entity_links={"box": None})
     finally:
         env.destroy()
+
+
+def test_robot_metadata_uses_metadata_options():
+    """Robot presets store class-level metadata as ``MetadataOptions`` so attribute access is uniform."""
+    from eden.options.entities import MetadataOptions
+    from eden.options.robots.limx_oli import Oli
+    from eden.options.robots.unitree_g1 import G1Dofs23, G1Dofs29
+
+    for cls, expected_height in ((G1Dofs23, 1.32), (G1Dofs29, 1.32), (Oli, 1.65)):
+        assert isinstance(cls.metadata, MetadataOptions)
+        assert cls.metadata.robot_height == pytest.approx(expected_height)
+
+
+def test_terrain_uv_repeats_accepts_numpy_scalars():
+    """``TerrainOptions.uv_repeats`` treats numpy scalars as scalars even if assigned post-init."""
+    import numpy as np
+
+    opts = TerrainOptions(uv_scale=np.float32(4.0))
+    assert opts.uv_repeats == (4.0, 4.0)
+    opts.uv_scale = np.float32(6.0)
+    assert opts.uv_repeats == (6.0, 6.0)
+    opts.uv_scale = np.int32(3)
+    assert opts.uv_repeats == (3.0, 3.0)

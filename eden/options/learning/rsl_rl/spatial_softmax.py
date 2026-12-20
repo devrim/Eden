@@ -46,6 +46,9 @@ class SpatialSoftmax(nn.Module):
         Temperature for the spatial softmax. Lower values produce sharper distributions.
     """
 
+    pos_x: torch.Tensor
+    pos_y: torch.Tensor
+
     def __init__(self, height: int, width: int, temperature: float = 1.0) -> None:
         super().__init__()
         # Normalised coordinate grids in [-1, 1].
@@ -63,10 +66,8 @@ class SpatialSoftmax(nn.Module):
         B, C, H, W = x.shape
         features = x.reshape(B, C, -1)
         weights = torch.softmax(features / self.temperature, dim=-1)
-        pos_x: torch.Tensor = self.pos_x  # type: ignore[assignment]
-        pos_y: torch.Tensor = self.pos_y  # type: ignore[assignment]
-        expected_x = (weights * pos_x).sum(dim=-1)
-        expected_y = (weights * pos_y).sum(dim=-1)
+        expected_x = (weights * self.pos_x).sum(dim=-1)
+        expected_y = (weights * self.pos_y).sum(dim=-1)
         return torch.stack([expected_x, expected_y], dim=-1).reshape(B, C * 2)
 
 
@@ -109,8 +110,10 @@ class SpatialSoftmaxCNN(nn.Module):
             **cnn_kwargs,
         )
         # cnn.output_dim is (H, W) when flatten=False.
-        out_h, out_w = self.cnn.output_dim  # type: ignore[misc]
-        num_channels: int = self.cnn.output_channels  # type: ignore[assignment]
+        cnn_output_dim: Any = self.cnn.output_dim
+        out_h, out_w = cnn_output_dim
+        num_channels = self.cnn.output_channels
+        assert num_channels is not None
         self.spatial_softmax = SpatialSoftmax(out_h, out_w, temperature)
         self._output_dim = num_channels * 2
 

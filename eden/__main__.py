@@ -32,6 +32,7 @@ from eden.utils.cli.devices import (
     _run_wuji_monitor,
     _run_wuji_scan,
 )
+from eden.utils.cli.doctor import _configure_doctor, _run_doctor
 from eden.utils.cli.examples import (
     _configure_examples_list,
     _configure_examples_smoke,
@@ -49,6 +50,7 @@ from eden.utils.cli.retarget import (
     _run_otretarget,
     _run_soma,
 )
+from eden.utils.cli.skills import _configure_skills_list, _configure_skills_show, _run_skills_list, _run_skills_show
 from eden.utils.cli.tasks import (
     deploy_task,
     export_task,
@@ -72,6 +74,12 @@ from eden.utils.cli.viewers import (
 
 COMMANDS: tuple[Command, ...] = (
     Command(
+        "doctor",
+        "Run read-only preflight checks for Python/Eden/Genesis versions, renderer stack, GPU visibility, and task assets",
+        handler=_run_doctor,
+        configure=_configure_doctor,
+    ),
+    Command(
         "list",
         "List all available tasks, or those carrying a tag (e.g. 'eden list --tag locomotion')",
         handler=_run_list,
@@ -83,6 +91,14 @@ COMMANDS: tuple[Command, ...] = (
         "(e.g. 'eden terms --kind reward', 'eden terms --json')",
         handler=_run_terms,
         configure=_configure_terms,
+    ),
+    Command(
+        "skills",
+        "Browse the agent workflows shipped with Eden",
+        subcommands=(
+            Command("list", "List Eden workflows", handler=_run_skills_list, configure=_configure_skills_list),
+            Command("show", "Read a workflow", handler=_run_skills_show, configure=_configure_skills_show),
+        ),
     ),
     Command(
         "examples",
@@ -120,7 +136,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "export",
-        "Export a trained checkpoint's policy as ONNX / TorchScript plus a policy_spec.json "
+        "Export a trained checkpoint's policy as ONNX plus a policy_spec.json "
         "(observations, actions, control rate) for a runtime outside Eden.",
         handler=export_task,
         forwards_extra=True,

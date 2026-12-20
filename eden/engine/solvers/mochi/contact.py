@@ -34,6 +34,8 @@ from eden.engine.solvers.mochi.newton import func_is_env_active
 # Barycentric coordinates and reference weights (integrating to 1/2, the reference triangle area) of the triangle
 # quadrature rules placing the contact samples: centroid, degree-2 and degree-4 (Dunavant) rules.
 TRIANGLE_QUADRATURES = {
+    # Degree-one vertex quadrature catches corners that interior samples miss against planes.
+    "vertex": (np.eye(3), np.full(3, 1 / 6)),
     "P1Q1": (np.array([[1 / 3, 1 / 3, 1 / 3]]), np.array([0.5])),
     "P1Q3": (
         np.array([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]]),
@@ -215,7 +217,7 @@ def func_zero_assembly(
             if assem_dres:
                 mochi_state.H_diag[i_l, i_b] = qd.Matrix.zero(gs.qd_float, 6, 6)
             if qd.static(record):
-                dyn_state.links.contact_force[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                mochi_state.links_contact_force[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(record):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_h, i_slot in qd.ndrange(max_hits, n_envs[None]) if qd.static(not per_env) else qd.ndrange(max_hits, 1):
@@ -548,8 +550,8 @@ def func_contact_eval_sample(
         if qd.static(record):
             R_g = gu.qd_quat_to_R(quat_g, EPS)
             force = R_g @ force_geom
-            qd.atomic_add(dyn_state.links.contact_force[i_la, i_b], w * force)
-            qd.atomic_add(dyn_state.links.contact_force[i_lb, i_b], -w * force)
+            qd.atomic_add(mochi_state.links_contact_force[i_la, i_b], w * force)
+            qd.atomic_add(mochi_state.links_contact_force[i_lb, i_b], -w * force)
             i_h = qd.atomic_add(hit_readback.n_hits_total[i_b], 1)
             if i_h < max_hits:
                 hit_readback.hit_link_a[i_h, i_b] = i_la
