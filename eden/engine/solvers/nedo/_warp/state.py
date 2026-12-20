@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
-import math
 from dataclasses import dataclass
 
 import torch
+
+from eden.engine.solvers.nedo.network.garment import History
 
 
 @dataclass(frozen=True)
@@ -72,27 +73,6 @@ class ContactPairs:
 class Control:
     body_current: torch.Tensor
     body_next: torch.Tensor
-
-
-@dataclass
-class History:
-    last_gradient: torch.Tensor
-    last_update: torch.Tensor
-    log_scale: torch.Tensor
-
-    @classmethod
-    def zeros(cls, like: torch.Tensor, initial_scale: float = 1e-4) -> "History":
-        return cls(
-            torch.zeros_like(like),
-            torch.zeros_like(like),
-            like.new_full((*like.shape[:-2], 1, 3), math.log(initial_scale)),
-        )
-
-    def detach(self) -> "History":
-        return History(self.last_gradient.detach(), self.last_update.detach(), self.log_scale.detach())
-
-    def clone(self) -> "History":
-        return History(self.last_gradient.clone(), self.last_update.clone(), self.log_scale.clone())
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,6 @@ from genesis.utils.misc import qd_to_torch
 from eden.engine.solvers.nedo._warp.config import Material, PhysicsConfig, SolverConfig
 from eden.engine.solvers.nedo._warp.energy import StitchEnergy
 from eden.engine.solvers.nedo._warp.model import ModelBuilder
-from eden.engine.solvers.nedo._warp.nn.network import LearnedOptimizer
 from eden.engine.solvers.nedo._warp.solver.deformable_body import (
     DeformableBody,
     DeformableBodyConfig,
@@ -25,6 +24,7 @@ from eden.engine.solvers.nedo._warp.solver.solver import ClothOperators
 from eden.engine.solvers.nedo._warp.state import Control, State
 from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
 from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
+from eden.engine.solvers.nedo.network.garment import LearnedOptimizer
 
 
 def _build(model_data, start_positions, body_faces, garment, plan, options, control):

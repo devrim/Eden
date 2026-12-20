@@ -149,7 +149,7 @@ Use `warp_contacts=True` with a recorded outfit to run the fused counting and di
 
 The recorded CUDA graph combines Quadrants motion, gradient and projection kernels with Warp contact queries and packed pair filtering. It requires Linux, Quadrants 1.6.0, a C++17 compiler and CUDA 13 headers for the runtime compatibility layer. See the [garment graph guide](nedo-garment-graph.md) for setup, supported operations and graph lifetime constraints.
 
-The CUDA kernels and inference operators are distributed with Eden under `eden/engine/solvers/nedo/_warp`. They are adapted from [NeDO 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) under Apache-2.0. No upstream Python package, checkout or training environment is needed. Supply the recording, example YAML, base configuration and learned weights as data. These examples assume the plans under `data/examples/configs`, `data/config.yaml`, the weights under `data/checkpoints` and a sibling `nedo-examples` directory.
+The garment model and its fused Triton evaluator live in `eden/engine/solvers/nedo/network/garment.py` and `network/garment_triton.py`. They use PyTorch and Triton independently of the Warp contact kernels in `_warp/`. They are adapted from [NeDO 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) under Apache-2.0. No upstream Python package, checkout or training environment is needed. Supply the recording, example YAML, base configuration and learned weights as data. These examples assume the plans under `data/examples/configs`, `data/config.yaml`, the weights under `data/checkpoints` and a sibling `nedo-examples` directory.
 
 ```python
 import eden

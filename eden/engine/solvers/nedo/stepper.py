@@ -58,7 +58,7 @@ so ``scene.reset(state, envs_idx)`` restores the particles and the history of th
 state holds the history a fresh optimizer starts with, which is what the PR's ``SolverNeDO.reset`` gives a masked world.
 
 The network. ``NedoOptions.network_backend="auto"`` runs the Triton network
-(:class:`~eden.engine.solvers.nedo.network_triton.NedoTritonNetwork`) on CUDA and the float32 quadrants network
+(:class:`~eden.engine.solvers.nedo.network.triton.NedoTritonNetwork`) on CUDA and the float32 quadrants network
 (:class:`~eden.engine.solvers.nedo.network.NedoNetwork`) elsewhere. ``precision="auto"`` is TF32 for Triton (the PR's
 CUDA default) and IEEE float32 for quadrants. Triton reads and writes the optimizer's arrays through zero-copy torch
 views made once at build, checked there for shape, layout and shared memory.
@@ -67,7 +67,7 @@ The launches. A step reads nothing back to the host: the iteration count, the de
 size are fixed at build, and no array is allocated after it. Its loops run in a few ``graph=True`` kernels, each the
 loops of several modules in order, replayed as one CUDA graph (``BRIEF.md``, "graph=True pattern"); each module's loop
 is its own ``qd.func``, so the bits are those of the module's kernels launched one by one. Per iteration: the inputs
-(body contact forces, force pass, network inputs), the network (Triton: a :class:`~.network_graph.NedoTorchGraph`
+(body contact forces, force pass, network inputs), the network (Triton: a :class:`~.network.cuda_graph.NedoTorchGraph`
 replay), the update, and the commit (truncation, applied change, optimizer commit, and with self-contact the
 self-contact force of the next iteration). The truncation and the self-contact force compile without fast math
 (:func:`~.collision.self_contact.without_fast_math`) and a kernel has one setting, so the update and the commit are two
@@ -133,7 +133,7 @@ from eden.engine.solvers.nedo.data import (
 from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements, NedoForcePass, func_nedo_forces
 from eden.engine.solvers.nedo.launch import NedoBoundLaunch, check_bound_launch_support
 from eden.engine.solvers.nedo.network import NedoNetwork
-from eden.engine.solvers.nedo.network_graph import NedoTorchGraph
+from eden.engine.solvers.nedo.network.cuda_graph import NedoTorchGraph
 from eden.engine.solvers.nedo.optimizer import (
     HISTORY_AT_STEP_START,
     INITIALIZATIONS,
@@ -1236,10 +1236,10 @@ class _TritonNetwork:
         self, checkpoint: NedoCheckpoint, topology, n_envs: int, precision: str, features, log_scale, direction,
         new_log_scale, *, single_body=False,
     ):  # fmt: skip
-        from eden.engine.solvers.nedo.network_triton import NedoTritonNetwork  # needs triton, CUDA only
+        from eden.engine.solvers.nedo.network.triton import NedoTritonNetwork  # needs triton, CUDA only
 
         if single_body and topology.node_count == n_envs == topology.edge_count == 1:
-            from eden.engine.solvers.nedo.network_single import SingleBodyNetwork
+            from eden.engine.solvers.nedo.network.single_body import SingleBodyNetwork
 
             self.network = SingleBodyNetwork(checkpoint, gs.device)
         else:

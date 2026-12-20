@@ -49,7 +49,7 @@ class IterationGraph(RecordedGraph):
     def __init__(self, solver, state, control):
         # Release graph pools with the owning solver, not during a later capture's GC.
         self.solver = proxy(solver)
-        self.network = solver.inference_network()
+        self.network = solver.fused
         self._init_state(solver, state, control)
         self._init_contact_buffers(solver, state)
         self._capture_graph(state, control)
@@ -240,7 +240,6 @@ class IterationGraph(RecordedGraph):
             gradient=gradient[None],
             history=state.history,
             pinned=solver.model.pinned,
-            graph=solver.graph,
         )
         projection = solver.dat.project(self.snapshot, current + update[0], current, pair_counts=self.pair_counts)
         proposal = projection.positions

@@ -1,4 +1,4 @@
-"""Tests of the CUDA graph of the Triton network's launches (``network_graph.NedoTorchGraph``): replays give the eager
+"""Tests of the CUDA graph of the Triton network's launches (``network.cuda_graph.NedoTorchGraph``): replays give the eager
 bits on every new input written in place, between quadrants kernels on the same stream as the stepper runs them, with
 no host sync; a capture leaves the outputs as it found them; a dropped graph is captured again; another stream is
 refused; the rigid network replays as the deformable one does.
@@ -12,14 +12,14 @@ import torch
 from genesis.utils.misc import qd_to_torch
 
 import eden as en
-from eden.engine.solvers.nedo.network_graph import NedoTorchGraph
+from eden.engine.solvers.nedo.network.cuda_graph import NedoTorchGraph
 from tests.engine.solvers.nedo.test_network import checkpoint, grasp_topology, rigid_checkpoint, rigid_inputs  # noqa: F401 -- fixtures
 from tests.engine.solvers.nedo.test_network_triton import grid_topology
 from tests.engine.solvers.nedo.test_standalone import check_coupled_replay, recorded, weights  # noqa: F401 -- fixtures
 
 if not torch.cuda.is_available():
     pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)
-network_triton = pytest.importorskip("eden.engine.solvers.nedo.network_triton", reason="needs the triton package")
+network_triton = pytest.importorskip("eden.engine.solvers.nedo.network.triton", reason="needs the triton package")
 
 ENVS = 3
 

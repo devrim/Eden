@@ -437,6 +437,7 @@ allowed-unresolved-imports = [
   "televuer.**",
   "tensorboard.compat.proto.summary_pb2.Summary",
   "threadpoolctl.**",
+  "triton.**",
   "unitree_sdk2py.**",
   "viser.**",
   "warp.**",
@@ -485,12 +486,34 @@ unsupported-operator = "error"
 include = [
   "eden/engine/sensors/contact_audio.py",
   "eden/engine/solvers/mochi/**",
+  "eden/engine/solvers/nedo/**",
   "eden/entities/support_mixin.py",
   "eden/extensions/retargeting/flashdexretarget/_sdf_kernel.py"
 ]
 
 [tool.ty.overrides.rules]
 invalid-type-form = "ignore"
+
+[[tool.ty.overrides]]
+# @wp.func_native implements the return in C++ and requires an empty Python stub.
+include = [
+  "eden/engine/solvers/nedo/_warp/collision/body.py",
+  "eden/engine/solvers/nedo/_warp/collision/dat.py",
+  "eden/engine/solvers/nedo/_warp/energy/kernels.py"
+]
+
+[tool.ty.overrides.rules]
+invalid-implicit-return-in-function-with-stub-body = "ignore"
+
+[[tool.ty.overrides]]
+# Triton consumes launch options separately from the kernel signature.
+include = [
+  "eden/engine/solvers/nedo/network/garment_triton.py",
+  "eden/engine/solvers/nedo/network/triton.py"
+]
+
+[tool.ty.overrides.rules]
+unknown-argument = "ignore"
 
 [[tool.ty.overrides]]
 # Genesis's @assert_built descriptor (_BuildGuard) looks like a non-method attribute to static overrides.

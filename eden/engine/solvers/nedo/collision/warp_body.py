@@ -6,7 +6,7 @@ import warp as wp
 from genesis.utils.misc import qd_to_torch
 
 from eden.engine.solvers.nedo.collision.animated import _evaluate, body_components
-from eden.engine.solvers.nedo.network_graph import NedoTorchGraph
+from eden.engine.solvers.nedo.network.cuda_graph import NedoTorchGraph
 
 
 @wp.kernel(enable_backward=False)

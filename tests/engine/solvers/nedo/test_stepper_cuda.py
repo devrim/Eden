@@ -42,7 +42,7 @@ from tests.engine.solvers.nedo.recorded_scenes import (
 
 if not torch.cuda.is_available():
     pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)
-pytest.importorskip("eden.engine.solvers.nedo.network_triton", reason="needs the triton package")
+pytest.importorskip("eden.engine.solvers.nedo.network.triton", reason="needs the triton package")
 
 #: The precision the PR runs on CUDA by default, and the one the step is held to.
 PRECISION = "tf32"

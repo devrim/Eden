@@ -3,7 +3,7 @@
 import torch
 import torch.nn.functional as F
 
-from eden.engine.solvers.nedo.network import LAYER_NORM_EPS, transposed_weights
+from eden.engine.solvers.nedo.network.common import LAYER_NORM_EPS, transposed_weights
 
 
 class SingleBodyNetwork:

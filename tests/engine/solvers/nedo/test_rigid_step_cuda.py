@@ -23,7 +23,7 @@ from tests.engine.solvers.nedo.rigid_rollouts import EXAMPLE_STEPS, body_poses, 
 
 if not torch.cuda.is_available():
     pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)
-pytest.importorskip("eden.engine.solvers.nedo.network_triton", reason="needs the triton package")
+pytest.importorskip("eden.engine.solvers.nedo.network.triton", reason="needs the triton package")
 
 #: The port's network precision and the config of the PR's babel runs it is held to.
 CONFIGS = {"fp32": "cuda-fp32", "tf32": "cuda-tf32-compiled"}
