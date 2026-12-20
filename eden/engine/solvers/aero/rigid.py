@@ -69,11 +69,39 @@ def validate_rigid_surfaces(scene, surfaces):
     return tuple(validated)
 
 
-def _project_bodies(grid, air, points, normals, blocks, *, shell=None, check_bounds: bool = False):
+PreparedBodies = tuple[
+    tuple[torch.Tensor, ...],
+    list[int],
+    list[torch.Tensor],
+    torch.Tensor,
+    torch.Tensor,
+    tuple[torch.Tensor, ...],
+]
+
+
+def _prepare_bodies(blocks) -> PreparedBodies:
     jacobians, masses, velocities = zip(*blocks)
     counts = [b.size(1) for b in jacobians]
     responses = [torch.linalg.solve(m, b.mT) for m, b in zip(masses, jacobians)]
     diagonal = torch.cat([(b * r.mT).sum(-1) for b, r in zip(jacobians, responses)], dim=1)
+    normal_speed = torch.cat([(b @ v.unsqueeze(-1)).squeeze(-1) for b, v in zip(jacobians, velocities)], dim=1)
+    return jacobians, counts, responses, diagonal, normal_speed, velocities
+
+
+def _project_bodies(
+    grid,
+    air,
+    points,
+    normals,
+    blocks,
+    *,
+    shell=None,
+    check_bounds: bool = False,
+    prepared: PreparedBodies | None = None,
+):
+    if prepared is None:
+        prepared = _prepare_bodies(blocks)
+    jacobians, counts, responses, diagonal, normal_speed, velocities = prepared
 
     def speed(vs):
         return torch.cat([(b @ v.unsqueeze(-1)).squeeze(-1) for b, v in zip(jacobians, vs)], dim=1)
@@ -81,7 +109,6 @@ def _project_bodies(grid, air, points, normals, blocks, *, shell=None, check_bou
     def delta(x):
         return [(r @ p.unsqueeze(-1)).squeeze(-1) for r, p in zip(responses, x.split(counts, dim=1))]
 
-    normal_speed = speed(velocities)
     rigid_count = sum(counts)
     if shell is not None:
         # The shell contributes diagonal mobility, including zeros at pins.

@@ -52,12 +52,15 @@ rigid-only scenes.
 
 ## How the solvers exchange momentum
 
-Each physics substep starts with both solid solvers predicting motion.
+In split mode, each physics substep starts with both solid solvers predicting motion.
 AERO advances the air once and solves for normal impulses at all interfaces
 together. Each articulated tree uses its full generalized mass matrix.
 Shell vertices use lumped masses and pins have zero mobility. AERO applies
 the opposite impulses to the air and corrects the solid velocities. The
 position changes take effect on the next predictor.
+
+[Strong coupling](aero-strong.md) repeats the Mochi solve with the updated air
+load. Native rigid dynamics still advance once per substep.
 
 Inspect `aero.grid.velocity`, shell `aero.impulse` and `aero.slip`, and native
 `aero.rigid.impulse` and `aero.rigid.slip` after stepping. Slip measures the

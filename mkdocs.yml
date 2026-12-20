@@ -170,6 +170,7 @@ nav:
           - Standalone NeDO Inference: guides/nedo.md
           - Recorded Garment Graph: guides/nedo-garment-graph.md
           - Mochi Shells in Air: guides/aero-sheet.md
+          - Strong Shell and Air Coupling: guides/aero-strong.md
           - Open Air Boundaries and Flow Sources: guides/aero-open-flow.md
           - Rigid Bodies in Air: guides/aero-rigid.md
           - Shells and Robots in Air: guides/aero-mixed.md

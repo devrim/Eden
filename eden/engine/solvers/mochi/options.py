@@ -257,5 +257,9 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     def model_post_init(self, context: Any) -> None:
         if self.aero is not None and (self.integrator != "backward_euler" or self.use_sleeping):
             gs.raise_exception("AERO requires backward_euler and use_sleeping=False.")
+        if self.aero is not None and self.aero.coupling == "strong" and self.step_kernel not in ("auto", "pipeline"):
+            gs.raise_exception(
+                f"Strong AERO requires `step_kernel` to be 'auto' or 'pipeline', got {self.step_kernel!r}."
+            )
         if not (0.0 < self.linesearch_alpha < 1.0):
             gs.raise_exception("`linesearch_alpha` must be strictly between 0 and 1.")

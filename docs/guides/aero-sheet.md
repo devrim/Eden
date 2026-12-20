@@ -55,7 +55,9 @@ normal velocity mismatch, including for partial resets.
 
 ## Numerical method and limits
 
-At every physics substep, Mochi predicts shell motion with its implicit elasticity
+To solve for motion and air load in the same substep, see [Strong coupling](aero-strong.md).
+
+In the default split mode, Mochi predicts shell motion with its implicit elasticity
 and contact solve. AERO transports face velocities on a periodic staggered grid
 with conservative upwind fluxes, explicit viscosity and CFL substeps. A discrete
 FFT pressure projection removes divergence while preserving mean velocity.
@@ -73,7 +75,7 @@ spacing close to the vertex spacing to resolve nearby constraints.
 
 This Eden implementation takes inspiration from
 [STRING AERO](https://github.com/ExcitedButter/String/tree/ed8d6f8c0fc610da7dc59f6700e1335e4e1eefd9/String_World/AERO).
-It uses a uniform periodic grid and split velocity projection. STRING uses adaptive
+Eden defaults to a uniform periodic grid and split velocity projection. STRING uses adaptive
 air discretization and consensus ADMM. The default box measures 30 × 30 × 40 cm
 with 12.5 mm cells. Flow wraps across boundaries, so increase the domain to study
 sensitivity to periodic images. The examples exercise two-way coupling and do not

@@ -62,6 +62,9 @@ class AeroOptions(BaseModel):
     wind: Vector = (0.0, 0.0, 0.0)
     density: PositiveFloat = 1.2
     viscosity: float = Field(default=1.5e-5, ge=0.0, description="Kinematic viscosity in m²/s")
+    coupling: Literal["split", "strong"] = "split"
+    coupling_iterations: PositiveInt = 32
+    coupling_tolerance: PositiveFloat = 1e-4
     iterations: PositiveInt = 24
     tolerance: PositiveFloat = 1e-6
     max_subcycles: PositiveInt = 32
@@ -99,6 +102,11 @@ class AeroOptions(BaseModel):
                         f"Inlet velocity {self.inlet_velocity} on face {FACE_NAMES[i]!r} must point into the domain "
                         f"({sign} along axis {'xyz'[i // 2]})."
                     )
+        if self.coupling == "strong" and self.tolerance >= self.coupling_tolerance:
+            raise ValueError(
+                f"Strong AERO requires inner `tolerance` ({self.tolerance}) to be strictly less than "
+                f"`coupling_tolerance` ({self.coupling_tolerance}). Lower `tolerance` or raise `coupling_tolerance`."
+            )
         for source in self.sources:
             validate_source(self, source)
         return self

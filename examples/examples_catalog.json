@@ -1287,6 +1287,19 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/aero_strong",
+    "path": "examples/recipes/physics/aero_strong.py",
+    "tier": "recipe",
+    "purpose": "Compare split and strong air coupling on a moving Mochi shell.",
+    "capabilities": [
+      "solver.aero",
+      "solver.mochi"
+    ],
+    "hardware": "gpu-fp64",
+    "run": "uv run python examples/recipes/physics/aero_strong.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/aero_wind_tunnel",
     "path": "examples/recipes/physics/aero_wind_tunnel.py",
     "tier": "recipe",
