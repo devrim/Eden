@@ -918,9 +918,9 @@ class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorAr
                 int_cache[:, col_start:col_end].copy_(meas_u8.reshape(B, -1))
             else:
                 int_cache[:, col_start:col_end].copy_(gt_flat)
-
-        self._ground_truth_timeline.at(0, copy=False).copy_(gt_cache)
-        self._measured_timeline.at(0, copy=False).copy_(int_cache)
+        # Note: `_ground_truth_timeline` / `_measured_timeline` are only read by `SimpleSensorArray._apply_transform`;
+        # `SensorArray.step()` reads `_ground_truth_cache` / `_intermediate_cache` directly (and copies into return rings
+        # when delay or history_length is enabled), so we skip writing the unused intermediate timelines.
 
     def read_depth(self, sensor_idx: int, envs_idx=None) -> torch.Tensor:
         """Read the latest pre-quantization penetration depth map (meters) for one sensor.
@@ -1084,6 +1084,8 @@ def sharpa_tacmap_sensors(
     invalid = [f for f in fingers if f not in SHARPA_FINGERS]
     if invalid:
         raise ValueError(f"Unknown Sharpa finger name(s): {invalid}. Valid fingers: {SHARPA_FINGERS}.")
+    if len(set(fingers)) != len(fingers):
+        raise ValueError(f"Duplicate Sharpa finger name(s) in fingers={fingers!r}.")
 
     filter_links: list[str] = [entity_name] if filter_self_entity else []
     if extra_filter_link_names:

@@ -622,5 +622,7 @@ def test_sharpa_tacmap_sensors_validates_arguments():
         sharpa_tacmap_sensors(preset="4F")
     with pytest.raises(ValueError, match="Unknown Sharpa finger"):
         sharpa_tacmap_sensors(fingers=("thumb", "sixth"))
+    with pytest.raises(ValueError, match="Duplicate Sharpa finger"):
+        sharpa_tacmap_sensors(fingers=("thumb", "thumb"))
     with pytest.raises(ValueError, match="euler_offset"):
         sharpa_tacmap_sensors(attach_to="dp", euler_offset=(0.0, 0.0, 0.0))
