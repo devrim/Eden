@@ -80,7 +80,7 @@ require_members(
     __name__,
     {
         Sensor: ("entity", "options"),
-        SensorArray: ("_get_field_specs", "_update_cache", "_update_markers", "build", "reset"),
+        SensorArray: ("_get_field_specs", "_update_cache", "_update_markers", "build", "reset", "destroy"),
         RigidSensorMixin: ("set_pos_offset", "set_quat_offset", "link_idx"),
         RigidSensorArrayMixin: ("build",),
         ContactFilterArrayMixin: ("build",),
@@ -378,6 +378,7 @@ def _kernel_tacmap_cast(
     dyn_state: DynState,
     target: qd.template(),
     eps: float,
+    is_env_first: qd.template(),
 ):
     """Two-pass Tacmap penetration depth raycast across all valid sensor pixels and environments.
 
@@ -390,12 +391,12 @@ def _kernel_tacmap_cast(
     4. Keep the maximum verified depth across all overlapping candidate geoms.
     """
     n_rays = ray_starts_local.shape[0]
-    n_envs = depth_out.shape[0]
+    n_envs = depth_out.shape[0] if qd.static(is_env_first) else depth_out.shape[1]
 
     for i_flat in range(n_rays * n_envs):
-        # Environment varies fastest so threads in a warp traverse the same mesh trees together.
-        i_p = i_flat // n_envs
-        i_b = i_flat % n_envs
+        # Match memory layout: env-outer on CPU (contiguous pixels), env-inner on GPU (coalesced warp writes & trees).
+        i_b = i_flat // n_rays if qd.static(is_env_first) else i_flat % n_envs
+        i_p = i_flat % n_rays if qd.static(is_env_first) else i_flat // n_envs
         i_s = ray_sensor_idx[i_p]
         out_col = ray_pixel_col[i_p]
         n_cand = sensor_n_cand_geoms[i_b, i_s]
@@ -481,7 +482,10 @@ def _kernel_tacmap_cast(
                                     if t_back >= dist_to_origin - eps and t_back < back_dist:
                                         max_depth = t1
 
-        depth_out[i_b, out_col] = max_depth
+        if qd.static(is_env_first):
+            depth_out[i_b, out_col] = max_depth
+        else:
+            depth_out[out_col, i_b] = max_depth
 
 
 # ==================================== Options, array & sensor ====================================
@@ -768,12 +772,18 @@ class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorAr
                 allowed[i_s, i_k] = 1
 
         max_cand = max(1, min(_MAX_CAND_GEOMS, n_geoms))
+        self._n_geoms: int = n_geoms
+        self._is_env_first: bool = gs.backend == gs.cpu
         self._sensor_geom_allowed = torch.tensor(allowed, dtype=gs.tc_int, device=gs.device)
         self._sensor_cand_geoms = torch.zeros((B, n_sensors, max_cand), dtype=gs.tc_int, device=gs.device)
         self._sensor_n_cand_geoms = torch.zeros((B, n_sensors), dtype=gs.tc_int, device=gs.device)
         self._overflow_flag = torch.zeros((1,), dtype=gs.tc_int, device=gs.device)
-        self._warned_overflow = False
-        self._depth_buf = torch.zeros((B, layout.total_count), dtype=gs.tc_float, device=gs.device)
+        if self._is_env_first:
+            self._depth_raw = torch.zeros((B, layout.total_count), dtype=gs.tc_float, device=gs.device)
+            self._depth_buf = self._depth_raw
+        else:
+            self._depth_raw = torch.zeros((layout.total_count, B), dtype=gs.tc_float, device=gs.device)
+            self._depth_buf = self._depth_raw.transpose(0, 1)
 
         # Merge contiguous sensors with identical (H, W, blur, ks, sigma, has_noise=False) into single batched ops.
         groups: list[tuple[int, int, int, int, bool, int, float, bool]] = []
@@ -808,12 +818,45 @@ class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorAr
         if self._depth_buf.numel() > 0:
             self._depth_buf[indices_to_mask(envs_idx)] = 0.0
 
+    def destroy(self) -> None:
+        """Log any broadphase candidate-cap overflow and release GPU raycast buffers."""
+        if (
+            getattr(self, "_n_geoms", 0) > _MAX_CAND_GEOMS
+            and getattr(self, "_overflow_flag", None) is not None
+            and self._overflow_flag.numel() > 0
+            and int(self._overflow_flag[0].item()) != 0
+        ):
+            en.logger.warning(
+                f"TacmapSensor exceeded {_MAX_CAND_GEOMS} overlapping candidate collision geoms on at least one step; "
+                "additional overlapping geoms were ignored. Use filter_link_names to exclude static background or "
+                "non-contactable links."
+            )
+        for attr in (
+            "_depth_buf",
+            "_depth_raw",
+            "_ray_starts_local",
+            "_ray_dirs_local",
+            "_ray_sensor_idx",
+            "_ray_pixel_col",
+            "_sensor_geom_allowed",
+            "_sensor_cand_geoms",
+            "_sensor_n_cand_geoms",
+            "_overflow_flag",
+        ):
+            if hasattr(self, attr):
+                setattr(self, attr, torch.empty((0,), device=gs.device))
+        if hasattr(self, "_entries"):
+            self._entries.clear()
+        super().destroy()
+
     def _update_cache(self) -> None:
         target = self._context.collision_target
         assert isinstance(target, RaycastTarget)
         dyn_state = self.solver.dyn_state
         B = self.n_envs_
 
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
         _kernel_tacmap_broadphase(
             self.attachment_info,
             self._sensor_local_aabb_min,
@@ -829,14 +872,6 @@ class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorAr
             eps=gs.EPS,
             has_is_active=target.has_is_active,
         )
-        if not self._warned_overflow and int(self._overflow_flag[0].item()) != 0:
-            self._warned_overflow = True
-            en.logger.warning(
-                f"TacmapSensor exceeded {_MAX_CAND_GEOMS} overlapping candidate collision geoms for one sensor; "
-                "additional overlapping geoms in that step were ignored. Use filter_link_names to exclude static "
-                "background or non-contactable links."
-            )
-
         _kernel_tacmap_cast(
             self._ray_sensor_idx,
             self._ray_pixel_col,
@@ -848,11 +883,14 @@ class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorAr
             self._sensor_cpd_eps,
             self._sensor_cand_geoms,
             self._sensor_n_cand_geoms,
-            self._depth_buf,
+            self._depth_raw,
             dyn_state,
             target,
             eps=gs.EPS,
+            is_env_first=self._is_env_first,
         )
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            qd.sync()
 
         gt_cache = self._ground_truth_cache
         int_cache = self._intermediate_cache
@@ -862,7 +900,7 @@ class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorAr
             col_start = self._entries[i_start].cache_offset
             n_grp = i_end - i_start
             col_end = col_start + n_grp * h * w
-            depth_grp = self._depth_buf[:, col_start:col_end].view(B, n_grp, h, w)
+            depth_grp = self._depth_buf[:, col_start:col_end].reshape(B, n_grp, h, w)
 
             gt_u8 = deform_quantize(depth_grp)
             if do_blur:
@@ -935,8 +973,8 @@ class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorAr
             s_pos = link_pos + gu.transform_by_quat(off_pos + gu.transform_by_quat(center_local, off_quat), link_quat)
             reading = sensor.read(envs_idx)
             if sensor.options.history_length > 0:
-                reading = reading[..., -1, :, :]
-            peak = float(reading.max()) / 255.0
+                reading = reading[..., 0, :, :]
+            peak = float(reading.max()) / 255.0 if reading.numel() > 0 else 0.0
             pos = markers[k].pos if k < len(markers) else torch.zeros((B, 1, 3), dtype=gs.tc_float, device=gs.device)
             pos[env_sel] = s_pos[env_sel, None, :]
             color = (0.1 + 0.9 * peak, 0.9 - 0.6 * peak, 0.2, 0.7)

@@ -216,9 +216,8 @@ def test_batched_envs_link_attachment_filtering_and_dynamic_offset():
         # With carrier tilted +90 deg about X and pos_offset=(0, 0, 0.02), pad center is at world y = -0.02,
         # outward normal = world -Y, inward ray = world +Y. Place target (y thickness 0.02) per env:
         #   env 0: clear (y = +0.10) -> depth 0
-        #   env 1: spans y in [-0.022, -0.002] -> pad at y=-0.02 is 18 mm from +Y exit (> max_distance 15 mm) — wait:
-        #          put target in y in [-0.038, -0.018] -> pad at y=-0.02 is 2 mm from +Y exit at -0.018 -> depth 2 mm!
-        #   env 2: spans y in [-0.039, -0.019] -> pad at y=-0.02 is 1 mm from +Y exit at -0.019 -> depth 1 mm!
+        #   env 1: spans y in [-0.038, -0.018] -> pad at y=-0.02 is 2 mm from +Y exit at -0.018 -> depth 2 mm
+        #   env 2: spans y in [-0.039, -0.019] -> pad at y=-0.02 is 1 mm from +Y exit at -0.019 -> depth 1 mm
         pos = torch.tensor([[0.0, 0.100, 0.5], [0.0, -0.028, 0.5], [0.0, -0.029, 0.5]], device=env.device)
         env.entities["target"].set_pos(pos)
         env.step()
@@ -513,13 +512,13 @@ def test_overlapping_targets_pick_maximum_verified_depth():
 
 
 def test_debug_markers_multi_env_and_history():
-    """Debug marker updates handle multi-env slices, None envs_idx, and history_length > 0."""
+    """Debug marker updates read the newest history frame and handle None, subset, and empty envs_idx."""
     pts, nrm = _flat_pad_grid(h=8, w=8, half_extent=0.01, z=0.0, normal=(0.0, 0.0, 1.0))
     env = build_env(
         EdenConfig(
             env_options=EnvOptions(num_envs=2, sim_dt=0.01, decimation=1),
             scene_options=SceneOptions(
-                slab=BoxOptions(size=(0.1, 0.1, 0.02), default_root_pos=(0.0, 0.0, 0.508), fixed=True),
+                slab=BoxOptions(size=(0.1, 0.1, 0.02), default_root_pos=(0.0, 0.0, 0.600), fixed=True),
             ),
             sensors_options=SensorsOptions(
                 pad=SensorOptions(
@@ -536,21 +535,31 @@ def test_debug_markers_multi_env_and_history():
         )
     )
     try:
+        # Step 1: slab is far away -> newest and oldest history slots are both 0.
         env.step()
         arr = env.sensors["pad"].sensor._array
         markers = arr._update_markers((), None)
         assert len(markers) == 1
         assert markers[0].pos.shape == (2, 1, 3)
+        assert markers[0].radius == pytest.approx(0.005, abs=1e-6)
         torch.testing.assert_close(
             markers[0].pos[:, 0, :],
             torch.tensor([[0.0, 0.0, 0.5], [0.0, 0.0, 0.5]], device=env.device),
             atol=1e-5,
             rtol=1e-5,
         )
+
+        # Step 2: indent slab -> newest history slot (index 0) is > 0 while oldest slot (index 1) is still 0.
+        env.entities["slab"].set_pos(torch.tensor([[0.0, 0.0, 0.508], [0.0, 0.0, 0.508]], device=env.device))
+        env.step()
         env_idx = torch.tensor([1], dtype=gs.tc_int, device=env.device)
         markers2 = arr._update_markers(markers, env_idx)
-        assert len(markers2) == 1
-        assert markers2[0].pos.shape == (2, 1, 3)
+        assert markers2[0].radius > 0.007  # reflects newest frame (> 0), not stale frame 1 (0)
+
+        # Empty envs_idx must not crash on reading.max().
+        empty_idx = torch.empty((0,), dtype=gs.tc_int, device=env.device)
+        markers3 = arr._update_markers(markers2, empty_idx)
+        assert markers3[0].radius == pytest.approx(0.005, abs=1e-6)
     finally:
         env.destroy()
 
