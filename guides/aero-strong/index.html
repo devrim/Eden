@@ -16,7 +16,7 @@
         <link rel="prev" href="../aero-sheet/">
       
       
-        <link rel="next" href="../aero-open-flow/">
+        <link rel="next" href="../aero-benchmarks/">
       
       
         
@@ -1475,10 +1475,49 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#accelerating-the-interface-solve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accelerating the interface solve
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../aero-benchmarks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Paper Flight and Landing Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -5024,6 +5063,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#accelerating-the-interface-solve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accelerating the interface solve
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -5236,6 +5286,15 @@ updates. Restore a scene checkpoint before retrying, since the simulator clock
 and other solvers can already have advanced. Try a smaller timestep and check
 the indicated solver's iteration budget. Tight Newton tolerances can be
 unattainable in single precision.</p>
+<h2 id="accelerating-the-interface-solve">Accelerating the interface solve<a class="headerlink" href="#accelerating-the-interface-solve" title="Permanent link">&para;</a></h2>
+<p>For stiff shells or closely spaced folds, set <code>anderson_depth=8</code> in
+<code>AeroOptions(coupling="strong", ...)</code>. Each environment mixes its own recent
+load predictions by minimizing the residual of their affine combination.
+The history starts empty at every substep. Convergence still requires a
+fresh shell solve and air projection at the proposed load. Depth zero
+keeps the default Aitken relaxation. Larger histories cost extra storage
+and a small dense solve per iteration.</p>
+<p>See <a href="../aero-benchmarks/">Paper flight and landing benchmarks</a> for free-flight and contact measurements.</p>
 
 
 
@@ -5290,13 +5349,13 @@ unattainable in single precision.</p>
         
         
           
-          <a href="../aero-open-flow/" class="md-footer__link md-footer__link--next" aria-label="Next: Open Air Boundaries and Flow Sources">
+          <a href="../aero-benchmarks/" class="md-footer__link md-footer__link--next" aria-label="Next: Paper Flight and Landing Benchmarks">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Open Air Boundaries and Flow Sources
+                Paper Flight and Landing Benchmarks
               </div>
             </div>
             <div class="md-footer__button md-icon">
