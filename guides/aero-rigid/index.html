@@ -13,7 +13,7 @@
         <link rel="canonical" href="https://embodied-ai-nexus.github.io/Eden/guides/aero-rigid/">
       
       
-        <link rel="prev" href="../aero-sheet/">
+        <link rel="prev" href="../aero-open-flow/">
       
       
         <link rel="next" href="../aero-mixed/">
@@ -1363,6 +1363,34 @@
     
   
     Mochi Shells in Air
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../aero-open-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open Air Boundaries and Flow Sources
   
 
     
@@ -5262,7 +5290,7 @@ the shoulder velocity. Different entities have independent mass matrices, but
 all samples participate in one pressure and normal-velocity projection. The
 solver writes the resulting generalized velocity once per entity.</p>
 <p>This split correction influences the next pose update. The projection does
-not jointly resolve contact, joint limits or closed chains. The air is periodic and incompressible. It treats
+not jointly resolve contact, joint limits or closed chains. The incompressible air defaults to periodic boundaries. See <a href="../aero-open-flow/">open boundaries and sources</a>. It treats
 panels as thin immersed surfaces and does not remove enclosed solid volume.
 These short examples demonstrate feedback. Aerodynamic coefficients remain uncalibrated.</p>
 
@@ -5302,7 +5330,7 @@ These short examples demonstrate feedback. Aerodynamic coefficients remain uncal
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../aero-sheet/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Mochi Shells in Air">
+          <a href="../aero-open-flow/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Open Air Boundaries and Flow Sources">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
@@ -5312,7 +5340,7 @@ These short examples demonstrate feedback. Aerodynamic coefficients remain uncal
                 Previous
               </span>
               <div class="md-ellipsis">
-                Mochi Shells in Air
+                Open Air Boundaries and Flow Sources
               </div>
             </div>
           </a>
