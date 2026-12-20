@@ -772,7 +772,6 @@ def test_a_particle_past_its_contact_slots_raises_at_the_next_step():
     contacts = NedoBodyContacts(scene.nedo_solver)
     contacts.detect(scene.nedo_solver.nedo_state.particles.pos)
     assert contacts.records.count.to_numpy().max() == 1
-    scene.step()
     with pytest.raises(gs.GenesisException, match=r"more than 1 rigid geoms.*Raise `NedoOptions.body_contact_slots`"):
         scene.step()
 
