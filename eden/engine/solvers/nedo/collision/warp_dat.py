@@ -179,6 +179,27 @@ class GarmentDAT:
                 self.ee,
             ],
         )
+        self._launch_clip(origin)
+        wp.launch(
+            dat._apply_truncation,
+            n,
+            inputs=[
+                ref,
+                origin,
+                w._disp_wp,
+                w._fractions_wp,
+                self.radius,
+                from_torch(positions_out, dtype=wp.vec3),
+                self.radius * (1 - 1e-6),
+                -1,
+                refresh,
+                w._stats_wp,
+            ],
+        )
+        return dat.Projection(positions_out, refresh_out)
+
+    def _launch_clip(self, origin):
+        w = self.workspace
         wp.launch(
             _clip,
             self.clip_threads,
@@ -197,20 +218,3 @@ class GarmentDAT:
                 w._fractions_wp,
             ],
         )
-        wp.launch(
-            dat._apply_truncation,
-            n,
-            inputs=[
-                ref,
-                origin,
-                w._disp_wp,
-                w._fractions_wp,
-                self.radius,
-                from_torch(positions_out, dtype=wp.vec3),
-                self.radius * (1 - 1e-6),
-                -1,
-                refresh,
-                w._stats_wp,
-            ],
-        )
-        return dat.Projection(positions_out, refresh_out)
