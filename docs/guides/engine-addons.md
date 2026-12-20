@@ -426,9 +426,9 @@ Things to know:
 - **Self-link exclusion is on by default.** `exclude_self_link=True` skips collision geoms on the attached link so rays
   starting on the elastomer surface do not hit the elastomer itself. Use `SensorOptions.filter_link_names` to mask
   additional links (such as adjacent phalanges).
-- **Compact `uint8` cache.** `TacmapSensor` subclasses `Sensor` directly (not `SimpleSensor`) so 240x240 maps stay
-  `uint8` in the ring buffer without allocating per-pixel float32 noise/bias metadata buffers; add sensor noise via
-  `depth_noise` (meters, omitted by `read_ground_truth()`).
+- **Compact `uint8` cache.** `TacmapSensorArray` subclasses `SensorArray` directly (not `SimpleSensorArray`) so
+  240x240 maps stay `uint8` in the ring buffer without allocating per-pixel float32 noise/bias metadata buffers; add
+  sensor noise via `depth_noise` (meters, omitted by `read_ground_truth()`).
 - **Batched blur.** Contiguous `Tacmap` sensors sharing the same `(H, W, blur, blur_kernel_size, blur_sigma)` and
   `depth_noise == 0` (such as all five fingertips of a Sharpa hand) blur in a single `F.conv2d` pass.
 - **Recipe:** `examples/recipes/sensors/engine_addon_tacmap.py` runs an offline 64x64 planar pad by default and

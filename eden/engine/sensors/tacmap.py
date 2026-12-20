@@ -22,13 +22,14 @@ Deviations from upstream:
 - Ray casting runs GPU-batched across all parallel environments and sensors inside Quadrants on
   Genesis's shared :class:`~genesis.engine.sensors.raycaster.RaycastContext` collision BVH rather
   than per-frame CPU/NumPy loops.
-- Each ``(env, sensor)`` runs a world-space AABB broadphase against non-filtered collision geoms,
-  then evaluates both the forward ray and the two-pass reverse-ray inside test directly on each
-  overlapping geom's bottom-level BVH (taking the deepest valid penetration). Testing Pass 2 on the
-  candidate geom's own BVH prevents false positives from objects behind the fingertip and prevents
-  non-penetrating nearby geoms from occluding a penetrating geom.
-- The Pass 2 backoff is ``min(cpd_eps, 0.5 * t1)`` so ultra-thin meshes (< 0.1 mm) remain inside
-  the hit geom while matching ``t1 - cpd_eps`` for all penetrations >= 0.2 mm.
+- Each ``(env, sensor)`` runs a world-space AABB broadphase against active, non-filtered collision
+  geoms, then evaluates both the forward ray and the two-pass reverse-ray inside test directly on
+  each overlapping geom's bottom-level BVH (taking the deepest valid penetration). Testing Pass 2 on
+  the candidate geom's own BVH prevents false positives from objects behind the fingertip and
+  prevents non-penetrating nearby geoms from occluding a penetrating geom.
+- The Pass 2 backoff is ``min(cpd_eps, 0.5 * t1)`` and requires ``t_back >= (t1 - backoff) - eps``
+  so ultra-thin meshes (< 0.1 mm) remain inside the hit geom and grazing front-face re-hits between
+  ``q_local`` and ``o_local`` cannot pass the inside test.
 - Sharpa's ``4F`` and ``TH`` 240x240 sensor maps are fetched on demand from Hugging Face (or loaded
   from a local directory / explicit ``.npy`` paths) instead of being committed as binary files in
   the repository. Inline ``points``/``normals`` grids are also accepted for custom pads and offline
@@ -38,7 +39,7 @@ Deviations from upstream:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar, Literal
 
 import genesis as gs
@@ -47,24 +48,28 @@ import numpy as np
 import quadrants as qd
 import torch
 import torch.nn.functional as F
-from genesis.engine.bvh import func_aabb_intersects_aabb, func_bvh_traverse
+from genesis.engine.bvh import PackedInstances, func_aabb_intersects_aabb, func_bvh_traverse
+from genesis.engine.render_context import LinkKey, Points, Shape
 from genesis.engine.sensors.base_sensor import (
-    RigidSensorMetadataMixin,
+    FieldSpec,
+    RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
-    SharedSensorMetadata,
+    SensorArray,
+    SensorAttachmentInfo,
     func_sensor_link_pose,
 )
-from genesis.engine.sensors.contact_force import ContactFilterMetadataMixin
+from genesis.engine.sensors.contact_force import ContactFilterArrayMixin
 from genesis.engine.sensors.raycaster import RaycastContext
 from genesis.engine.solvers.rigid.data import DynState
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors.options import ContactFilterOptionsMixin
 from genesis.typing import NonNegativeFloat, PositiveFloat, PositiveInt
-from genesis.utils.misc import concat_with_tensor, make_tensor_field
+from genesis.utils.misc import indices_to_mask, qd_to_torch
 from genesis.utils.raycast_qd import RaycastTarget, ray_projection
 from pydantic import BeforeValidator, StrictBool
 
+import eden as en
 from eden.engine._surface import require_members
 from eden.options.entities import DEFAULT_ASSET_DATASET, DEFAULT_ASSET_REGISTRY
 from eden.options.sensors import SensorOptions
@@ -74,18 +79,14 @@ from eden.utils.misc import resolve_local_dir
 require_members(
     __name__,
     {
-        Sensor: (
-            "_update_shared_cache",
-            "_get_return_format",
-            "_get_intermediate_dtype",
-            "_get_cache_dtype",
-            "build",
-            "entity",
-        ),
-        RigidSensorMixin: ("_register_link", "set_pos_offset", "set_quat_offset", "link_idx"),
-        ContactFilterMetadataMixin: ("append_filter",),
+        Sensor: ("entity", "options"),
+        SensorArray: ("_get_field_specs", "_update_cache", "_update_markers", "build", "reset"),
+        RigidSensorMixin: ("set_pos_offset", "set_quat_offset", "link_idx"),
+        RigidSensorArrayMixin: ("build",),
+        ContactFilterArrayMixin: ("build",),
         RaycastContext: ("activate", "collision_target"),
-        RaycastTarget: ("update", "cast"),
+        RaycastTarget: ("update", "func_cast"),
+        PackedInstances: ("trees_root_idx", "trees_leaf_offset", "instances_tree_idx", "instances_leaf_base", "tree"),
     },
 )
 
@@ -107,8 +108,7 @@ SHARPA_DP_TO_ELASTOMER_EULER: tuple[float, float, float] = (90.0, -90.0, 0.0)
 #: Five fingertip names on a Sharpa Wave hand, in thumb-to-pinky order.
 SHARPA_FINGERS: tuple[str, ...] = ("thumb", "index", "middle", "ring", "pinky")
 
-# Maximum overlapping candidate collision geoms tracked per (env, sensor) per step. A single fingertip
-# elastomer overlapping >64 distinct collision geoms at once is implausible.
+# Maximum overlapping candidate collision geoms tracked per (env, sensor) per step.
 _MAX_CAND_GEOMS = 64
 
 # Cached 1-D Gaussian kernels keyed by (kernel_size, sigma, device).
@@ -200,16 +200,24 @@ def blur_deform_map(img_u8: torch.Tensor, kernel_size: int = 9, sigma: float = 1
     img_u8 : torch.Tensor
         Deform map tensor of shape ``(..., H, W)`` and dtype ``torch.uint8`` (or numeric).
     kernel_size : int, optional
-        Odd kernel width in pixels. Default ``9``.
+        Odd positive kernel width in pixels. Default ``9``.
     sigma : float, optional
-        Gaussian standard deviation in pixels. Default ``1.5``.
+        Positive Gaussian standard deviation in pixels. Default ``1.5``.
 
     Returns
     -------
     torch.Tensor
         Blurred ``torch.uint8`` tensor with the same shape as ``img_u8``.
     """
-    if kernel_size <= 1:
+    if img_u8.ndim < 2:
+        raise ValueError(
+            f"blur_deform_map expects a tensor with at least 2 dimensions (..., H, W); got {img_u8.shape}."
+        )
+    if kernel_size < 1 or kernel_size % 2 == 0:
+        raise ValueError(f"blur_deform_map kernel_size must be an odd positive integer; got {kernel_size}.")
+    if not np.isfinite(sigma) or sigma <= 0.0:
+        raise ValueError(f"blur_deform_map sigma must be finite and positive; got {sigma}.")
+    if kernel_size == 1:
         return img_u8.to(torch.uint8)
     orig_shape = img_u8.shape
     h, w = orig_shape[-2], orig_shape[-1]
@@ -279,9 +287,8 @@ def _prepare_map_arrays(
         raise ValueError("Tacmap points and normals must contain only finite values.")
 
     norm_len = np.linalg.norm(nrm, axis=-1)
-    # Match sharpa-tacmap's validity mask: pixels whose origin is non-zero (or any active normal on a
-    # custom grid where a pixel legitimately sits at (0, 0, 0) if all normals are non-zero).
-    # For Sharpa's 240x240 maps, masked border pixels have both P == 0 and N == 0.
+    # Match sharpa-tacmap's validity mask: active pixels carry near-unit outward normals (||n|| > 0.5).
+    # On Sharpa's 240x240 maps, masked border pixels have both P == 0 and N == 0.
     valid = norm_len > 0.5
     if not valid.any():
         raise ValueError(
@@ -299,32 +306,31 @@ def _prepare_map_arrays(
 
 @qd.kernel(fastcache=True)
 def _kernel_tacmap_broadphase(
-    links_idx: qd.types.ndarray(),
-    offsets_pos: qd.types.ndarray(),
-    offsets_quat: qd.types.ndarray(),
+    attachment_info: SensorAttachmentInfo,
     sensor_local_aabb_min: qd.types.ndarray(),
     sensor_local_aabb_max: qd.types.ndarray(),
     sensor_geom_allowed: qd.types.ndarray(),
     geom_aabbs_min: qd.types.ndarray(),
     geom_aabbs_max: qd.types.ndarray(),
+    meshes_is_active: qd.types.ndarray(),
     sensor_cand_geoms: qd.types.ndarray(),
     sensor_n_cand_geoms: qd.types.ndarray(),
+    overflow_flag: qd.types.ndarray(),
     dyn_state: DynState,
     eps: float,
+    has_is_active: qd.template(),
 ):
-    """Per-(env, sensor) AABB broadphase collecting allowed collision geoms overlapping the sensing surface."""
+    """Per-(env, sensor) AABB broadphase collecting active allowed collision geoms overlapping the pad."""
     n_envs = sensor_n_cand_geoms.shape[0]
-    n_sensors = links_idx.shape[0]
+    n_sensors = sensor_n_cand_geoms.shape[1]
     n_geoms = sensor_geom_allowed.shape[1]
     max_cand = sensor_cand_geoms.shape[2]
     slack = qd.Vector([eps, eps, eps], dt=gs.qd_float)
 
     for i_b, i_s in qd.ndrange(n_envs, n_sensors):
-        link_pos, link_quat = func_sensor_link_pose(links_idx[i_s], i_b, dyn_state.links)
-        off_pos = qd.Vector([offsets_pos[i_b, i_s, 0], offsets_pos[i_b, i_s, 1], offsets_pos[i_b, i_s, 2]])
-        off_quat = qd.Vector(
-            [offsets_quat[i_b, i_s, 0], offsets_quat[i_b, i_s, 1], offsets_quat[i_b, i_s, 2], offsets_quat[i_b, i_s, 3]]
-        )
+        link_pos, link_quat = func_sensor_link_pose(attachment_info.links_idx[i_s], i_b, dyn_state.links)
+        off_pos = attachment_info.offsets_pos[i_s, i_b]
+        off_quat = attachment_info.offsets_quat[i_s, i_b]
         s_pos = link_pos + gu.qd_transform_by_quat(off_pos, link_quat)
         s_quat = gu.qd_transform_quat_by_quat(off_quat, link_quat)
 
@@ -341,11 +347,18 @@ def _kernel_tacmap_broadphase(
         count = gs.qd_int(0)
         for i_k in range(n_geoms):
             if sensor_geom_allowed[i_s, i_k] != 0:
-                g_min = geom_aabbs_min[i_b, i_k]
-                g_max = geom_aabbs_max[i_b, i_k]
-                if func_aabb_intersects_aabb(w_min, w_max, g_min, g_max) and count < max_cand:
-                    sensor_cand_geoms[i_b, i_s, count] = i_k
-                    count = count + 1
+                is_active = True
+                if qd.static(has_is_active):
+                    is_active = meshes_is_active[i_k, i_b]
+                if is_active:
+                    g_min = geom_aabbs_min[i_b, i_k]
+                    g_max = geom_aabbs_max[i_b, i_k]
+                    if func_aabb_intersects_aabb(w_min, w_max, g_min, g_max):
+                        if count < max_cand:
+                            sensor_cand_geoms[i_b, i_s, count] = i_k
+                            count = count + 1
+                        else:
+                            overflow_flag[0] = 1
         sensor_n_cand_geoms[i_b, i_s] = count
 
 
@@ -355,9 +368,7 @@ def _kernel_tacmap_cast(
     ray_pixel_col: qd.types.ndarray(),
     ray_starts_local: qd.types.ndarray(),
     ray_dirs_local: qd.types.ndarray(),
-    links_idx: qd.types.ndarray(),
-    offsets_pos: qd.types.ndarray(),
-    offsets_quat: qd.types.ndarray(),
+    attachment_info: SensorAttachmentInfo,
     sensor_max_distance: qd.types.ndarray(),
     sensor_back_distance: qd.types.ndarray(),
     sensor_cpd_eps: qd.types.ndarray(),
@@ -374,7 +385,8 @@ def _kernel_tacmap_cast(
     1. Reject pixels whose world ray origin lies outside ``i_k``'s world AABB.
     2. Cast forward ray ``(O, U)`` in ``i_k``'s local frame against ``i_k``'s bottom-level BVH up to ``max_distance``.
     3. On a hit at ``t1``, cast reverse ray ``(O + (t1 - backoff) * U, -U)`` against the *same* geom's BVH up to
-       ``back_distance``. A reverse hit confirms ``O`` lies inside the closed geom and records ``t1``.
+       ``back_distance``. A reverse hit strictly behind ``O`` (``t_back >= (t1 - backoff) - eps``) confirms ``O`` lies
+       inside the closed geom and records ``t1``.
     4. Keep the maximum verified depth across all overlapping candidate geoms.
     """
     n_rays = ray_starts_local.shape[0]
@@ -390,16 +402,9 @@ def _kernel_tacmap_cast(
 
         max_depth = gs.qd_float(0.0)
         if n_cand > 0:
-            link_pos, link_quat = func_sensor_link_pose(links_idx[i_s], i_b, dyn_state.links)
-            off_pos = qd.Vector([offsets_pos[i_b, i_s, 0], offsets_pos[i_b, i_s, 1], offsets_pos[i_b, i_s, 2]])
-            off_quat = qd.Vector(
-                [
-                    offsets_quat[i_b, i_s, 0],
-                    offsets_quat[i_b, i_s, 1],
-                    offsets_quat[i_b, i_s, 2],
-                    offsets_quat[i_b, i_s, 3],
-                ]
-            )
+            link_pos, link_quat = func_sensor_link_pose(attachment_info.links_idx[i_s], i_b, dyn_state.links)
+            off_pos = attachment_info.offsets_pos[i_s, i_b]
+            off_quat = attachment_info.offsets_quat[i_s, i_b]
             s_pos = link_pos + gu.qd_transform_by_quat(off_pos, link_quat)
             s_quat = gu.qd_transform_quat_by_quat(off_quat, link_quat)
 
@@ -414,8 +419,8 @@ def _kernel_tacmap_cast(
 
             for i_c in range(n_cand):
                 i_k = sensor_cand_geoms[i_b, i_s, i_c]
-                g_min = target.tree_state.leaves.aabbs_min[i_b, i_k]
-                g_max = target.tree_state.leaves.aabbs_max[i_b, i_k]
+                g_min = target.bvh_state.leaves.aabbs_min[i_b, i_k]
+                g_max = target.bvh_state.leaves.aabbs_max[i_b, i_k]
                 # A ray starting outside a closed geom's world AABB cannot start inside that geom.
                 in_box = (
                     ray_start[0] >= g_min[0] - eps
@@ -434,7 +439,7 @@ def _kernel_tacmap_cast(
                         u_local = gu.qd_inv_transform_by_quat(ray_dir, g_quat)
                         axes_fwd, shear_fwd, is_valid_fwd = ray_projection(u_local, eps)
                         if is_valid_fwd:
-                            i_root = target.meshes.trees_root[i_tree]
+                            i_node_root = target.meshes.trees_root_idx[i_tree]
                             leaf_offset = target.meshes.trees_leaf_offset[i_tree]
                             leaf_base = target.meshes.instances_leaf_base[i_k]
                             query_fwd = target.ray_query.inner.Query(
@@ -443,7 +448,7 @@ def _kernel_tacmap_cast(
                             t1 = func_bvh_traverse(
                                 i_b,
                                 i_p,
-                                i_root=i_root,
+                                i_node_root=i_node_root,
                                 leaf_offset=leaf_offset,
                                 leaf_base=leaf_base,
                                 query=query_fwd,
@@ -453,7 +458,8 @@ def _kernel_tacmap_cast(
                             )
                             if t1 > eps and t1 < max_dist and t1 > max_depth:
                                 backoff = qd.min(cpd_eps, gs.qd_float(0.5) * t1)
-                                q_local = o_local + (t1 - backoff) * u_local
+                                dist_to_origin = t1 - backoff
+                                q_local = o_local + dist_to_origin * u_local
                                 u_rev = -u_local
                                 axes_rev, shear_rev, is_valid_rev = ray_projection(u_rev, eps)
                                 if is_valid_rev:
@@ -463,7 +469,7 @@ def _kernel_tacmap_cast(
                                     t_back = func_bvh_traverse(
                                         i_b,
                                         i_p,
-                                        i_root=i_root,
+                                        i_node_root=i_node_root,
                                         leaf_offset=leaf_offset,
                                         leaf_base=leaf_base,
                                         query=query_rev,
@@ -471,13 +477,14 @@ def _kernel_tacmap_cast(
                                         tree=target.meshes.tree,
                                         visitor=target.ray_query.inner,
                                     )
-                                    if t_back < back_dist:
+                                    # Reverse hit must lie behind O (not between q_local and O).
+                                    if t_back >= dist_to_origin - eps and t_back < back_dist:
                                         max_depth = t1
 
         depth_out[i_b, out_col] = max_depth
 
 
-# ==================================== Options, metadata & sensor ====================================
+# ==================================== Options, array & sensor ====================================
 
 
 class Tacmap(ContactFilterOptionsMixin["TacmapSensor"]):
@@ -495,48 +502,48 @@ class Tacmap(ContactFilterOptionsMixin["TacmapSensor"]):
     batched; ``(B, history_length, H, W)`` when ``history_length > 0``). Use
     :meth:`TacmapSensor.read_depth` for pre-quantization penetration depth in meters.
 
-    Parameters
+    Attributes
     ----------
-    preset : {'4F', 'TH'} or None, optional
+    preset : {'4F', 'TH'} or None
         Named Sharpa Wave 240x240 fingertip map preset (``'4F'`` for index/middle/ring/pinky,
         ``'TH'`` for thumb). Mutually exclusive with ``points_path``/``points``.
-    map_dir : str or None, optional
+    map_dir : str or None
         Local directory containing Sharpa's ``tactileSensor_map_*.npy`` files when using ``preset``.
         When ``None``, ``preset`` files are fetched from ``registry``/``dataset`` on Hugging Face.
-    points_path : str or None, optional
+    points_path : str or None
         Path to a ``(H, W, 3)`` ``.npy`` file of pixel surface origins in the attached link's frame.
-    normals_path : str or None, optional
+    normals_path : str or None
         Path to a ``(H, W, 3)`` ``.npy`` file of outward unit surface normals.
-    points : array-like or None, optional
+    points : array-like or None
         Inline ``(H, W, 3)`` grid of pixel surface origins (meters by default).
-    normals : array-like or None, optional
+    normals : array-like or None
         Inline ``(H, W, 3)`` grid of outward unit surface normals.
-    map_units : {'mm', 'm'} or None, optional
+    map_units : {'mm', 'm'} or None
         Units of pixel origin coordinates. ``None`` defaults to ``'mm'`` for ``preset`` and
         ``points_path`` (Sharpa's convention), and ``'m'`` for inline ``points``.
-    max_distance : float, optional
+    max_distance : float
         Maximum inward ray distance in meters. Default ``0.015`` (15 mm).
-    back_distance : float, optional
+    back_distance : float
         Maximum reverse-ray distance in meters for the two-pass inside test. Default ``0.5``.
-    cpd_eps : float, optional
+    cpd_eps : float
         Backoff in meters before the forward hit for the reverse ray (clamped to ``0.5 * t1`` for
         very shallow penetrations). Default ``1e-4`` (0.1 mm).
-    blur : bool, optional
+    blur : bool
         Whether to apply Sharpa's separable Gaussian blur after quantization. Default ``True``.
-    blur_kernel_size : int, optional
+    blur_kernel_size : int
         Odd Gaussian blur kernel width in pixels. Default ``9``.
-    blur_sigma : float, optional
+    blur_sigma : float
         Gaussian blur standard deviation in pixels. Default ``1.5``.
-    depth_noise : float, optional
+    depth_noise : float
         Additive Gaussian depth noise standard deviation in meters applied to valid pixels on the
         measured branch before quantization and blur. ``read_ground_truth()`` omits this noise.
         Default ``0.0``.
-    exclude_self_link : bool, optional
+    exclude_self_link : bool
         Exclude collision geoms belonging to the attached link from ray intersection so rays
         starting on the elastomer surface do not hit the elastomer itself. Default ``True``.
-    registry : str, optional
+    registry : str
         Hugging Face registry for ``preset`` fetches when ``map_dir`` is ``None``.
-    dataset : str, optional
+    dataset : str
         Hugging Face dataset for ``preset`` fetches when ``map_dir`` is ``None``.
     """
 
@@ -649,195 +656,137 @@ class _TacmapSensorEntry:
     valid_mask: torch.Tensor  # (H, W) bool
 
 
-@dataclass
-class TacmapSensorMetadata(ContactFilterMetadataMixin, RigidSensorMetadataMixin, SharedSensorMetadata):
-    """Per-class GPU state shared across all :class:`TacmapSensor` instances in a scene."""
+class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorArray[Tacmap, torch.Tensor]):
+    """Batched GPU array of all :class:`TacmapSensor` instances in a scene.
 
-    total_valid_rays: int = 0
-    total_pixels: int = 0
-
-    ray_starts_local: torch.Tensor = make_tensor_field((0, 3))
-    ray_dirs_local: torch.Tensor = make_tensor_field((0, 3))
-    ray_sensor_idx: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    ray_pixel_col: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-
-    sensor_local_aabb_min: torch.Tensor = make_tensor_field((0, 3))
-    sensor_local_aabb_max: torch.Tensor = make_tensor_field((0, 3))
-    sensor_max_distance: torch.Tensor = make_tensor_field((0,))
-    sensor_back_distance: torch.Tensor = make_tensor_field((0,))
-    sensor_cpd_eps: torch.Tensor = make_tensor_field((0,))
-    sensor_exclude_self_link: list[bool] = field(default_factory=list)
-    entries: list[_TacmapSensorEntry] = field(default_factory=list)
-    # Groups of sensors sharing identical (H, W, blur, blur_kernel_size, blur_sigma) and contiguous cache spans,
-    # built once after the last sensor builds so multi-finger hands blur in a single batched F.conv2d call.
-    blur_groups: list[tuple[int, int, int, int, bool, int, float, bool]] = field(default_factory=list)
-    has_any_noise: bool = False
-
-    # Allocated at the last sensor's build(), once n_sensors and n_geoms are final.
-    sensor_geom_allowed: torch.Tensor = make_tensor_field((0, 0), dtype_factory=lambda: gs.tc_int)
-    sensor_cand_geoms: torch.Tensor = make_tensor_field((0, 0, 0), dtype_factory=lambda: gs.tc_int)
-    sensor_n_cand_geoms: torch.Tensor = make_tensor_field((0, 0), dtype_factory=lambda: gs.tc_int)
-    depth_buf: torch.Tensor = make_tensor_field((0, 0))
-
-
-class TacmapSensor(
-    RigidSensorMixin[TacmapSensorMetadata], Sensor[Tacmap, RaycastContext, TacmapSensorMetadata, torch.Tensor]
-):
-    """GPU-batched vision-based tactile deformation map sensor.
-
-    Subclasses :class:`~genesis.engine.sensors.base_sensor.Sensor` directly (rather than
-    ``SimpleSensor``) so 240x240 image caches stay compact ``uint8`` tensors without per-pixel
+    Subclasses :class:`~genesis.engine.sensors.base_sensor.SensorArray` directly (rather than
+    ``SimpleSensorArray``) so 240x240 image caches stay compact ``uint8`` tensors without per-pixel
     float32 noise/bias/random-walk metadata buffers, while still supporting ``delay``, ``jitter``,
     ``history_length``, ``read()``, ``read_ground_truth()``, and :meth:`read_depth`.
     """
 
-    uses_ring_pipeline: ClassVar[bool] = True
+    def _get_field_specs(self, sensor: "TacmapSensor") -> FieldSpec:
+        return FieldSpec(sensor.map_shape, dtype=torch.uint8, elem_ndim=0)
 
-    def __init__(self, options: Tacmap):
-        # `_get_return_format` runs inside `super().__init__`, so resolve the map geometry first.
-        points_m, normals_unit, valid_mask = options.load_map()
-        self._map_shape: tuple[int, int] = (int(points_m.shape[0]), int(points_m.shape[1]))
-        self._points_valid_np: np.ndarray = np.ascontiguousarray(points_m[valid_mask], dtype=np.float32)
-        self._dirs_valid_np: np.ndarray = np.ascontiguousarray(-normals_unit[valid_mask], dtype=np.float32)
-        self._valid_mask_np: np.ndarray = np.ascontiguousarray(valid_mask, dtype=bool)
-        self._valid_pixel_flat_np: np.ndarray = np.flatnonzero(valid_mask.reshape(-1)).astype(np.int32)
-        super().__init__(options)
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
 
-    def _get_return_format(self) -> tuple[int, int]:
-        return self._map_shape
-
-    @classmethod
-    def _get_intermediate_dtype(cls) -> torch.dtype:
-        return torch.uint8
-
-    @classmethod
-    def _get_cache_dtype(cls) -> torch.dtype:
-        return torch.uint8
-
-    @gs.assert_unbuilt
-    def build(self) -> None:
-        super().build()
-
-        self._shared_context.activate()
-        if self._shared_context.collision_target is None:
+        self._context: RaycastContext = self._manager.get_context(RaycastContext)
+        self._context.activate()
+        target = self._context.collision_target
+        if target is None or not isinstance(target, RaycastTarget):
             gs.raise_exception(
                 "TacmapSensor has no collision geometry to sense: the scene's rigid_solver has no collision meshes."
             )
 
-        sm = self._shared_metadata
-        solver = sm.solver
+        B = self.n_envs_
+        n_sensors = self.n_sensors
+        layout = self._intermediate_layouts[0]
 
-        # Resolve counterpart link filter selectors (e.g. from Eden's SensorOptions.filter_link_names).
-        with gs.indices.scope(solver):
-            if self.entity is not None:
-                with gs.indices.scope(self.entity):
-                    filtered_links_idx = tuple(
-                        dict.fromkeys(
-                            link.idx for selector in self._options.filter_link_idx for link in selector.resolve()
-                        )
-                    )
-            else:
-                filtered_links_idx = tuple(
-                    dict.fromkeys(link.idx for selector in self._options.filter_link_idx for link in selector.resolve())
+        ray_starts_list: list[torch.Tensor] = []
+        ray_dirs_list: list[torch.Tensor] = []
+        ray_sensor_list: list[torch.Tensor] = []
+        ray_col_list: list[torch.Tensor] = []
+        aabb_min_list: list[torch.Tensor] = []
+        aabb_max_list: list[torch.Tensor] = []
+        self._entries: list[_TacmapSensorEntry] = []
+
+        for i_s, sensor in enumerate(self._sensors):
+            h, w = sensor.map_shape
+            sl = layout.sensor_slices[i_s]
+            assert sl is not None
+            cache_offset = sl.start
+            n_valid = int(sensor._points_valid_np.shape[0])
+
+            ray_starts_t = torch.tensor(sensor._points_valid_np, dtype=gs.tc_float, device=gs.device)
+            ray_dirs_t = torch.tensor(sensor._dirs_valid_np, dtype=gs.tc_float, device=gs.device)
+            ray_sensor_t = torch.full((n_valid,), i_s, dtype=gs.tc_int, device=gs.device)
+            ray_col_t = torch.tensor(sensor._valid_pixel_flat_np + cache_offset, dtype=gs.tc_int, device=gs.device)
+
+            ray_starts_list.append(ray_starts_t)
+            ray_dirs_list.append(ray_dirs_t)
+            ray_sensor_list.append(ray_sensor_t)
+            ray_col_list.append(ray_col_t)
+            aabb_min_list.append(ray_starts_t.min(dim=0).values)
+            aabb_max_list.append(ray_starts_t.max(dim=0).values)
+
+            opts = sensor.options
+            self._entries.append(
+                _TacmapSensorEntry(
+                    height=h,
+                    width=w,
+                    cache_offset=cache_offset,
+                    blur=bool(opts.blur),
+                    blur_kernel_size=int(opts.blur_kernel_size),
+                    blur_sigma=float(opts.blur_sigma),
+                    depth_noise=float(opts.depth_noise),
+                    valid_mask=torch.tensor(sensor._valid_mask_np, dtype=torch.bool, device=gs.device),
                 )
-        sm.append_filter(filtered_links_idx)
-
-        n_valid = int(self._points_valid_np.shape[0])
-        h, w = self._map_shape
-        n_pixels = h * w
-        cache_offset = sm.total_pixels
-
-        ray_starts_t = torch.tensor(self._points_valid_np, dtype=gs.tc_float, device=gs.device)
-        ray_dirs_t = torch.tensor(self._dirs_valid_np, dtype=gs.tc_float, device=gs.device)
-        ray_sensor_t = torch.full((n_valid,), self._idx, dtype=gs.tc_int, device=gs.device)
-        ray_col_t = torch.tensor(self._valid_pixel_flat_np + cache_offset, dtype=gs.tc_int, device=gs.device)
-
-        sm.ray_starts_local = torch.cat([sm.ray_starts_local, ray_starts_t], dim=0)
-        sm.ray_dirs_local = torch.cat([sm.ray_dirs_local, ray_dirs_t], dim=0)
-        sm.ray_sensor_idx = torch.cat([sm.ray_sensor_idx, ray_sensor_t], dim=0)
-        sm.ray_pixel_col = torch.cat([sm.ray_pixel_col, ray_col_t], dim=0)
-        sm.total_valid_rays += n_valid
-        sm.total_pixels += n_pixels
-
-        aabb_min = ray_starts_t.min(dim=0).values
-        aabb_max = ray_starts_t.max(dim=0).values
-        sm.sensor_local_aabb_min = concat_with_tensor(sm.sensor_local_aabb_min, aabb_min, expand=(1, 3), dim=0)
-        sm.sensor_local_aabb_max = concat_with_tensor(sm.sensor_local_aabb_max, aabb_max, expand=(1, 3), dim=0)
-        sm.sensor_max_distance = concat_with_tensor(sm.sensor_max_distance, float(self._options.max_distance))
-        sm.sensor_back_distance = concat_with_tensor(sm.sensor_back_distance, float(self._options.back_distance))
-        sm.sensor_cpd_eps = concat_with_tensor(sm.sensor_cpd_eps, float(self._options.cpd_eps))
-        sm.sensor_exclude_self_link.append(bool(self._options.exclude_self_link))
-
-        noise_std = float(self._options.depth_noise)
-        if noise_std > 0.0:
-            sm.has_any_noise = True
-        sm.entries.append(
-            _TacmapSensorEntry(
-                height=h,
-                width=w,
-                cache_offset=cache_offset,
-                blur=bool(self._options.blur),
-                blur_kernel_size=int(self._options.blur_kernel_size),
-                blur_sigma=float(self._options.blur_sigma),
-                depth_noise=noise_std,
-                valid_mask=torch.tensor(self._valid_mask_np, dtype=torch.bool, device=gs.device),
             )
+            # Free temporary NumPy staging buffers now that GPU arrays hold the map.
+            sensor._points_valid_np = np.empty((0, 3), dtype=np.float32)
+            sensor._dirs_valid_np = np.empty((0, 3), dtype=np.float32)
+            sensor._valid_pixel_flat_np = np.empty((0,), dtype=np.int32)
+
+        self._ray_starts_local = torch.cat(ray_starts_list, dim=0)
+        self._ray_dirs_local = torch.cat(ray_dirs_list, dim=0)
+        self._ray_sensor_idx = torch.cat(ray_sensor_list, dim=0)
+        self._ray_pixel_col = torch.cat(ray_col_list, dim=0)
+
+        self._sensor_local_aabb_min = torch.stack(aabb_min_list, dim=0)
+        self._sensor_local_aabb_max = torch.stack(aabb_max_list, dim=0)
+        self._sensor_max_distance = torch.tensor(
+            [float(s.options.max_distance) for s in self._sensors], dtype=gs.tc_float, device=gs.device
+        )
+        self._sensor_back_distance = torch.tensor(
+            [float(s.options.back_distance) for s in self._sensors], dtype=gs.tc_float, device=gs.device
+        )
+        self._sensor_cpd_eps = torch.tensor(
+            [float(s.options.cpd_eps) for s in self._sensors], dtype=gs.tc_float, device=gs.device
         )
 
-        # Free temporary NumPy arrays now that GPU metadata holds the map.
-        self._points_valid_np = np.empty((0, 3), dtype=np.float32)
-        self._dirs_valid_np = np.empty((0, 3), dtype=np.float32)
-        self._valid_pixel_flat_np = np.empty((0,), dtype=np.int32)
-
-        # Finalize shared per-class buffers when the last TacmapSensor finishes building.
-        n_sensors = len(self._manager._sensors_by_type[type(self)])
-        if self._idx == n_sensors - 1:
-            self._finalize_shared_metadata(n_sensors)
-
-    def _finalize_shared_metadata(self, n_sensors: int) -> None:
-        sm = self._shared_metadata
-        solver = sm.solver
-        B = self._manager.n_envs_
-        target = self._shared_context.collision_target
+        # Build allowed-geom matrix using each collision mesh's own SegmentationKeys link identity.
         n_geoms = len(target.meshes_seg_keys)
-
-        geom_link_idx = solver.dyn_info.geoms.link_idx.to_numpy()
         trees_idx = target.meshes.instances_tree_idx.to_numpy()
-        sensor_links = sm.links_idx.detach().cpu().numpy()
-        filter_table = sm.filter_links_idx.detach().cpu().numpy()
+        sensor_links = self.links_idx.detach().cpu().numpy()
+        filter_table = self.filter_info.filter_links_idx.to_numpy()
 
         allowed = np.zeros((n_sensors, n_geoms), dtype=np.int32)
-        for i_s in range(n_sensors):
+        for i_s, sensor in enumerate(self._sensors):
             own_link = int(sensor_links[i_s])
             filtered = {int(v) for v in filter_table[i_s] if int(v) >= 0}
-            exclude_self = sm.sensor_exclude_self_link[i_s] and own_link >= 0
+            exclude_self = bool(sensor.options.exclude_self_link) and own_link >= 0
             for i_k in range(n_geoms):
-                if int(trees_idx[i_k]) < 0:
+                seg_key = target.meshes_seg_keys[i_k]
+                if seg_key is None or int(trees_idx[i_k]) < 0:
                     continue
-                g_link = int(geom_link_idx[i_k])
+                g_link = seg_key.link.link if isinstance(seg_key.link, LinkKey) else int(seg_key.link)
                 if exclude_self and g_link == own_link:
                     continue
                 if g_link in filtered:
                     continue
                 allowed[i_s, i_k] = 1
 
-        sm.sensor_geom_allowed = torch.tensor(allowed, dtype=gs.tc_int, device=gs.device)
-        sm.sensor_cand_geoms = torch.zeros((B, n_sensors, _MAX_CAND_GEOMS), dtype=gs.tc_int, device=gs.device)
-        sm.sensor_n_cand_geoms = torch.zeros((B, n_sensors), dtype=gs.tc_int, device=gs.device)
-        sm.depth_buf = torch.zeros((B, sm.total_pixels), dtype=gs.tc_float, device=gs.device)
+        max_cand = max(1, min(_MAX_CAND_GEOMS, n_geoms))
+        self._sensor_geom_allowed = torch.tensor(allowed, dtype=gs.tc_int, device=gs.device)
+        self._sensor_cand_geoms = torch.zeros((B, n_sensors, max_cand), dtype=gs.tc_int, device=gs.device)
+        self._sensor_n_cand_geoms = torch.zeros((B, n_sensors), dtype=gs.tc_int, device=gs.device)
+        self._overflow_flag = torch.zeros((1,), dtype=gs.tc_int, device=gs.device)
+        self._warned_overflow = False
+        self._depth_buf = torch.zeros((B, layout.total_count), dtype=gs.tc_float, device=gs.device)
 
         # Merge contiguous sensors with identical (H, W, blur, ks, sigma, has_noise=False) into single batched ops.
         groups: list[tuple[int, int, int, int, bool, int, float, bool]] = []
         i = 0
         while i < n_sensors:
-            e = sm.entries[i]
+            e = self._entries[i]
             if e.depth_noise > 0.0:
                 groups.append((i, i + 1, e.height, e.width, e.blur, e.blur_kernel_size, e.blur_sigma, True))
                 i += 1
                 continue
             j = i + 1
             while j < n_sensors:
-                ej = sm.entries[j]
+                ej = self._entries[j]
                 if (
                     ej.depth_noise == 0.0
                     and ej.height == e.height
@@ -851,89 +800,181 @@ class TacmapSensor(
                     break
             groups.append((i, j, e.height, e.width, e.blur, e.blur_kernel_size, e.blur_sigma, False))
             i = j
-        sm.blur_groups = groups
+        self.blur_groups = groups
 
-    @classmethod
-    def reset(cls, shared_metadata: TacmapSensorMetadata, shared_ground_truth_cache: torch.Tensor, envs_idx) -> None:
-        super().reset(shared_metadata, shared_ground_truth_cache, envs_idx)
-        if shared_metadata.depth_buf.numel() > 0:
-            shared_metadata.depth_buf[envs_idx] = 0.0
+    def reset(self, envs_idx=None) -> None:
+        """Clear cached deformation maps and raw penetration depth for ``envs_idx``."""
+        super().reset(envs_idx)
+        if self._depth_buf.numel() > 0:
+            self._depth_buf[indices_to_mask(envs_idx)] = 0.0
 
-    @classmethod
-    def _update_shared_cache(
-        cls,
-        shared_context: RaycastContext,
-        shared_metadata: TacmapSensorMetadata,
-        current_ground_truth_data_T: torch.Tensor,
-        ground_truth_data_timeline,
-        measured_data_timeline,
-        intermediate_cache: torch.Tensor,
-    ) -> None:
-        sm = shared_metadata
-        target = shared_context.collision_target
-        dyn_state = sm.solver.dyn_state
-        B = intermediate_cache.shape[0]
+    def _update_cache(self) -> None:
+        target = self._context.collision_target
+        assert isinstance(target, RaycastTarget)
+        dyn_state = self.solver.dyn_state
+        B = self.n_envs_
 
         _kernel_tacmap_broadphase(
-            sm.links_idx,
-            sm.offsets_pos,
-            sm.offsets_quat,
-            sm.sensor_local_aabb_min,
-            sm.sensor_local_aabb_max,
-            sm.sensor_geom_allowed,
-            target.tree_state.leaves.aabbs_min,
-            target.tree_state.leaves.aabbs_max,
-            sm.sensor_cand_geoms,
-            sm.sensor_n_cand_geoms,
+            self.attachment_info,
+            self._sensor_local_aabb_min,
+            self._sensor_local_aabb_max,
+            self._sensor_geom_allowed,
+            target.bvh_state.leaves.aabbs_min,
+            target.bvh_state.leaves.aabbs_max,
+            target.meshes_is_active,
+            self._sensor_cand_geoms,
+            self._sensor_n_cand_geoms,
+            self._overflow_flag,
             dyn_state,
             eps=gs.EPS,
+            has_is_active=target.has_is_active,
         )
+        if not self._warned_overflow and int(self._overflow_flag[0].item()) != 0:
+            self._warned_overflow = True
+            en.logger.warning(
+                f"TacmapSensor exceeded {_MAX_CAND_GEOMS} overlapping candidate collision geoms for one sensor; "
+                "additional overlapping geoms in that step were ignored. Use filter_link_names to exclude static "
+                "background or non-contactable links."
+            )
+
         _kernel_tacmap_cast(
-            sm.ray_sensor_idx,
-            sm.ray_pixel_col,
-            sm.ray_starts_local,
-            sm.ray_dirs_local,
-            sm.links_idx,
-            sm.offsets_pos,
-            sm.offsets_quat,
-            sm.sensor_max_distance,
-            sm.sensor_back_distance,
-            sm.sensor_cpd_eps,
-            sm.sensor_cand_geoms,
-            sm.sensor_n_cand_geoms,
-            sm.depth_buf,
+            self._ray_sensor_idx,
+            self._ray_pixel_col,
+            self._ray_starts_local,
+            self._ray_dirs_local,
+            self.attachment_info,
+            self._sensor_max_distance,
+            self._sensor_back_distance,
+            self._sensor_cpd_eps,
+            self._sensor_cand_geoms,
+            self._sensor_n_cand_geoms,
+            self._depth_buf,
             dyn_state,
             target,
             eps=gs.EPS,
         )
 
-        # Quantize and blur per batched sensor group, writing GT and measured caches.
-        for i_start, i_end, h, w, do_blur, ks, sigma, has_noise in sm.blur_groups:
-            col_start = sm.entries[i_start].cache_offset
+        gt_cache = self._ground_truth_cache
+        int_cache = self._intermediate_cache
+        assert isinstance(gt_cache, torch.Tensor) and isinstance(int_cache, torch.Tensor)
+
+        for i_start, i_end, h, w, do_blur, ks, sigma, has_noise in self.blur_groups:
+            col_start = self._entries[i_start].cache_offset
             n_grp = i_end - i_start
             col_end = col_start + n_grp * h * w
-            depth_grp = sm.depth_buf[:, col_start:col_end].view(B, n_grp, h, w)
+            depth_grp = self._depth_buf[:, col_start:col_end].view(B, n_grp, h, w)
 
             gt_u8 = deform_quantize(depth_grp)
             if do_blur:
                 gt_u8 = blur_deform_map(gt_u8, kernel_size=ks, sigma=sigma)
             gt_flat = gt_u8.reshape(B, -1)
-            current_ground_truth_data_T[col_start:col_end, :].copy_(gt_flat.T)
+            gt_cache[:, col_start:col_end].copy_(gt_flat)
 
             if has_noise:
-                entry = sm.entries[i_start]
+                entry = self._entries[i_start]
                 noisy = depth_grp + torch.randn_like(depth_grp) * entry.depth_noise
                 noisy = noisy.clamp(min=0.0) * entry.valid_mask.view(1, 1, h, w)
                 meas_u8 = deform_quantize(noisy)
                 if do_blur:
                     meas_u8 = blur_deform_map(meas_u8, kernel_size=ks, sigma=sigma)
-                intermediate_cache[:, col_start:col_end].copy_(meas_u8.reshape(B, -1))
+                int_cache[:, col_start:col_end].copy_(meas_u8.reshape(B, -1))
             else:
-                intermediate_cache[:, col_start:col_end].copy_(gt_flat)
+                int_cache[:, col_start:col_end].copy_(gt_flat)
+
+        self._ground_truth_timeline.at(0, copy=False).copy_(gt_cache)
+        self._measured_timeline.at(0, copy=False).copy_(int_cache)
+
+    def read_depth(self, sensor_idx: int, envs_idx=None) -> torch.Tensor:
+        """Read the latest pre-quantization penetration depth map (meters) for one sensor.
+
+        Always returns the current simulation step's noiseless, undelayed penetration depth
+        (independent of ``delay``, ``jitter``, ``history_length``, and ``depth_noise``).
+
+        Parameters
+        ----------
+        sensor_idx : int
+            Local index of the sensor inside this array.
+        envs_idx : array-like or None, optional
+            Environments to read. ``None`` reads all environments.
+
+        Returns
+        -------
+        torch.Tensor
+            Float tensor of shape ``(B, H, W)`` (or ``(H, W)`` when unbatched), cloned so callers
+            may mutate it freely.
+        """
+        envs = self._sanitize_envs_idx(envs_idx)
+        entry = self._entries[sensor_idx]
+        col_start = entry.cache_offset
+        col_end = col_start + entry.height * entry.width
+        depth = self._depth_buf[envs, col_start:col_end].reshape(len(envs), entry.height, entry.width)
+        if self.n_envs == 0:
+            depth = depth[0]
+        return depth.clone()
+
+    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Points, ...]:
+        """Render a debug sphere at each ``draw_debug=True`` sensing pad whose color/size tracks contact."""
+        debug_idx = self._debug_sensors_idx
+        env_sel = slice(None) if envs_idx is None else envs_idx
+        B = self.n_envs_
+        offsets_pos_all = qd_to_torch(self.attachment_info.offsets_pos, transpose=True)
+        offsets_quat_all = qd_to_torch(self.attachment_info.offsets_quat, transpose=True)
+
+        out: list[Points] = []
+        for k, i_s in enumerate(debug_idx):
+            sensor = self._sensors[i_s]
+            if sensor.link_idx >= 0:
+                link_pos = self.solver.get_links_pos(links_idx=[sensor.link_idx]).reshape(B, 3)
+                link_quat = self.solver.get_links_quat(links_idx=[sensor.link_idx]).reshape(B, 4)
+            else:
+                link_pos = torch.zeros((B, 3), dtype=gs.tc_float, device=gs.device)
+                link_quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]], dtype=gs.tc_float, device=gs.device).expand(B, 4)
+            off_pos = offsets_pos_all[:, i_s, :]
+            off_quat = offsets_quat_all[:, i_s, :]
+            center_local = 0.5 * (self._sensor_local_aabb_min[i_s] + self._sensor_local_aabb_max[i_s])
+            s_pos = link_pos + gu.transform_by_quat(off_pos + gu.transform_by_quat(center_local, off_quat), link_quat)
+            reading = sensor.read(envs_idx)
+            if sensor.options.history_length > 0:
+                reading = reading[..., -1, :, :]
+            peak = float(reading.max()) / 255.0
+            pos = markers[k].pos if k < len(markers) else torch.zeros((B, 1, 3), dtype=gs.tc_float, device=gs.device)
+            pos[env_sel] = s_pos[env_sel, None, :]
+            color = (0.1 + 0.9 * peak, 0.9 - 0.6 * peak, 0.2, 0.7)
+            out.append(
+                Points(
+                    pos,
+                    0.005 + 0.005 * peak,
+                    color,
+                    is_active=torch.ones((B, 1), dtype=gs.tc_bool, device=gs.device),
+                    invalidated_by={self.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                )
+            )
+        return tuple(out)
+
+
+class TacmapSensor(RigidSensorMixin, Sensor[Tacmap, TacmapSensorArray]):
+    """Per-sensor handle for a GPU-batched Sharpa Tacmap vision-based tactile sensor."""
+
+    def __init__(self, options: Tacmap):
+        points_m, normals_unit, valid_mask = options.load_map()
+        self.map_shape: tuple[int, int] = (int(points_m.shape[0]), int(points_m.shape[1]))
+        self._points_valid_np: np.ndarray = np.ascontiguousarray(points_m[valid_mask], dtype=np.float32)
+        self._dirs_valid_np: np.ndarray = np.ascontiguousarray(-normals_unit[valid_mask], dtype=np.float32)
+        self._valid_mask_np: np.ndarray = np.ascontiguousarray(valid_mask, dtype=bool)
+        self._valid_pixel_flat_np: np.ndarray = np.flatnonzero(valid_mask.reshape(-1)).astype(np.int32)
+        super().__init__(options)
 
     @gs.assert_built
     def read_depth(self, envs_idx=None) -> torch.Tensor:
         """Read the latest pre-quantization penetration depth map in meters.
+
+        Always returns the current simulation step's noiseless, undelayed penetration depth
+        (independent of ``delay``, ``jitter``, ``history_length``, and ``depth_noise``).
+
+        Parameters
+        ----------
+        envs_idx : array-like or None, optional
+            Environments to read. ``None`` reads all environments.
 
         Returns
         -------
@@ -941,54 +982,12 @@ class TacmapSensor(
             Float tensor of shape ``(B, H, W)`` (or ``(H, W)`` when unbatched), cloned from the
             internal depth buffer so callers may mutate it freely.
         """
-        envs = self._sanitize_envs_idx(envs_idx)
-        entry = self._shared_metadata.entries[self._idx]
-        col_start = entry.cache_offset
-        col_end = col_start + entry.height * entry.width
-        depth = self._shared_metadata.depth_buf[envs, col_start:col_end].reshape(len(envs), entry.height, entry.width)
-        if self._manager.n_envs == 0:
-            depth = depth[0]
-        return depth.clone()
+        return self._array.read_depth(self._idx_local, envs_idx)
 
     @property
     def valid_mask(self) -> np.ndarray:
         """Boolean ``(H, W)`` mask of active pixels on the sensing surface."""
         return self._valid_mask_np.copy()
-
-    def _update_markers(self, markers: tuple, envs_idx: torch.Tensor | None) -> tuple:
-        from genesis.engine.render_context import Points
-
-        sm = self._shared_metadata
-        B = self._manager.n_envs_
-        rows = 0 if envs_idx is None else envs_idx
-        link_pos = (
-            sm.solver.get_links_pos(links_idx=[self.link_idx]).reshape(B, 3)
-            if self.link_idx >= 0
-            else torch.zeros((B, 3), dtype=gs.tc_float, device=gs.device)
-        )
-        link_quat = (
-            sm.solver.get_links_quat(links_idx=[self.link_idx]).reshape(B, 4)
-            if self.link_idx >= 0
-            else torch.tensor([[1.0, 0.0, 0.0, 0.0]], dtype=gs.tc_float, device=gs.device).expand(B, 4)
-        )
-        off_pos = sm.offsets_pos[:, self._idx, :]
-        center_local = 0.5 * (sm.sensor_local_aabb_min[self._idx] + sm.sensor_local_aabb_max[self._idx])
-        s_pos = link_pos + gu.transform_by_quat(
-            off_pos + gu.transform_by_quat(center_local, sm.offsets_quat[:, self._idx, :]), link_quat
-        )
-        peak = float(self.read(envs_idx).max()) / 255.0
-        pos = markers[0].pos if markers else torch.zeros((B, 1, 3), dtype=gs.tc_float, device=gs.device)
-        pos[rows] = s_pos[rows, None, :]
-        color = (0.1 + 0.9 * peak, 0.9 - 0.6 * peak, 0.2, 0.7)
-        return (
-            Points(
-                pos,
-                0.005 + 0.005 * peak,
-                color,
-                is_active=torch.ones((B, 1), dtype=gs.tc_bool, device=gs.device),
-                invalidated_by={sm.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
-            ),
-        )
 
 
 def sharpa_tacmap_sensors(

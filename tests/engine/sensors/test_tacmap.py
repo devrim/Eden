@@ -417,7 +417,7 @@ def test_delay_and_batched_blur_groups():
         )
     )
     try:
-        meta = env.sensors["delayed"].sensor._shared_metadata
+        meta = env.sensors["delayed"].sensor._array
         # First two sensors (delayed, peer) merge into one blurred group; raw is its own unblurred group.
         assert len(meta.blur_groups) == 2
         assert meta.blur_groups[0][:5] == (0, 2, 12, 12, True)
@@ -470,6 +470,142 @@ def test_tacmap_options_reject_invalid_configurations(kwargs):
     """Invalid option combinations raise GenesisException at construction rather than at build or step."""
     with pytest.raises(gs.GenesisException):
         Tacmap(**kwargs)
+
+
+def test_overlapping_targets_pick_maximum_verified_depth():
+    """When two targets overlap the same pad pixels, Tacmap reports the deepest verified penetration."""
+    pts, nrm = _flat_pad_grid(h=8, w=8, half_extent=0.01, z=0.0, normal=(0.0, 0.0, 1.0))
+    # Pad at z=0.50, inward ray -z:
+    # - shallow box spans z in [0.499, 0.519] -> 1 mm penetration
+    # - deep box spans z in [0.496, 0.516] -> 4 mm penetration
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=1, sim_dt=0.01, decimation=1),
+            scene_options=SceneOptions(
+                shallow=BoxOptions(size=(0.1, 0.1, 0.02), default_root_pos=(0.0, 0.0, 0.509), fixed=True),
+                deep=BoxOptions(size=(0.1, 0.1, 0.02), default_root_pos=(0.0, 0.0, 0.506), fixed=True),
+            ),
+            sensors_options=SensorsOptions(
+                pad=SensorOptions(sensor=Tacmap(points=pts, normals=nrm, pos_offset=(0.0, 0.0, 0.500), blur=False)),
+                pad_no_deep=SensorOptions(
+                    sensor=Tacmap(points=pts, normals=nrm, pos_offset=(0.0, 0.0, 0.500), blur=False),
+                    filter_link_names=["deep"],
+                ),
+            ),
+        )
+    )
+    try:
+        env.step()
+        torch.testing.assert_close(
+            env.sensors["pad"].sensor.read_depth()[0],
+            torch.full((8, 8), 0.004, device=env.device),
+            atol=1e-5,
+            rtol=1e-4,
+        )
+        torch.testing.assert_close(
+            env.sensors["pad_no_deep"].sensor.read_depth()[0],
+            torch.full((8, 8), 0.001, device=env.device),
+            atol=1e-5,
+            rtol=1e-4,
+        )
+    finally:
+        env.destroy()
+
+
+def test_debug_markers_multi_env_and_history():
+    """Debug marker updates handle multi-env slices, None envs_idx, and history_length > 0."""
+    pts, nrm = _flat_pad_grid(h=8, w=8, half_extent=0.01, z=0.0, normal=(0.0, 0.0, 1.0))
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=2, sim_dt=0.01, decimation=1),
+            scene_options=SceneOptions(
+                slab=BoxOptions(size=(0.1, 0.1, 0.02), default_root_pos=(0.0, 0.0, 0.508), fixed=True),
+            ),
+            sensors_options=SensorsOptions(
+                pad=SensorOptions(
+                    sensor=Tacmap(
+                        points=pts,
+                        normals=nrm,
+                        pos_offset=(0.0, 0.0, 0.500),
+                        blur=False,
+                        history_length=2,
+                        draw_debug=True,
+                    )
+                ),
+            ),
+        )
+    )
+    try:
+        env.step()
+        arr = env.sensors["pad"].sensor._array
+        markers = arr._update_markers((), None)
+        assert len(markers) == 1
+        assert markers[0].pos.shape == (2, 1, 3)
+        torch.testing.assert_close(
+            markers[0].pos[:, 0, :],
+            torch.tensor([[0.0, 0.0, 0.5], [0.0, 0.0, 0.5]], device=env.device),
+            atol=1e-5,
+            rtol=1e-5,
+        )
+        env_idx = torch.tensor([1], dtype=gs.tc_int, device=env.device)
+        markers2 = arr._update_markers(markers, env_idx)
+        assert len(markers2) == 1
+        assert markers2[0].pos.shape == (2, 1, 3)
+    finally:
+        env.destroy()
+
+
+def test_sensor_read_observation_term_integration():
+    """Tacmap plugs cleanly into Eden's SensorRead observation term."""
+    from eden import observations
+    from eden.envs.base import RLEnvBase
+    from eden.options import ObservationGroupOptions, ObservationManagerOptions
+    from eden.utils.configs import EdenRLConfig
+
+    pts, nrm = _flat_pad_grid(h=6, w=8, half_extent=0.01, z=0.0, normal=(0.0, 0.0, 1.0))
+    cfg = EdenRLConfig(
+        env_options=EnvOptions(num_envs=2, sim_dt=0.01, decimation=1),
+        scene_options=SceneOptions(
+            slab=BoxOptions(size=(0.1, 0.1, 0.02), default_root_pos=(0.0, 0.0, 0.508), fixed=True),
+        ),
+        sensors_options=SensorsOptions(
+            pad=SensorOptions(sensor=Tacmap(points=pts, normals=nrm, pos_offset=(0.0, 0.0, 0.500), blur=False)),
+        ),
+        observation_options=ObservationManagerOptions(
+            policy=ObservationGroupOptions(
+                enable_corruption=False,
+                tactile=observations.SensorRead.configure(sensor_names=["pad"]),
+            )
+        ),
+    )
+    env = RLEnvBase.from_config(cfg)
+    env.build()
+    try:
+        obs, _ = env.reset()
+        assert obs["policy"].shape == (2, 48)
+        obs, _, _, _, _ = env.step(torch.zeros((2, 0), device=env.device))
+        assert obs["policy"].shape == (2, 48)
+        assert float(obs["policy"].min()) > 0.0
+    finally:
+        env.destroy()
+
+
+def test_blur_deform_map_validates_inputs_and_missing_files_raise():
+    """blur_deform_map rejects bad kernel_size/sigma/ndim and load_map raises FileNotFoundError."""
+    img = torch.zeros((8, 8), dtype=torch.uint8)
+    with pytest.raises(ValueError, match="at least 2 dimensions"):
+        blur_deform_map(torch.zeros((8,), dtype=torch.uint8))
+    with pytest.raises(ValueError, match="odd positive"):
+        blur_deform_map(img, kernel_size=4)
+    with pytest.raises(ValueError, match="odd positive"):
+        blur_deform_map(img, kernel_size=0)
+    with pytest.raises(ValueError, match="finite and positive"):
+        blur_deform_map(img, sigma=0.0)
+    with pytest.raises(ValueError, match="finite and positive"):
+        blur_deform_map(img, sigma=float("nan"))
+
+    with pytest.raises(FileNotFoundError, match="points_path"):
+        Tacmap(points_path="/nonexistent/p.npy", normals_path="/nonexistent/n.npy").load_map()
 
 
 def test_sharpa_tacmap_sensors_validates_arguments():

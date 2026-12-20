@@ -2118,6 +2118,18 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/sensors/engine_addon_tacmap",
+    "path": "examples/recipes/sensors/engine_addon_tacmap.py",
+    "tier": "recipe",
+    "purpose": "Read vision-based tactile deformation maps from an out-of-tree Sharpa Tacmap sensor.",
+    "capabilities": [
+      "sensor.tacmap"
+    ],
+    "hardware": "cpu",
+    "run": "uv run python examples/recipes/sensors/engine_addon_tacmap.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/sensors/entity_surface_points",
     "path": "examples/recipes/sensors/entity_surface_points.py",
     "tier": "recipe",

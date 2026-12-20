@@ -479,6 +479,7 @@ unsupported-operator = "error"
 # Quadrants (@qd.kernel) and Warp (@wp.kernel) DSLs use call expressions in parameter annotations.
 include = [
   "eden/engine/sensors/contact_audio.py",
+  "eden/engine/sensors/tacmap.py",
   "eden/engine/solvers/mochi/**",
   "eden/entities/support_mixin.py",
   "eden/extensions/retargeting/flashdexretarget/_sdf_kernel.py"

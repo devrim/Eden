@@ -140,7 +140,7 @@ def main() -> None:
         el_link = env.entities["hand"].get_link("right_index_elastomer")
         el_pos = el_link.get_pos()[0].cpu().numpy()
         el_rot = quat_to_R(el_link.get_quat()[0]).cpu().numpy()
-        pts_m, nrm_u, valid = env.sensors[sensor_name].sensor._options.load_map()
+        pts_m, nrm_u, valid = env.sensors[sensor_name].sensor.options.load_map()
         valid_pts = pts_m[valid]
         normal_local = nrm_u[valid].mean(axis=0)
         normal_local /= np.linalg.norm(normal_local)
