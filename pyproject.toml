@@ -394,6 +394,8 @@ include = [
 conflicts = [
   [{extra = "nedo-warp"}, {extra = "soma-retargeter"}]
 ]
+# Geometry helpers and policy export still require torch.jit.script, removed in Torch 2.16.
+constraint-dependencies = ["torch<2.16"]
 # pymeshlab<2025.7: pinned for compatibility with the [soma-retargeter] extra; newer pymeshlab
 # wheels conflict with py-soma-x's transitive expectations. Harmless when the extra isn't installed.
 # trimesh[easy]>=5.0.0,<6: genesis-world 1.5.0 requires trimesh>=5.0.0, while eden-soma-retargeter
