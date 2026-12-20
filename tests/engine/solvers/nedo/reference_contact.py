@@ -172,9 +172,9 @@ def truncate_incremental(truncation: Truncation, pos: qd.Tensor, origin: qd.Tens
 def truncate_p4_pass(
     truncation: Truncation, pos: qd.Tensor, next_refresh: qd.Tensor, active_envs: qd.Tensor | None = None
 ) -> None:
-    """One P4 DAT pass (unmasked on pass 0, masked on refresh passes), setting ``next_refresh[b] = 1`` if any
-    particle in environment ``b`` hit ``max_displacement``. On pass 0 (``active_envs is None``), clears
-    ``next_refresh`` first; on masked passes, callers clear ``next_refresh`` via :meth:`p4_prepare_pass`.
+    """Project once and mark environments that hit their displacement limit.
+
+    The initial pass clears ``next_refresh``. For masked passes, ``p4_prepare_pass`` clears it first.
     """
     if truncation.self_contact is None:
         raise ValueError("truncate_p4_pass requires self_contact to be enabled.")
@@ -207,9 +207,7 @@ def truncation_fractions(truncation: Truncation) -> np.ndarray:
 
 
 def pair_lists(contact: SelfContact, env: int = 0) -> dict[str, np.ndarray]:
-    """The stored pairs of environment ``env`` as (row, partner) int32 arrays in list order (row ascending, then
-    slot), plus the raw counts and the overflow bits; for tests and diagnostics (copies device memory).
-    """
+    """Copy the stored pairs, raw counts and overflow flags for one environment in row and slot order."""
     V, E = contact.topology.particle_count, contact.topology.edge_count
     out = {}
     for kind, partners, counts, rows, cap in (
@@ -235,9 +233,7 @@ def pair_lists(contact: SelfContact, env: int = 0) -> dict[str, np.ndarray]:
 def detect_self_contact(
     stepper: NedoLearnedStepper, solver: "NedoSolver", pos, active_envs: qd.Tensor | None = None
 ) -> None:
-    """The stepper-contact detection at ``pos`` on its own launch, with the solver's error codes: the reference step of
-    the tests runs it; the folded step runs the same func in its kernels.
-    """
+    """Run self-contact detection separately with the same error codes as the fused step."""
     stepper.self_contact.detect(
         pos,
         errno=solver.nedo_state.errno,

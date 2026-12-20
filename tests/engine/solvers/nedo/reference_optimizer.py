@@ -88,10 +88,7 @@ def initialize(
     inertia: qd.Tensor,
     displacement: qd.Tensor,
 ) -> None:
-    """P4 without the truncation: write ``pos_prev``, the inertial target ``inertia`` and the start
-    ``displacement`` (each (N, B) 3-vectors) from the step-start ``pos`` and ``vel``. ``dt`` is the 0-d float32
-    array of the NeDO step duration (``NedoInfo.dt``), read on the device.
-    """
+    """Compute the inertial target and initial displacement before truncation."""
     kernel_nedo_initialize(
         optimizer.sizes,
         INITIALIZATIONS[optimizer.initialization],
@@ -109,9 +106,7 @@ def initialize(
 
 
 def start_step(optimizer: NedoOptimizer) -> None:
-    """Apply ``history_at_step_start``; call it at the first iteration of every step, before
-    :meth:`evaluate_inputs`.
-    """
+    """Apply the history policy before evaluating inputs for the first iteration."""
     clear_vectors, reset_scale = HISTORY_AT_STEP_START[optimizer.history_at_step_start]
     if clear_vectors or reset_scale:
         kernel_nedo_history_at_step_start(
@@ -126,10 +121,7 @@ def evaluate_inputs(
     positions: qd.Tensor,
     fit_frames: bool = True,
 ) -> None:
-    """Gradient, group reductions, frames at ``positions`` (the iterate) and the network's inputs ``features`` and
-    ``scratch.log_scale``, from the ``forces`` (N, B) of the force pass at the iterate. One call, three loops. With
-    ``fit_frames`` false, ``scratch.frames`` is read as given (a test feeding recorded frames).
-    """
+    """Compute network inputs from the current forces, optionally reusing recorded frames."""
     kernel_nedo_evaluate_inputs(
         optimizer.sizes,
         fit_frames,
@@ -151,9 +143,7 @@ def update_adaptive_scale(
     pos: qd.Tensor,
     vel_start: qd.Tensor,
 ) -> None:
-    """P9: the adaptive scale for the next step, with ``"inertia-adaptive"`` only; a no-op otherwise. ``dt`` as
-    in :meth:`initialize`.
-    """
+    """Update the next step's scale when using adaptive inertia."""
     if optimizer.initialization == "inertia-adaptive":
         kernel_nedo_update_adaptive_scale(
             optimizer.sizes, dt, optimizer.history, particles_info, gravity, pos_start, pos, vel_start
