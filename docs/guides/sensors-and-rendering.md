@@ -439,8 +439,9 @@ The ray-casting sensors return a `(points, distances)` named tuple. `return_poin
 background mesh is invisible to ray casts unless its material sets `use_visual_raycasting=True` before the build.
 
 Camera *sensors* (`RasterizerCameraOptions`, `BatchRendererCameraOptions`, `NyxCameraOptions`) go on
-`CameraOptions.sensor_options`, not in `SensorsOptions`, so they get the camera API. Eden's own audio sensors
-(motor noise, contact sounds, a piano, microphones) are described in [Engine add-ons](engine-addons.md).
+`CameraOptions.sensor_options`, not in `SensorsOptions`, so they get the camera API. Eden's own out-of-tree engine
+sensors — the audio sensors (motor noise, contact sounds, a piano, microphones) and the GPU-batched Sharpa `Tacmap`
+vision-based tactile sensor — are described in [Engine add-ons](engine-addons.md).
 
 ### Sensors as observations
 
@@ -516,7 +517,7 @@ finally:
 - [Physics](physics.md): time stepping and solver settings, including the Mochi solver's renderer limits.
 - [Observations](observations.md): image and sensor observation groups, noise and history.
 - [Scenes and terrains](scenes-and-terrains.md): splat scenes and real-to-sim assets.
-- [Engine add-ons](engine-addons.md): Eden's audio sensors and how out-of-tree sensors are hosted.
+- [Engine add-ons](engine-addons.md): Eden's audio and Tacmap tactile sensors, and how out-of-tree sensors are hosted.
 - API: [camera and sensor options](../api/options/sensors.md), [splat options](../api/options/splat.md),
   [`Camera` and overlays](../api/entities.md), [engine sensors](../api/engine.md),
   [visualization](../api/extensions/visualization.md).

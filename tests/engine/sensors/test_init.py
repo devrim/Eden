@@ -14,6 +14,8 @@ from eden.engine.sensors import (
     PianoAudioSensor,
     SpatialAudio,
     SpatialAudioSensor,
+    Tacmap,
+    TacmapSensor,
 )
 
 
@@ -24,6 +26,7 @@ from eden.engine.sensors import (
         (ActuationAudio, ActuationAudioSensor),
         (ContactAudio, ContactAudioSensor),
         (PianoAudio, PianoAudioSensor),
+        (Tacmap, TacmapSensor),
     ],
 )
 def test_out_of_tree_sensor_registers_without_patching_genesis(options, sensor):

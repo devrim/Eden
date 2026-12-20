@@ -1,9 +1,10 @@
 # Engine add-ons
 
-`eden/engine/` holds Genesis components that stock Genesis does not ship: the audio sensors and the MochiSolver.
-They are Genesis code (they subclass Genesis engine classes and run inside `scene.step()`), but they live in Eden so
-that Eden runs on the released Genesis pin. This page is for two readers: users of the audio sensors, and
-contributors adding a sensor or a solver. It also says which components cannot live here and where they go instead.
+`eden/engine/` holds Genesis components that stock Genesis does not ship: the audio sensors, the Tacmap tactile sensor
+and the MochiSolver. They are Genesis code (they subclass Genesis engine classes and run inside `scene.step()`), but
+they live in Eden so that Eden runs on the released Genesis pin. This page is for two readers: users of Eden's
+out-of-tree sensors, and contributors adding a sensor or a solver. It also says which components cannot live here and
+where they go instead.
 
 `eden/engine/` is a plain package, not a framework: there is no registry, and `import eden` never imports it. A
 sensor is installed by importing its module; a solver is installed on one scene at a time.
@@ -386,8 +387,60 @@ Every audio recipe takes `--play` (live, best with `--vis`) and `--wav <file>`:
   down a ramp.
 - `examples/recipes/sensors/engine_addon_piano.py` plays *Ode to Joy* by pushing the keys of a simulated piano.
 
+## The Tacmap tactile sensor
+
+`Tacmap` (`eden.engine.sensors.tacmap`, installed by `import eden.engine.sensors`) is a GPU-batched vision-based
+tactile sensor (VBTS) ported from [`sharpa-robotics/sharpa-tacmap`](https://github.com/sharpa-robotics/sharpa-tacmap)
+and [`ExcitedButter/String`](https://github.com/ExcitedButter/String). Each valid surface pixel casts an inward ray
+into Genesis' shared `RaycastContext.collision_target` BVH, verifies the pixel's start point lies inside the target
+via Sharpa's two-pass reverse-ray check (so an object sitting in front of the elastomer without penetrating it reads
+zero), quantizes penetration depth to `uint8` (`0..255`, 5 um/level below 0.5 mm and 30 um/level above), and applies a
+separable 9x9 Gaussian blur (`sigma=1.5`).
+
+Supply the sensing surface geometry via **exactly one** of three sources:
+
+- **`preset="4F"` or `"TH"`** — Sharpa Wave's 240x240 four-finger or thumb map, fetched from Hugging Face on first
+  use or loaded from a local `map_dir=`.
+- **`points_path` + `normals_path`** — local `.npy` arrays of shape `(H, W, 3)` (millimeters by default; set
+  `map_units="m"` for meters).
+- **`points` + `normals`** — inline `(H, W, 3)` arrays in meters for custom pads or offline tests.
+
+For the Sharpa Wave hand, `sharpa_tacmap_sensors()` builds all five fingertip `SensorOptions` at once. Attach either
+to the dedicated elastomer links (preserved by `SharpaWave_R.with_elastomer_links()` / `SharpaWave_L.with_elastomer_links()`)
+or directly to stock `SharpaWave` / `KukaSharpa` distal phalanx links (`attach_to="dp"`, which applies the exact
+`(90.0, -90.0, 0.0)` deg fixed-joint rotation from the URDF):
+
+```python
+from eden.engine.sensors import sharpa_tacmap_sensors
+from eden.options.robots.sharpa_wave import SharpaWave_R
+from eden.options.sensors import SensorsOptions
+
+hand = SharpaWave_R.with_elastomer_links(default_root_pos=(0.0, 0.0, 0.4), is_fixed_base=True)
+sensors_options = SensorsOptions(
+    **sharpa_tacmap_sensors("hand", side="right", attach_to="elastomer"),
+)
+```
+
+`env.sensors["tacmap_index"].read()` returns a `(B, H, W)` `uint8` tensor (or `(B, history_length, H, W)` when
+`history_length > 0`); `env.sensors["tacmap_index"].sensor.read_depth()` returns the pre-quantization penetration depth
+in meters (`float32`). Standalone helpers `deform_quantize`, `deform_dequantize`, and `blur_deform_map` are exported
+from `eden.engine.sensors`.
+
+Things to know:
+
+- **Self-link exclusion is on by default.** `exclude_self_link=True` skips collision geoms on the attached link so rays
+  starting on the elastomer surface do not hit the elastomer itself. Use `SensorOptions.filter_link_names` to mask
+  additional links (such as adjacent phalanges).
+- **Compact `uint8` cache.** `TacmapSensor` subclasses `Sensor` directly (not `SimpleSensor`) so 240x240 maps stay
+  `uint8` in the ring buffer without allocating per-pixel float32 noise/bias metadata buffers; add sensor noise via
+  `depth_noise` (meters, omitted by `read_ground_truth()`).
+- **Batched blur.** Contiguous `Tacmap` sensors sharing the same `(H, W, blur, blur_kernel_size, blur_sigma)` and
+  `depth_noise == 0` (such as all five fingertips of a Sharpa hand) blur in a single `F.conv2d` pass.
+- **Recipe:** `examples/recipes/sensors/engine_addon_tacmap.py` runs an offline 64x64 planar pad by default and
+  supports `--map-dir <dir>` to run all five 240x240 fingertips on `SharpaWave_R`.
+
 ## See also
 
 - [Physics](physics.md): using the Mochi solver.
 - [Sensors and rendering](sensors-and-rendering.md): declaring sensors, reading them, and when they update.
-- [Engine API](../api/engine.md): every field of the audio sensors and the Mochi solver.
+- [Engine API](../api/engine.md): every field of the audio sensors, the Tacmap tactile sensor and the Mochi solver.

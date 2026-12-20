@@ -1,9 +1,9 @@
 # Engine
 
 `eden.engine` holds Genesis engine components that upstream Genesis does not ship: code that subclasses a Genesis
-engine class and runs inside `scene.step()`. It has two parts, the audio sensors and the MochiSolver. The
-[engine addons guide](../guides/engine-addons.md) explains what belongs here and how each part plugs into stock
-Genesis; the [physics guide](../guides/physics.md) covers when to use Mochi.
+engine class and runs inside `scene.step()`. It has three parts: the audio sensors, the Tacmap tactile sensor and the
+MochiSolver. The [engine addons guide](../guides/engine-addons.md) explains what belongs here and how each part plugs
+into stock Genesis; the [physics guide](../guides/physics.md) covers when to use Mochi.
 
 ## Audio sensors
 
@@ -50,6 +50,19 @@ from eden.options.sensors import SensorOptions
 ### Live playback
 
 ::: eden.engine.sensors.playback
+    options:
+      show_root_heading: false
+
+## Tactile sensors
+
+GPU-batched vision-based tactile deformation map sensor (`Tacmap` / `TacmapSensor`), plus Sharpa Wave helper
+constructors and quantization/blur utilities.
+
+```python
+from eden.engine.sensors import Tacmap, sharpa_tacmap_sensors
+```
+
+::: eden.engine.sensors.tacmap
     options:
       show_root_heading: false
 

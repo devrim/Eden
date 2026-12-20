@@ -3,7 +3,7 @@
 from typing import ClassVar
 
 from eden.options.catalog import ROBOT_REGISTRY
-from eden.options.entities import RobotOptions, MetadataOptions
+from eden.options.entities import MetadataOptions, RobotOptions
 
 
 class _SharpaWave(RobotOptions):
@@ -20,6 +20,24 @@ class _SharpaWave(RobotOptions):
     # Per-joint armature set to a realistic finger rotor inertia (~3.3e-3). URDF carries no armature field, so otherwise
     # every joint takes Genesis' non-physical 0.1 morph default (~30x heavier); it dominates inertia only at low kd.
     default_dofs_armature: dict[str, float] = {"*": 1.0 / 300}
+
+    elastomer_links: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def with_elastomer_links(cls, **kwargs):
+        """Construct the hand keeping its five ``*_elastomer`` fixed links unmerged for tactile sensing.
+
+        By default Genesis merges each ``<side>_<finger>_elastomer`` link into its parent ``*_DP`` link
+        (preserving link counts and ``default_geoms_friction`` patterns on ``*_DP`` such as ``KukaSharpa``).
+        Keeping the elastomer links lets :class:`~eden.engine.sensors.tacmap.Tacmap` attach directly to
+        ``<side>_<finger>_elastomer`` with zero offset and lets callers configure elastomer contact parameters
+        independently of the rigid distal phalanx.
+        """
+        extra = list(kwargs.pop("links_to_keep", cls.model_fields["links_to_keep"].default))
+        for link in cls.elastomer_links:
+            if link not in extra:
+                extra.append(link)
+        return cls(links_to_keep=extra, **kwargs)
 
 
 @ROBOT_REGISTRY.register()
@@ -69,6 +87,14 @@ class SharpaWave_R(_SharpaWave):
         "right_ring_fingertip",
         "right_pinky_fingertip",
     ]
+
+    elastomer_links: ClassVar[tuple[str, ...]] = (
+        "right_thumb_elastomer",
+        "right_index_elastomer",
+        "right_middle_elastomer",
+        "right_ring_elastomer",
+        "right_pinky_elastomer",
+    )
 
     metadata: ClassVar[MetadataOptions] = MetadataOptions(
         side="right",
@@ -126,6 +152,14 @@ class SharpaWave_L(_SharpaWave):
         "left_ring_fingertip",
         "left_pinky_fingertip",
     ]
+
+    elastomer_links: ClassVar[tuple[str, ...]] = (
+        "left_thumb_elastomer",
+        "left_index_elastomer",
+        "left_middle_elastomer",
+        "left_ring_elastomer",
+        "left_pinky_elastomer",
+    )
 
     metadata: ClassVar[MetadataOptions] = MetadataOptions(
         side="left",
