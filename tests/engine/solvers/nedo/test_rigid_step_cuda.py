@@ -120,3 +120,38 @@ def test_an_environment_alone_gives_its_bits_in_a_batch(tmp_path):
         batch.nedo_solver.nedo_state.particles.pos.to_numpy()[:, b],
         alone.nedo_solver.nedo_state.particles.pos.to_numpy()[:, 0],
     )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["box_on_soft", "cloth_on_boxes"])
+def test_fp32_contact_matches_single_scene(name, tmp_path):
+    """Cover the transition to contact. Pre-contact free fall alone can hide batch-dependent rounding."""
+    options = {"precision": "fp32", "network_backend": "quadrants"}
+    batch, _, _ = build_rigid_example(name, tmp_path, n_envs=4, options=options)
+    try:
+        single, _, _ = build_rigid_example(name, tmp_path, options=options)
+        try:
+            for scene, ids in ((batch, [3]), (single, None)):
+                solver = scene.nedo_solver
+                pos, _ = solver.get_bodies_pose(envs_idx=ids)
+                pos[..., -1, 0] -= 0.004
+                solver.set_bodies_pose(pos=pos, envs_idx=ids)
+            for _ in range(90):
+                batch.step(update_visualizer=False)
+                single.step(update_visualizer=False)
+
+            def values(scene):
+                solver = scene.nedo_solver
+                return (
+                    solver.get_particles_pos(),
+                    solver.get_particles_vel(),
+                    *solver.get_bodies_pose(),
+                    *solver.get_bodies_vel(),
+                )
+
+            for actual, expected in zip(values(batch), values(single), strict=True):
+                torch.testing.assert_close(actual[3], expected, atol=0, rtol=0)
+        finally:
+            single.destroy()
+    finally:
+        batch.destroy()

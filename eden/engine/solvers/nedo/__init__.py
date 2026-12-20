@@ -25,6 +25,8 @@ from typing import Any
 
 # Re-exported lazily (PEP 562), so that importing the options or the materials loads no kernel.
 _LAZY_NAMES = {
+    "NedoBatch": "eden.engine.solvers.nedo.batch",
+    "NedoBatchState": "eden.engine.solvers.nedo.batch",
     "NedoCloth": "eden.engine.solvers.nedo.materials",
     "NedoClothEntity": "eden.engine.solvers.nedo.entity",
     "NedoClothGrid": "eden.engine.solvers.nedo.specs",

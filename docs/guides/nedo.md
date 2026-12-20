@@ -241,6 +241,65 @@ The last two switches are experimental and independent. Use them with the counti
 
 `--body-regularization` accepts `membrane`, `laplacian` or `none`. The membrane uses each target triangle as its rest shape. The Laplacian penalizes differences of neighboring offsets from the recording. Both use `--body-membrane-stiffness`. Target springs use `--body-target-stiffness`. The joint query radius is the cloth query radius times `--body-query-radius-scale`. Set `refresh_interval` to force additional queries and `self_contact` to include body-body pairs. Earlier plans with only `body_motion` keep the prescribed joint projection.
 
+## Mixed parallel environments with two-way contact
+
+Use `NedoBatch` for headless scenes with different mesh sizes, materials, body counts or connectivity. Give each distinct setup a layout key. A factory takes the number of instances of that key and returns a fresh scene built with that many environments, including for a single instance. All layouts use the same scene timestep. Each must contain NeDO particles and at least one dynamic NeDO body.
+
+```python
+from functools import partial
+
+import eden
+import genesis as gs
+import torch
+
+from eden.engine.solvers.nedo import NedoBatch, NedoCloth, NedoClothGrid, NedoOptions, NedoRigid, create_nedo_scene
+
+
+def make_scene(size, count):
+    scene = create_nedo_scene(
+        nedo_options=NedoOptions(network_backend="quadrants", precision="fp32", soft_contact_ke=1000, soft_contact_gap=0.01),
+        sim_options=gs.options.SimOptions(dt=1 / 300),
+        show_viewer=False,
+    )
+    scene.add_entity(gs.morphs.Plane(), name="ground")
+    scene.add_entity(
+        NedoClothGrid(dim_x=size, dim_y=size, cell_x=0.02, cell_y=0.02, pos=(-0.08, -0.08, 0.18)),
+        material=NedoCloth(density=0.2, particle_radius=0.003),
+        name="cloth",
+    )
+    scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(0, 0, 0.06)), material=NedoRigid(), name="box")
+    scene.build(n_envs=count)
+    return scene
+
+
+eden.init(backend=gs.cuda)
+factories = {"small": partial(make_scene, 8), "large": partial(make_scene, 12)}
+with NedoBatch(["small", "large", "small"], factories) as batch:
+    saved = batch.get_state()
+    force = torch.zeros_like(batch.get_particles_pos())
+    force[batch.particle_offsets[2], 0] = 0.001
+    batch.set_particles_external_force(force)
+    batch.step()
+    batch.reset([0, 2], state=saved)
+    bodies, orientations = batch.get_bodies_pose()
+    middle = bodies[batch.body_offsets[1] : batch.body_offsets[2]]
+gs.destroy()
+```
+
+NeDO solves the particles and `NedoRigid` bodies together. Both receive contact forces and the bodies receive torques. Genesis RigidSolver geoms such as the ground must be fixed. Moving one-way colliders and the recorded `warp_contacts` graph are outside this API.
+
+A step dispatches one scene per distinct layout in first-use order. Lanes of that scene run in parallel. With all layouts unique there is no parallel speedup from grouping. Particle and body tensors concatenate the environments in the original request order without padding. Use `batch.locate(i)` for one native scene and lane, or iterate `batch.groups()` for vectorized joint commands. Checkpoints belong to one live batch. Use `batch.reset(ids)` to return to the original physics state after any number of checkpoint restores. Manage external callback or policy state separately.
+
+For reproducible comparisons with independent scenes, set `network_backend="quadrants"` and `precision="fp32"` in every factory and reference scene as above. On CUDA, `auto` can select Triton. Small differences between batched and single-scene network outputs can grow during contact, even with Triton FP32.
+
+Run the CUDA comparison from the repository root with the NeDO deformable and rigid checkpoints installed.
+
+```bash
+uv run python -m tests.engine.solvers.nedo.validation.benchmark_batch --network quadrants --lanes 4 --steps 120 --repeats 3 --output mix8.json
+```
+
+This alternates a box falling onto a deformable block and a self-contacting cloth falling onto two boxes and a ball. Each lane gets its own initial displacement. The reference builds an independent unbatched scene for every lane. The benchmark compares positions and orientations at every step in a separate pass. Synchronized timings exclude construction, warmup, resets, readback and rendering. Rates count individual environment steps per second.
+
 ## Scope and tests
 
 - Ballet, Jump, Two Layers, Basketball, Breakdancing, Rumba and Kick use interpolated vertex trajectories. The solver refits a hierarchy per body component. It derives tangential motion from the closest point's barycentric coordinates. Rumba and Kick have finite-stiffness seams. Kick also limits cloth and body movement together. Franka replays recorded geometry including the hold.
