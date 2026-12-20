@@ -18,7 +18,7 @@ from eden.engine.solvers.nedo._warp.solver.recorded import (
     _predictor_advance,
     _predictor_init,
 )
-from eden.engine.solvers.nedo._warp.state import BodyContact, ContactPairs, ContactPlanes, State
+from eden.engine.solvers.nedo._warp.state import ContactPairs, State
 from eden.engine.solvers.nedo.garment_compat import launch_qd
 
 
@@ -69,11 +69,7 @@ class IterationGraph(RecordedGraph):
             body_current=control.body_current.clone(),
             body_next=control.body_next.clone(),
         )
-        self.body: ContactPlanes | None = None
-        if state.body_contact is not None:
-            contact = state.body_contact
-            self.body = contact.planes().clone() if isinstance(contact, BodyContact) else contact.clone()
-
+        self.body = state.body_contact.clone() if state.body_contact is not None else None
         self.energy = solver.energy
 
     def _init_contact_buffers(self, solver, state):
@@ -157,7 +153,7 @@ class IterationGraph(RecordedGraph):
     def refit_body(self):
         body_query = self.solver.body_query
         if body_query is not None:
-            body_query.refit(self.control.body_next, merged=len(body_query.components) == 1)
+            body_query.refit(self.control.body_next)
 
     def prepare(self):
         state = self.state

@@ -8,14 +8,14 @@ bits it gives in a batch.
 
 One NeDO step, as the stepper drives it (spec sections 1.4, 1.5, 1.7):
 
-1. :meth:`NedoOptimizer.initialize` (P4): Newton's ``forward_step`` (the step-start position, the inertial target
+1. :func:`func_nedo_initialize` (P4): Newton's ``forward_step`` (the step-start position, the inertial target
    ``y = x + dt (v + dt (g + f / m))``), then the start displacement of ``initialization``:
    ``"inertia-adaptive"`` ``dt v + dt^2 s g`` with the particle's adaptive scale ``s``, ``"inertia-velocity-only"``
    ``dt v``, ``"inertia-full"`` ``dt (v + dt (g + f / m))``. Zero on a kinematic particle.
 2. Per iteration, after the force pass:
 
-   - :meth:`NedoOptimizer.start_step` at the first iteration of a step applies ``history_at_step_start``;
-   - :meth:`NedoOptimizer.evaluate_inputs`: the gradient ``-f`` (zero on a kinematic particle), per group its peak
+   - :func:`func_nedo_history_at_step_start` at the first iteration of a step applies ``history_at_step_start``;
+   - :func:`func_nedo_evaluate_inputs`: the gradient ``-f`` (zero on a kinematic particle), per group its peak
      ``max |g|_inf``, the sum of ``(g / peak)^2``, the free count and the RMS; the frame of each particle; the 9 or 22 soft-
      clipped features;
    - the network (:meth:`NedoOptimizer.run_network` or the stepper's own call) writes ``direction`` and
@@ -25,7 +25,7 @@ One NeDO step, as the stepper drives it (spec sections 1.4, 1.5, 1.7):
      particle or a row that is not finite;
    - the stepper applies it (displacement, truncation) and passes the position change of the iteration to
      :meth:`NedoOptimizer.commit`, which stores the history.
-3. :meth:`NedoOptimizer.update_adaptive_scale` (P9), before the velocity update: ``s = clamp(a.g / g.g, 0, 1)`` with the
+3. :func:`func_nedo_update_adaptive_scale` (P9), before the velocity update: ``s = clamp(a.g / g.g, 0, 1)`` with the
    acceleration of the step, 1 in free fall and 0 at rest on a support.
 
 Frames. The frame of particle ``i`` is its rest frame ``Q_i`` carried by the best rotation of its rest 1-ring onto the
@@ -59,7 +59,7 @@ Layout. Per-particle arrays are ``(N, B)`` with a 3-vector or 3x3 element; the n
 layout :class:`eden.engine.solvers.nedo.network.NedoNetwork` takes. The history (the last gradient and update, the log
 step scale and the adaptive scale) is STATE, so ``scene.reset(state, envs_idx)`` restores it with the particles. Genesis
 selects the environments of a STATE array on its last axis, so every history array has the environment last: the log
-step scale is ``history.log_scale`` (G, 1, B), and :meth:`NedoOptimizer.evaluate_inputs` copies it into the network's
+step scale is ``history.log_scale`` (G, 1, B), and :func:`func_nedo_evaluate_inputs` copies it into the network's
 ``scratch.log_scale`` (G, B, 1) at every iteration.
 
 Not done here: the force pass (``forces.py``), the truncation (``collision/truncation.py``) and the order of the phases
@@ -620,7 +620,7 @@ def func_nedo_evaluate_inputs(
     positions: qd.template(),
 ):
     """The network inputs of one iteration in four top-level loops (one CUDA graph in
-    :func:`kernel_nedo_evaluate_inputs`).
+    the unfused test kernel).
 
     0. Unless ``fit_frames`` is false, the frame of each particle (``PR/K:1205-1240``), flat in blocks of
        :data:`FRAME_THREADS`: the fit is a long dependent chain per particle (an SVD), so it is spread over many small
@@ -774,20 +774,6 @@ def func_nedo_evaluate_inputs(
                             scratch.features[i_p, i_b, 9 + 6 * j + c] = func_nedo_soft_clip(grad[c])
                             scratch.features[i_p, i_b, 12 + 6 * j + c] = func_nedo_soft_clip(move[c] / scale)
                     scratch.features[i_p, i_b, 21] = func_nedo_soft_clip(qd.log(rms) * qd.f32(0.4342944819032518))
-
-
-@qd.kernel(graph=True)
-def kernel_nedo_evaluate_inputs(
-    sizes: qd.template(),
-    fit_frames: qd.template(),
-    graph: NedoOptimizerGraph,
-    history: NedoOptimizerHistory,
-    scratch: NedoOptimizerScratch,
-    particles_info: NedoParticlesInfo,
-    forces: qd.Tensor,
-    positions: qd.Tensor,
-):
-    func_nedo_evaluate_inputs(sizes, fit_frames, graph, history, scratch, particles_info, forces, positions)
 
 
 @qd.func
@@ -1007,37 +993,6 @@ def func_nedo_initialize(
                 displacement[i_p, i_b] = v * h
 
 
-@qd.kernel
-def kernel_nedo_initialize(
-    sizes: qd.template(),
-    initialization: qd.template(),
-    dt: qd.Tensor,
-    history: NedoOptimizerHistory,
-    particles_info: NedoParticlesInfo,
-    gravity: qd.Tensor,
-    pos: qd.Tensor,
-    vel: qd.Tensor,
-    external_force: qd.Tensor,
-    pos_prev: qd.Tensor,
-    inertia: qd.Tensor,
-    displacement: qd.Tensor,
-):
-    func_nedo_initialize(
-        sizes,
-        initialization,
-        dt,
-        history,
-        particles_info,
-        gravity,
-        pos,
-        vel,
-        external_force,
-        pos_prev,
-        inertia,
-        displacement,
-    )
-
-
 @qd.func
 def func_nedo_update_adaptive_scale(
     sizes: qd.template(),
@@ -1065,20 +1020,6 @@ def func_nedo_update_adaptive_scale(
             acceleration = (vel_new - vel_start[i_p, i_b]) / h
             scale = qd.min(qd.max(acceleration.dot(g) / gg, qd.f32(0.0)), qd.f32(1.0))
         history.adaptive_scale[i_p, i_b] = scale
-
-
-@qd.kernel
-def kernel_nedo_update_adaptive_scale(
-    sizes: qd.template(),
-    dt: qd.Tensor,
-    history: NedoOptimizerHistory,
-    particles_info: NedoParticlesInfo,
-    gravity: qd.Tensor,
-    pos_start: qd.Tensor,
-    pos: qd.Tensor,
-    vel_start: qd.Tensor,
-):
-    func_nedo_update_adaptive_scale(sizes, dt, history, particles_info, gravity, pos_start, pos, vel_start)
 
 
 @qd.kernel
@@ -1278,45 +1219,6 @@ class NedoOptimizer:
     # One step
     # ------------------------------------------------------------------------------------------------------------
 
-    def initialize(
-        self,
-        dt: qd.Tensor,
-        particles_info: NedoParticlesInfo,
-        gravity: qd.Tensor,
-        pos: qd.Tensor,
-        vel: qd.Tensor,
-        external_force: qd.Tensor,
-        pos_prev: qd.Tensor,
-        inertia: qd.Tensor,
-        displacement: qd.Tensor,
-    ) -> None:
-        """P4 without the truncation: write ``pos_prev``, the inertial target ``inertia`` and the start
-        ``displacement`` (each (N, B) 3-vectors) from the step-start ``pos`` and ``vel``. ``dt`` is the 0-d float32
-        array of the NeDO step duration (``NedoInfo.dt``), read on the device.
-        """
-        kernel_nedo_initialize(
-            self.sizes,
-            INITIALIZATIONS[self.initialization],
-            dt,
-            self.history,
-            particles_info,
-            gravity,
-            pos,
-            vel,
-            external_force,
-            pos_prev,
-            inertia,
-            displacement,
-        )
-
-    def start_step(self) -> None:
-        """Apply ``history_at_step_start``; call it at the first iteration of every step, before
-        :meth:`evaluate_inputs`.
-        """
-        clear_vectors, reset_scale = HISTORY_AT_STEP_START[self.history_at_step_start]
-        if clear_vectors or reset_scale:
-            kernel_nedo_history_at_step_start(self.sizes, clear_vectors, reset_scale, self.graph, self.history)
-
     def notify_flags_changed(self) -> None:
         """Give every environment a fresh history after the particle flags or masses changed (a pin or an unpin),
         as the PR's ``notify_model_changed`` does by binding its optimizer again (``PR/solver_nedo:368-377``): zero
@@ -1326,17 +1228,6 @@ class NedoOptimizer:
         ``NedoParticlesInfo`` flags and masses on the device. One launch, no host read.
         """
         kernel_nedo_history_at_step_start(self.sizes, True, True, self.graph, self.history)
-
-    def evaluate_inputs(
-        self, particles_info: NedoParticlesInfo, forces: qd.Tensor, positions: qd.Tensor, fit_frames: bool = True
-    ) -> None:
-        """Gradient, group reductions, frames at ``positions`` (the iterate) and the network's inputs ``features`` and
-        ``scratch.log_scale``, from the ``forces`` (N, B) of the force pass at the iterate. One call, three loops. With
-        ``fit_frames`` false, ``scratch.frames`` is read as given (a test feeding recorded frames).
-        """
-        kernel_nedo_evaluate_inputs(
-            self.sizes, fit_frames, self.graph, self.history, self.scratch, particles_info, forces, positions
-        )
 
     def run_network(self, network) -> None:
         """Run ``network`` (a :class:`~eden.engine.solvers.nedo.network.NedoNetwork`) on the features and the log
@@ -1365,23 +1256,6 @@ class NedoOptimizer:
                 self.sizes, self.graph, self.history, self.scratch, particles_info, applied,
                 float(np.float32(max_log_scale)),
             )  # fmt: skip
-
-    def update_adaptive_scale(
-        self,
-        dt: qd.Tensor,
-        particles_info: NedoParticlesInfo,
-        gravity: qd.Tensor,
-        pos_start: qd.Tensor,
-        pos: qd.Tensor,
-        vel_start: qd.Tensor,
-    ) -> None:
-        """P9: the adaptive scale for the next step, with ``"inertia-adaptive"`` only; a no-op otherwise. ``dt`` as
-        in :meth:`initialize`.
-        """
-        if self.initialization == "inertia-adaptive":
-            kernel_nedo_update_adaptive_scale(
-                self.sizes, dt, self.history, particles_info, gravity, pos_start, pos, vel_start
-            )
 
     def reset(self, envs_mask: qd.Tensor | None = None) -> None:
         """Give the environments of ``envs_mask`` ((B,) bool or int, None for all) their start history and adaptive

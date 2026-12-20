@@ -22,23 +22,9 @@ import quadrants as qd
 import torch
 import warp as wp
 from genesis.engine.state_change import untracked_launches
-from quadrants.lang import impl
 from quadrants.lang.stream import Stream
 
-from eden.engine.solvers.nedo.launch import _CapturingProgram
-
-
-@contextmanager
-def _retain_contexts():
-    rt = impl.get_runtime()
-    original = rt.prog
-    proxy = _CapturingProgram(original)
-    rt._prog = proxy
-    try:
-        yield proxy
-    finally:
-        rt._prog = original
-
+from eden.engine.solvers.nedo.launch import retain_contexts
 
 ptr = ct.c_void_p
 
@@ -121,7 +107,7 @@ class _Bindings:
         g = ptr()
         st = ptr(self.st.cuda_stream)
         # Capture only the already compiled Quadrants call on a distinct stream.
-        with _lock, _retain_contexts(), untracked_launches(), torch.cuda.stream(self.st):
+        with _lock, retain_contexts(), untracked_launches(), torch.cuda.stream(self.st):
             if driver.cuStreamBeginCapture_v2(st, 2):
                 raise RuntimeError("Cannot start binding")
             try:

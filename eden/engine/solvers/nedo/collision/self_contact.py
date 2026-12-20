@@ -1151,6 +1151,42 @@ def _search_boxes(sizes: qd.template(), lo, hi, radius, extent_bits, inv_cell):
 
 
 @qd.func
+def _record_pair(
+    sizes: qd.template(),
+    pairs: NedoSelfContactPairs,
+    vt: qd.template(),
+    lanes: qd.template(),
+    refill: qd.template(),
+    row,
+    b,
+    partner,
+    encoded,
+    distance,
+    count,
+    min_dist,
+):
+    """Use the same ordering, capacity and distance rules for grid hits and exhaustive scans."""
+    if qd.static(lanes == 1):
+        if qd.static(vt):
+            _keep(pairs.vt_tri, row, b, count, partner, sizes.vt_capacity)
+        else:
+            _keep(pairs.ee_edge, row, b, count, partner, sizes.ee_capacity)
+        count += 1
+        min_dist = qd.min(min_dist, distance)
+    elif qd.static(vt):
+        _emit(
+            pairs.vt_tri, pairs.vt_offset, pairs.vt_count, pairs.vt_min_bits, sizes.vt_stride,
+            sizes.counting, refill, sizes.scatter, pairs.vt_repack, row, b, encoded, distance,
+        )  # fmt: skip
+    else:
+        _emit(
+            pairs.ee_edge, pairs.ee_offset, pairs.ee_count, pairs.ee_min_bits, sizes.ee_stride,
+            sizes.counting, refill, sizes.scatter, pairs.ee_repack, row, b, encoded, distance,
+        )  # fmt: skip
+    return count, min_dist
+
+
+@qd.func
 def _vt_row(
     sizes: qd.template(),
     topology: NedoSelfContactTopology,
@@ -1212,52 +1248,18 @@ def _vt_row(
                                         sizes, topology, pos, v, b, t, x, lower, upper, query_radius, exclusion_radius
                                     )
                                     if hit:
-                                        if qd.static(lanes == 1):
-                                            min_dist = qd.min(min_dist, d)
-                                            _keep(pairs.vt_tri, v, b, count, t, sizes.vt_capacity)
-                                            count += 1
-                                        else:
-                                            _emit(
-                                                pairs.vt_tri,
-                                                pairs.vt_offset,
-                                                pairs.vt_count,
-                                                pairs.vt_min_bits,
-                                                sizes.vt_stride,
-                                                sizes.counting,
-                                                refill,
-                                                sizes.scatter,
-                                                pairs.vt_repack,
-                                                v,
-                                                b,
-                                                encoded,
-                                                d,
-                                            )
+                                        count, min_dist = _record_pair(
+                                            sizes, pairs, True, lanes, refill, v, b, t, encoded, d, count, min_dist,
+                                        )  # fmt: skip
                                 j += lanes
     if scan_all:
         t = lane
         while t < sizes.tris:
             hit, d, encoded = _vt_pair(sizes, topology, pos, v, b, t, x, lower, upper, query_radius, exclusion_radius)
             if hit:
-                if qd.static(lanes == 1):
-                    min_dist = qd.min(min_dist, d)
-                    _keep(pairs.vt_tri, v, b, count, t, sizes.vt_capacity)
-                    count += 1
-                else:
-                    _emit(
-                        pairs.vt_tri,
-                        pairs.vt_offset,
-                        pairs.vt_count,
-                        pairs.vt_min_bits,
-                        sizes.vt_stride,
-                        sizes.counting,
-                        refill,
-                        sizes.scatter,
-                        pairs.vt_repack,
-                        v,
-                        b,
-                        encoded,
-                        d,
-                    )
+                count, min_dist = _record_pair(
+                    sizes, pairs, True, lanes, refill, v, b, t, encoded, d, count, min_dist,
+                )  # fmt: skip
             t += lanes
     return count, min_dist
 
@@ -1338,26 +1340,9 @@ def _ee_row(
                                         edge_parallel_epsilon,
                                     )
                                     if hit:
-                                        if qd.static(lanes == 1):
-                                            min_dist = qd.min(min_dist, d)
-                                            _keep(pairs.ee_edge, e, b, count, f, sizes.ee_capacity)
-                                            count += 1
-                                        else:
-                                            _emit(
-                                                pairs.ee_edge,
-                                                pairs.ee_offset,
-                                                pairs.ee_count,
-                                                pairs.ee_min_bits,
-                                                sizes.ee_stride,
-                                                sizes.counting,
-                                                refill,
-                                                sizes.scatter,
-                                                pairs.ee_repack,
-                                                e,
-                                                b,
-                                                encoded,
-                                                d,
-                                            )
+                                        count, min_dist = _record_pair(
+                                            sizes, pairs, False, lanes, refill, e, b, f, encoded, d, count, min_dist,
+                                        )  # fmt: skip
                                 j += lanes
     if scan_all:
         f = lane
@@ -1378,26 +1363,9 @@ def _ee_row(
                 edge_parallel_epsilon,
             )
             if hit:
-                if qd.static(lanes == 1):
-                    min_dist = qd.min(min_dist, d)
-                    _keep(pairs.ee_edge, e, b, count, f, sizes.ee_capacity)
-                    count += 1
-                else:
-                    _emit(
-                        pairs.ee_edge,
-                        pairs.ee_offset,
-                        pairs.ee_count,
-                        pairs.ee_min_bits,
-                        sizes.ee_stride,
-                        sizes.counting,
-                        refill,
-                        sizes.scatter,
-                        pairs.ee_repack,
-                        e,
-                        b,
-                        encoded,
-                        d,
-                    )
+                count, min_dist = _record_pair(
+                    sizes, pairs, False, lanes, refill, e, b, f, encoded, d, count, min_dist,
+                )  # fmt: skip
             f += lanes
     return count, min_dist
 
@@ -3214,28 +3182,3 @@ class SelfContact:
         )
 
     # -------------------------------------------------------------------------------------------- host reads
-
-    def pair_lists(self, env: int = 0) -> dict[str, np.ndarray]:
-        """The stored pairs of environment ``env`` as (row, partner) int32 arrays in list order (row ascending, then
-        slot), plus the raw counts and the overflow bits; for tests and diagnostics (copies device memory).
-        """
-        V, E = self.topology.particle_count, self.topology.edge_count
-        out = {}
-        for kind, partners, counts, rows, cap in (
-            ("vt", self.pairs.vt_tri, self.pairs.vt_count, V, self.sizes.vt_capacity),
-            ("ee", self.pairs.ee_edge, self.pairs.ee_count, E, self.sizes.ee_capacity),
-        ):
-            count = counts.to_numpy()[:rows, env].astype(np.int64)
-            stored = np.minimum(count, cap)
-            table = partners.to_numpy()[:rows, :, env]
-            row_ids = np.repeat(np.arange(rows), stored)
-            slot_ids = np.concatenate([np.arange(s) for s in stored]) if rows else np.zeros(0, np.int64)
-            if self.sizes.counting:
-                offsets = getattr(self.pairs, kind + "_offset").to_numpy()[:, env]
-                ids = table.reshape(-1)[offsets[row_ids] + slot_ids.astype(int)]
-            else:
-                ids = table[row_ids, slot_ids]
-            out[f"{kind}_pairs"] = np.stack([row_ids, ids], axis=1).astype(np.int32)
-            out[f"{kind}_count"] = count.astype(np.int32)
-        out["overflow"] = int(self.pairs.overflow.to_numpy()[env])
-        return out

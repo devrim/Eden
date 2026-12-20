@@ -30,9 +30,9 @@ from genesis.engine.state_change import untracked_launches
 
 from eden.engine.solvers.nedo import NedoCloth, NedoColliderContact, NedoElastic, NedoOptions, create_nedo_scene
 from eden.engine.solvers.nedo.checkpoint import fetch_nedo_weights
-from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements, func_nedo_forces
 from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState
 from eden.engine.solvers.nedo.data import NedoParticles, NedoParticlesInfo
+from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements, func_nedo_forces
 from eden.engine.solvers.nedo.morphs import quat_rotate
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoClothSpec, NedoSoftGrid
 from eden.engine.solvers.nedo.stepper import (
@@ -42,6 +42,15 @@ from eden.engine.solvers.nedo.stepper import (
     func_nedo_finalize,
     func_nedo_pin,
 )
+from tests.engine.solvers.nedo.reference_contact import (
+    detect_self_contact,
+    p4_prepare_pass,
+    reset_reference,
+    truncate,
+    truncate_incremental,
+    truncate_p4_pass,
+)
+from tests.engine.solvers.nedo.reference_optimizer import evaluate_inputs, initialize, start_step, update_adaptive_scale
 
 #: A newton-neural PR 8 checkout and the recordings of task S1.0 made from it. Neither ships with Eden: the tests that
 #: compare against them skip unless ``NEDO_PR8_ROOT`` names the checkout and ``NEDO_RECORDINGS`` (or ``$NEDO_PROGRESS/recordings``) the
@@ -445,29 +454,30 @@ def step_module_by_module(solver) -> None:
     if body_contacts is not None:
         body_contacts.detect(pos)
     if self_contact is not None:
-        stepper._detect_self_contact(solver, pos)
-    truncation.reset_reference(pos)
-    optimizer.initialize(
+        detect_self_contact(stepper, solver, pos)
+    reset_reference(truncation, pos)
+    initialize(
+        optimizer,
         info.dt, particles_info, info.gravity, pos, particles.vel, particles.external_force, pos_prev,
         scratch.inertia, displacement,
     )  # fmt: skip
     _kernel_pin(stepper.sizes, particles_info, particles, scratch.inertia, truncation.state, solver.pin_steps_left)
     if self_contact is not None and stepper._init_passes > 1:
-        truncation.truncate_p4_pass(pos, truncation.state.refresh_b)
+        truncate_p4_pass(truncation, pos, truncation.state.refresh_b)
         for pass_idx in range(1, stepper._init_passes):
             cur, nxt = (
                 (truncation.state.refresh_b, truncation.state.refresh_a)
                 if pass_idx % 2 == 1
                 else (truncation.state.refresh_a, truncation.state.refresh_b)
             )
-            stepper._detect_self_contact(solver, pos, active_envs=cur)
-            truncation.p4_prepare_pass(pos, cur, nxt)
-            truncation.truncate_p4_pass(pos, nxt, active_envs=cur)
+            detect_self_contact(stepper, solver, pos, active_envs=cur)
+            p4_prepare_pass(truncation, pos, cur, nxt)
+            truncate_p4_pass(truncation, pos, nxt, active_envs=cur)
     else:
-        truncation.truncate(pos)
+        truncate(truncation, pos)
     if self_contact is not None:
-        stepper._detect_self_contact(solver, pos)
-        truncation.reset_reference(pos)
+        detect_self_contact(stepper, solver, pos)
+        reset_reference(truncation, pos)
     for k in range(stepper._iterations):
         if body_contacts is not None:
             body_contacts.evaluate(pos, pos_prev, forces.buffers.body_contact, dt)
@@ -488,23 +498,23 @@ def step_module_by_module(solver) -> None:
             forces.buffers,
         )
         if k == 0:
-            optimizer.start_step()
-        optimizer.evaluate_inputs(particles_info, forces.force, pos)
+            start_step(optimizer)
+        evaluate_inputs(optimizer, particles_info, forces.force, pos)
         stepper._network.forward()
         update = optimizer.evaluate_update(particles_info)
         _kernel_add_update(stepper.sizes, update, pos, scratch.pos_before, displacement)
         incremental = self_contact is not None and (optimizer.sizes.inputs != 22 or stepper._init_passes > 1)
         if incremental:
-            truncation.truncate_incremental(pos, scratch.pos_before, update)
+            truncate_incremental(truncation, pos, scratch.pos_before, update)
         else:
-            truncation.truncate(pos)
+            truncate(truncation, pos)
         _kernel_applied(stepper.sizes, pos, scratch.pos_before, scratch.applied)
         optimizer.commit(
             particles_info,
             scratch.applied,
             max_log_scale=math.log(truncation.max_displacement) if incremental else None,
         )
-    optimizer.update_adaptive_scale(info.dt, particles_info, info.gravity, pos_prev, pos, particles.vel)
+    update_adaptive_scale(optimizer, info.dt, particles_info, info.gravity, pos_prev, pos, particles.vel)
     _kernel_finalize(stepper.sizes, info.dt, particles, solver.nedo_state.errno, stepper._non_finite_code)
 
 
@@ -518,12 +528,18 @@ def step_arrays(scene) -> dict[str, np.ndarray]:
     """Every array a NeDO step writes that a later step or a reader sees, by name (copies device memory)."""
     solver = scene.nedo_solver
     stepper = solver.stepper
+    forces = stepper.forces
+    force_names = ["force"]
+    if forces.has_body_contact:
+        force_names.append("body_contact")
+    if forces.has_self_contact:
+        force_names.append("self_contact")
     groups = {
         "particles": (solver.nedo_state.particles, ("pos", "vel", "pos_prev")),
         "history": (stepper.optimizer.history, ("last_gradient", "last_update", "log_scale", "adaptive_scale")),
         "optimizer": (stepper.optimizer.scratch, ("features", "direction", "new_log_scale", "update", "frames")),
         "truncation": (stepper.truncation.state, ("ref_pos", "displacement", "ts_bits")),
-        "forces": (stepper.forces.buffers, ("force", "body_contact", "self_contact")),
+        "forces": (forces.buffers, force_names),
         "stepper": (stepper.scratch, ("inertia", "pos_before", "applied")),
     }
     arrays = {"errno": solver.nedo_state.errno.to_numpy()}

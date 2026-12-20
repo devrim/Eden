@@ -10,7 +10,7 @@ import warp as wp
 from trimesh.geometry import faces_to_edges
 from trimesh.graph import connected_component_labels
 
-from eden.engine.solvers.nedo._warp.state import BodyContact, ContactPlanes
+from eden.engine.solvers.nedo._warp.state import ContactPlanes
 from eden.engine.solvers.nedo._warp.warp_utils import KernelLauncher, device_from_torch, from_torch, warp_stream
 
 wp.set_module_options({"enable_backward": False})
@@ -626,185 +626,32 @@ def _component_contacts_cached(
 
 
 @wp.kernel
-def _closest_planes(
-    candidate: wp.array[wp.vec3],
-    current: wp.array[wp.vec3],
-    next: wp.array[wp.vec3],
-    faces: wp.array2d[wp.int32],
-    mesh: wp.uint64,
-    max_dist: float,
-    bounds_lo: wp.array2d[float],
-    bounds_hi: wp.array2d[float],
-    cull_radius: float,
-    prev_faces: wp.array[wp.int32],
-    points: wp.array[wp.vec3],
-    motion: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-):
-    i = wp.tid()
-    pt = candidate[i]
-    if _outside_bounds(pt, bounds_lo, bounds_hi, 0, cull_radius):
-        up = wp.vec3(0.0, 1.0, 0.0)
-        points[i] = pt - 1.0e8 * up
-        motion[i] = wp.vec3(0.0)
-        normals[i] = up
-        return
-    search_r = max_dist
-    has_cache = prev_faces.shape[0] > 0
-    if has_cache:
-        search_r = _tighten_radius(pt, next, faces, prev_faces[i], max_dist)
-    p, d, face, _weights, n, _gap = contact_point(pt, current, next, faces, mesh, search_r)
-    if has_cache:
-        prev_faces[i] = wp.int32(face)
-    points[i] = p
-    motion[i] = d
-    normals[i] = n
-
-
-@wp.kernel
-def _closest(
-    candidate: wp.array[wp.vec3],
-    current: wp.array[wp.vec3],
-    next: wp.array[wp.vec3],
-    faces: wp.array2d[wp.int32],
-    mesh: wp.uint64,
-    max_dist: float,
-    points: wp.array[wp.vec3],
-    motion: wp.array[wp.vec3],
-    ids: wp.array[wp.int64],
-    bary: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    clearance: wp.array[float],
-):
-    i = wp.tid()
-    p, d, face, weights, n, gap = contact_point(candidate[i], current, next, faces, mesh, max_dist)
-    points[i] = p
-    motion[i] = d
-    ids[i] = face
-    bary[i] = weights
-    normals[i] = n
-    clearance[i] = gap
-
-
-@wp.kernel
 def _component_contacts(
-    candidate: wp.array2d[wp.vec3],
-    current: wp.array2d[wp.vec3],
-    next: wp.array2d[wp.vec3],
+    candidate: wp.array[wp.vec3],
+    current: wp.array[wp.vec3],
+    next: wp.array[wp.vec3],
     shapes: wp.array[BodyShape],
-    shape_count: int,
     max_dist: float,
     bounds_lo: wp.array2d[float],
     bounds_hi: wp.array2d[float],
     cull_radius: float,
-    prev_faces: wp.array3d[wp.int32],
-    points: wp.array3d[wp.vec3],
-    motion: wp.array3d[wp.vec3],
-    normals: wp.array3d[wp.vec3],
+    points: wp.array2d[wp.vec3],
+    motion: wp.array2d[wp.vec3],
+    normals: wp.array2d[wp.vec3],
 ):
-    row, i, component = wp.tid()
-    pt = candidate[row, i]
+    i, component = wp.tid()
+    pt = candidate[i]
     if _outside_bounds(pt, bounds_lo, bounds_hi, component, cull_radius):
         up = wp.vec3(0.0, 1.0, 0.0)
-        points[row, i, component] = pt - 1.0e8 * up
-        motion[row, i, component] = wp.vec3(0.0)
-        normals[row, i, component] = up
+        points[i, component] = pt - 1.0e8 * up
+        motion[i, component] = wp.vec3(0.0)
+        normals[i, component] = up
         return
-    shape = shapes[row * shape_count + component]
-    search_r = max_dist
-    has_cache = prev_faces.shape[0] > 0
-    if has_cache:
-        search_r = _tighten_radius(pt, next[row], shape.faces, prev_faces[row, i, component], max_dist)
-    p, d, face, _weights, n, _gap = contact_point(pt, current[row], next[row], shape.faces, shape.mesh, search_r)
-    if has_cache:
-        prev_faces[row, i, component] = wp.int32(face)
-    points[row, i, component] = p
-    motion[row, i, component] = d
-    normals[row, i, component] = n
-
-
-def allocate_contact_outputs(candidate):
-    points = torch.empty_like(candidate)
-    motion = torch.empty_like(candidate)
-    bary = torch.empty_like(candidate)
-    normals = torch.empty_like(candidate)
-    ids = torch.empty(candidate.shape[:-1], dtype=torch.int64, device=candidate.device)
-    clearance = candidate.new_empty(candidate.shape[:-1])
-    tensors = (points, motion, ids, bary, normals, clearance)
-    arrays = [
-        from_torch(points, dtype=wp.vec3),
-        from_torch(motion, dtype=wp.vec3),
-        from_torch(ids),
-        from_torch(bary, dtype=wp.vec3),
-        from_torch(normals, dtype=wp.vec3),
-        from_torch(clearance),
-    ]
-    return tensors, arrays
-
-
-def query_components(
-    candidate,
-    body_next,
-    body_current,
-    shapes,
-    shape_count,
-    max_dist=1.0e8,
-    *,
-    outputs=None,
-    prev_faces=None,
-    bounds=None,
-    cull_radius=0.0,
-    launcher=None,
-):
-    if outputs is None:
-        outputs = [candidate.new_empty((*candidate.shape[:2], shape_count, 3)) for _ in range(3)]
-    if prev_faces is None:
-        prev_faces = candidate.new_empty((0, 0, 0), dtype=torch.int32)
-    elif prev_faces.ndim == 2:
-        prev_faces = prev_faces[None]
-    if bounds is None:
-        empty_bounds = candidate.new_empty((0, 3))
-        lo_wp = from_torch(empty_bounds)
-        hi_wp = lo_wp
-    else:
-        lo_wp, hi_wp = bounds
-    dim = (*candidate.shape[:2], shape_count)
-    dev = device_from_torch(candidate.device)
-    if launcher is None:
-        args = [
-            from_torch(candidate, dtype=wp.vec3),
-            from_torch(body_current, dtype=wp.vec3),
-            from_torch(body_next, dtype=wp.vec3),
-            shapes,
-            shape_count,
-            float(max_dist),
-            lo_wp,
-            hi_wp,
-            float(cull_radius),
-            from_torch(prev_faces),
-            from_torch(outputs[0], dtype=wp.vec3),
-            from_torch(outputs[1], dtype=wp.vec3),
-            from_torch(outputs[2], dtype=wp.vec3),
-        ]
-        wp.launch(_component_contacts, dim, inputs=args, device=dev)
-    else:
-        args = [
-            (candidate, wp.vec3),
-            (body_current, wp.vec3),
-            (body_next, wp.vec3),
-            shapes,
-            shape_count,
-            float(max_dist),
-            lo_wp,
-            hi_wp,
-            float(cull_radius),
-            prev_faces,
-            (outputs[0], wp.vec3),
-            (outputs[1], wp.vec3),
-            (outputs[2], wp.vec3),
-        ]
-        launcher.launch(_component_contacts, dim, inputs=args, device=dev)
-    return outputs
+    shape = shapes[component]
+    p, d, _face, _weights, n, _gap = contact_point(pt, current, next, shape.faces, shape.mesh, max_dist)
+    points[i, component] = p
+    motion[i, component] = d
+    normals[i, component] = n
 
 
 class BodyContactQuery:
@@ -816,16 +663,12 @@ class BodyContactQuery:
         self.faces = faces.to(dtype=torch.int32).contiguous().clone()
         self._faces_wp = from_torch(self.faces)
         self.launcher = KernelLauncher()
-        self.indices = self.faces.flatten().contiguous()
         self.components = _components(self.faces)
         self.component_indices = [part.flatten().contiguous() for part in self.components]
         self.component_meshes = []
         self.shapes = []
         self.shape_array = None
-        self.mesh = None
         self.points = None
-        self._empty_prev_faces = faces.new_empty(0, dtype=torch.int32)
-        self._empty_prev_faces_3d = faces.new_empty((0, 0, 0), dtype=torch.int32)
 
         comp_verts = []
         comp_ids = []
@@ -855,13 +698,11 @@ class BodyContactQuery:
         self._cache_pos = None
         self._cache_bacc = None
         self._cache_val = None
-        self._refit_plan_key = None
         self._refit_plan = None
 
-    def _get_refit_plan(self, meshes, device):
-        key = tuple(m.id for m in meshes)
-        if key == self._refit_plan_key:
-            return self._refit_plan
+    def _build_refit_plan(self, device):
+        # Topology is fixed for the lifetime of a recorded scene.
+        meshes = self.component_meshes
         n = len(meshes)
         ids_wp = wp.array([m.id for m in meshes], dtype=wp.uint64, device=device)
         sizes_wp = wp.zeros(n * 3, dtype=wp.int32, device=device)
@@ -874,7 +715,7 @@ class BodyContactQuery:
             tri_off.append(tri_off[-1] + int(t))
             node_off.append(node_off[-1] + int(nd))
             leaf_off.append(leaf_off[-1] + int(lf))
-        plan = (
+        return (
             ids_wp,
             wp.array(tri_off, dtype=wp.int32, device=device),
             wp.array(node_off, dtype=wp.int32, device=device),
@@ -883,18 +724,13 @@ class BodyContactQuery:
             max(tri_off[-1], node_off[-1]),
             leaf_off[-1],
         )
-        self._refit_plan_key = key
-        self._refit_plan = plan
-        return plan
 
-    def _refit_meshes_fast(self, meshes, dev):
-        if not meshes:
-            return
+    def _refit_meshes_fast(self, dev):
         if not dev.is_cuda:
-            for mesh in meshes:
+            for mesh in self.component_meshes:
                 mesh.refit()
             return
-        ids_wp, tri_off_wp, node_off_wp, leaf_off_wp, n, prep_n, leaf_n = self._get_refit_plan(meshes, dev)
+        ids_wp, tri_off_wp, node_off_wp, leaf_off_wp, n, prep_n, leaf_n = self._refit_plan
         if prep_n > 0:
             self.launcher.launch(_refit_prep_all, prep_n, inputs=[ids_wp, tri_off_wp, node_off_wp, n], device=dev)
         if leaf_n > 0:
@@ -951,59 +787,29 @@ class BodyContactQuery:
                 _add_body_accum, n_comp, inputs=[self._body_accum_wp, self._comp_disp_wp], device=device
             )
 
-    def reset_mesh(self):
-        """Drop cached BVH meshes while preserving precomputed face components."""
-        self.points = None
-        self.mesh = None
-        self.component_meshes.clear()
-        self.shapes.clear()
-        self.shape_array = None
-        self._body_accum.zero_()
-        self._cache_target_ptr = None
-        self._refit_plan_key = None
-        self._refit_plan = None
-
-    def refit(self, body, *, merged=True, update_bounds=True):
+    def refit(self, body):
         dev = wp.device_from_torch(body.device)
         if self.points is None:
             self.points = body.contiguous().clone()
             self._body_accum.zero_()
             points_wp = from_torch(self.points, dtype=wp.vec3)
-            if merged or len(self.components) == 1:
-                self.mesh = wp.Mesh(points=points_wp, indices=from_torch(self.indices))
-            if len(self.components) > 1:
-                for comp_faces, indices in zip(self.components, self.component_indices):
-                    mesh = wp.Mesh(points=points_wp, indices=from_torch(indices))
-                    self.component_meshes.append(mesh)
-                    shape = BodyShape()
-                    shape.mesh = mesh.id
-                    shape.faces = from_torch(comp_faces)
-                    self.shapes.append(shape)
-                self.shape_array = wp.array(self.shapes, dtype=BodyShape, device=dev)
-            if update_bounds:
-                self._update_bounds(points_wp, points_wp, dev, 0)
+            for faces, indices in zip(self.components, self.component_indices, strict=True):
+                mesh = wp.Mesh(points=points_wp, indices=from_torch(indices))
+                self.component_meshes.append(mesh)
+                shape = BodyShape()
+                shape.mesh = mesh.id
+                shape.faces = from_torch(faces)
+                self.shapes.append(shape)
+            self.shape_array = wp.array(self.shapes, dtype=BodyShape, device=dev)
+            self._update_bounds(points_wp, points_wp, dev, 0)
             if dev.is_cuda:
-                meshes_to_refit = []
-                if merged and self.mesh is not None or len(self.components) == 1 and self.mesh is not None:
-                    meshes_to_refit.append(self.mesh)
-                meshes_to_refit.extend(self.component_meshes)
-                self._get_refit_plan(meshes_to_refit, dev)
+                self._refit_plan = self._build_refit_plan(dev)
         else:
-            prev_wp = from_torch(self.points, dtype=wp.vec3)
-            if update_bounds:
-                body_c = body if body.is_contiguous() else body.contiguous()
-                self._update_bounds(from_torch(body_c, dtype=wp.vec3), prev_wp, dev, 1)
+            self._update_bounds(
+                from_torch(body.contiguous(), dtype=wp.vec3), from_torch(self.points, dtype=wp.vec3), dev, 1
+            )
             self.points.copy_(body)
-            points_wp = from_torch(self.points, dtype=wp.vec3)
-            meshes_to_refit = []
-            if merged:
-                if self.mesh is None:
-                    self.mesh = wp.Mesh(points=points_wp, indices=from_torch(self.indices))
-                else:
-                    meshes_to_refit.append(self.mesh)
-            meshes_to_refit.extend(self.component_meshes)
-            self._refit_meshes_fast(meshes_to_refit, dev)
-        return self.mesh.id if self.mesh is not None else None
+            self._refit_meshes_fast(dev)
 
     def allocate_planes(self, n, device) -> ContactPlanes:
         shape = (n, len(self.components), 3)
@@ -1012,34 +818,6 @@ class BodyContactQuery:
             torch.empty(shape, device=device),
             torch.empty(shape, device=device),
         )
-
-    @torch.no_grad()
-    def query(self, candidate, body_next, body_current=None, *, max_dist=1.0e8):
-        if body_current is None:
-            body_current = body_next
-        with wp.ScopedStream(warp_stream(candidate.device), sync_enter=False, sync_exit=False):
-            mesh = self.refit(body_next, merged=True)
-            tensors, outputs = allocate_contact_outputs(candidate)
-            wp.launch(
-                _closest,
-                len(candidate),
-                inputs=[
-                    from_torch(candidate, dtype=wp.vec3),
-                    from_torch(body_current, dtype=wp.vec3),
-                    from_torch(body_next, dtype=wp.vec3),
-                    from_torch(self.faces),
-                    wp.uint64(mesh),
-                    float(max_dist),
-                ],
-                outputs=outputs,
-                device=wp.device_from_torch(candidate.device),
-            )
-            if len(self.components) == 1:
-                return BodyContact.single(*tensors)
-            collisions = query_components(
-                candidate[None], body_next[None], body_current[None], self.shape_array, len(self.components), max_dist
-            )
-        return BodyContact(*tensors, *(tensor[0] for tensor in collisions))
 
     @torch.no_grad()
     def query_into(
@@ -1060,102 +838,46 @@ class BodyContactQuery:
         n_comp = len(self.components)
         with wp.ScopedStream(warp_stream(candidate.device), sync_enter=False, sync_exit=False):
             if refit or self.points is None:
-                self.refit(body_next, merged=n_comp == 1)
-            if prev_faces is not None:
-                total = len(candidate) * n_comp
-                max_d = float(max_dist)
-                probe_margin = min(max_d, 0.010) if max_d < 1.0 else 0.0
-                self._ensure_cache(total, candidate.device, target.collision_points.data_ptr(), max_d, prev_faces)
-                if n_comp == 1:
-                    self.launcher.launch(
-                        _closest_planes_cached,
-                        len(candidate),
-                        inputs=[
-                            (candidate, wp.vec3),
-                            (body_current, wp.vec3),
-                            (body_next, wp.vec3),
-                            self._faces_wp,
-                            wp.uint64(self.mesh.id),
-                            max_d,
-                            probe_margin,
-                            self._bounds_lo_wp,
-                            self._bounds_hi_wp,
-                            float(cull_radius),
-                            self._body_accum_wp,
-                            self._comp_closed_wp,
-                            prev_faces.reshape(-1),
-                            (self._cache_pos, wp.vec3),
-                            self._cache_bacc,
-                            self._cache_val,
-                            (target.collision_points.squeeze(1), wp.vec3),
-                            (target.collision_displacement.squeeze(1), wp.vec3),
-                            (target.collision_normals.squeeze(1), wp.vec3),
-                        ],
-                        device=dev,
-                    )
-                else:
-                    self.launcher.launch(
-                        _component_contacts_cached,
-                        (len(candidate), n_comp),
-                        inputs=[
-                            (candidate, wp.vec3),
-                            (body_current, wp.vec3),
-                            (body_next, wp.vec3),
-                            self.shape_array,
-                            n_comp,
-                            max_d,
-                            probe_margin,
-                            self._bounds_lo_wp,
-                            self._bounds_hi_wp,
-                            float(cull_radius),
-                            self._body_accum_wp,
-                            self._comp_closed_wp,
-                            prev_faces.reshape(-1),
-                            (self._cache_pos, wp.vec3),
-                            self._cache_bacc,
-                            self._cache_val,
-                            (target.collision_points.reshape(-1, 3), wp.vec3),
-                            (target.collision_displacement.reshape(-1, 3), wp.vec3),
-                            (target.collision_normals.reshape(-1, 3), wp.vec3),
-                        ],
-                        device=dev,
-                    )
-            elif n_comp == 1:
+                self.refit(body_next)
+            inputs = [(candidate, wp.vec3), (body_current, wp.vec3), (body_next, wp.vec3)]
+            bounds = [self._bounds_lo_wp, self._bounds_hi_wp, float(cull_radius)]
+            outputs = (target.collision_points, target.collision_displacement, target.collision_normals)
+            if prev_faces is None:
+                # Diagnostics query the current geometry without touching the solver's cache.
                 self.launcher.launch(
-                    _closest_planes,
-                    len(candidate),
-                    inputs=[
-                        (candidate, wp.vec3),
-                        (body_current, wp.vec3),
-                        (body_next, wp.vec3),
-                        self._faces_wp,
-                        wp.uint64(self.mesh.id),
-                        float(max_dist),
-                        self._bounds_lo_wp,
-                        self._bounds_hi_wp,
-                        float(cull_radius),
-                        self._empty_prev_faces,
-                        (target.collision_points.squeeze(1), wp.vec3),
-                        (target.collision_displacement.squeeze(1), wp.vec3),
-                        (target.collision_normals.squeeze(1), wp.vec3),
-                    ],
+                    _component_contacts,
+                    (len(candidate), n_comp),
+                    inputs=[*inputs, self.shape_array, float(max_dist), *bounds, *((out, wp.vec3) for out in outputs)],
                     device=dev,
                 )
+                return
+
+            max_d = float(max_dist)
+            probe_margin = min(max_d, 0.010) if max_d < 1.0 else 0.0
+            self._ensure_cache(
+                len(candidate) * n_comp, candidate.device, target.collision_points.data_ptr(), max_d, prev_faces
+            )
+            if n_comp == 1:
+                kernel, dim = _closest_planes_cached, len(candidate)
+                inputs.extend((self._faces_wp, wp.uint64(self.component_meshes[0].id)))
             else:
-                query_components(
-                    candidate[None],
-                    body_next[None],
-                    body_current[None],
-                    self.shape_array,
-                    n_comp,
-                    max_dist,
-                    outputs=(
-                        target.collision_points[None],
-                        target.collision_displacement[None],
-                        target.collision_normals[None],
-                    ),
-                    prev_faces=self._empty_prev_faces_3d,
-                    bounds=(self._bounds_lo_wp, self._bounds_hi_wp),
-                    cull_radius=cull_radius,
-                    launcher=self.launcher,
-                )
+                kernel, dim = _component_contacts_cached, (len(candidate), n_comp)
+                inputs.extend((self.shape_array, n_comp))
+            self.launcher.launch(
+                kernel,
+                dim,
+                inputs=[
+                    *inputs,
+                    max_d,
+                    probe_margin,
+                    *bounds,
+                    self._body_accum_wp,
+                    self._comp_closed_wp,
+                    prev_faces.reshape(-1),
+                    (self._cache_pos, wp.vec3),
+                    self._cache_bacc,
+                    self._cache_val,
+                    *((out.reshape(-1, 3), wp.vec3) for out in outputs),
+                ],
+                device=dev,
+            )

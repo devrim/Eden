@@ -30,6 +30,7 @@ from eden.engine.solvers.nedo.data import NedoParticlesInfo
 from eden.engine.solvers.nedo.network import NedoNetwork
 from eden.engine.solvers.nedo.optimizer import CHUNK_ROWS, NedoOptimizer
 from tests.engine.solvers.nedo.recorded_scenes import PR_PARITY, PR_WEIGHTS, RECORDINGS, weights_path
+from tests.engine.solvers.nedo.reference_optimizer import evaluate_inputs, initialize, start_step, update_adaptive_scale
 
 RUN_RECORDINGS = Path(os.environ.get("NEDO_RUN_RECORDINGS", RECORDINGS))
 SCENES = ("cloth_hang", "cloth_sphere", "tet_drop", "two_layer")
@@ -190,14 +191,14 @@ def iteration_errors(opt: NedoOptimizer, info, run: dict, prefix: str) -> dict[s
     positions = vectors(run[prefix + "forces/particle_q"].numpy()[:, None])
     errors = {}
     # the chain with the port's own frames
-    opt.evaluate_inputs(info, forces, positions)
+    evaluate_inputs(opt, info, forces, positions)
     errors["frames (abs)"] = float(np.abs(s.frames.to_numpy()[:, 0] - run[prefix + "opt/frames"].numpy()).max())
     errors["features with the port's frames"] = relative_error(
         s.features.to_numpy()[:, 0], run[prefix + "opt/features"]
     )
     # each stage fed the recorded inputs
     s.frames.from_numpy(run[prefix + "opt/frames"].numpy()[:, None])
-    opt.evaluate_inputs(info, forces, positions, fit_frames=False)
+    evaluate_inputs(opt, info, forces, positions, fit_frames=False)
     errors["gradient"] = relative_error(s.gradient.to_numpy()[:, 0], run[prefix + "opt/gradient"])
     errors["peak"] = relative_error(s.peak.to_numpy()[:, 0], run[prefix + "opt/peak"][:, 0])
     errors["scaled squares"] = relative_error(
@@ -238,7 +239,8 @@ def test_frame_fit_matches_the_training_recording(parity):
     """S1.6 acceptance: the frames at every recorded iterate within 1e-4 of the training code's."""
     opt = parity_optimizer(parity)
     for iteration in parity["iterations"]:
-        opt.evaluate_inputs(
+        evaluate_inputs(
+            opt,
             parity_info(parity),
             vectors(-iteration["gradient"].numpy()[:, None]),
             vectors(iteration["positions"].numpy()[:, None]),
@@ -269,7 +271,7 @@ def test_update_and_log_scale_match_the_training_recording(parity):
         opt.scratch.frames.from_numpy(iteration["frames"].numpy()[:, None])
         forces = vectors(-iteration["gradient"].numpy()[:, None])
         positions = vectors(iteration["positions"].numpy()[:, None])
-        opt.evaluate_inputs(info, forces, positions, fit_frames=False)
+        evaluate_inputs(opt, info, forces, positions, fit_frames=False)
         opt.run_network(network)
         update = opt.evaluate_update(info).to_numpy()[:, 0]
         expected = np.where(pinned[:, None], 0.0, iteration["update"].numpy())
@@ -328,7 +330,7 @@ def test_the_first_iteration_of_a_step_starts_with_a_clear_history(scene):
         opt.history.last_gradient.from_numpy(run[f"{step}/pre/last_gradient"].numpy()[:, None])
         opt.history.last_update.from_numpy(run[f"{step}/pre/last_update"].numpy()[:, None])
         opt.history.log_scale.from_numpy(run[f"{step}/pre/log_scale"].numpy()[:, :, None])
-        opt.start_step()
+        start_step(opt)
         assert np.array_equal(opt.history.last_gradient.to_numpy()[:, 0], run[f"{step}/it00/opt/last_gradient"].numpy())
         assert np.array_equal(opt.history.last_update.to_numpy()[:, 0], run[f"{step}/it00/opt/last_update"].numpy())
         assert np.array_equal(opt.history.log_scale.to_numpy()[:, :, 0], run[f"{step}/it00/opt/log_scale"].numpy())
@@ -359,12 +361,13 @@ def test_step_start_and_adaptive_scale_match_the_pr_cpu_recording(scene):
         vel = vectors(run[f"{step}/pre/particle_qd"].numpy()[:, None])
         external = vectors(run[f"{step}/pre/particle_f"].numpy()[:, None])
         pos_prev, inertia, displacement = (vectors(np.zeros((count, 1, 3))) for _ in range(3))
-        opt.initialize(duration(dt), info, gravity, pos, vel, external, pos_prev, inertia, displacement)
+        initialize(opt, duration(dt), info, gravity, pos, vel, external, pos_prev, inertia, displacement)
         assert np.array_equal(pos_prev.to_numpy()[:, 0], run[f"{step}/init/particle_q_prev"].numpy())
         assert relative_error(inertia.to_numpy()[:, 0], run[f"{step}/init/inertia"]) <= 1.0e-6
         start = run[f"{step}/init/trunc/displacements_in"]
         assert relative_error(displacement.to_numpy()[:, 0], start) <= 1.0e-6
-        opt.update_adaptive_scale(
+        update_adaptive_scale(
+            opt,
             duration(dt),
             info,
             gravity,
@@ -415,7 +418,7 @@ def test_adaptive_scale_is_one_in_free_fall_and_zero_at_rest():
     v0[:, 0] = [0.3, -0.1, 0.2]
     x1 = x0.copy()
     x1[:, 0] = x0[:, 0] + dt * (v0[:, 0] + dt * g)  # environment 0 falls, environment 1 rests
-    opt.update_adaptive_scale(duration(dt), info, gravity, vectors(x0), vectors(x1), vectors(v0))
+    update_adaptive_scale(opt, duration(dt), info, gravity, vectors(x0), vectors(x1), vectors(v0))
     scale = opt.history.adaptive_scale.to_numpy()
     assert np.abs(scale[:2, 0] - 1.0).max() < 1.0e-2
     assert scale[:2, 1].max() == 0.0
@@ -425,7 +428,8 @@ def test_adaptive_scale_is_one_in_free_fall_and_zero_at_rest():
     inertia = vectors(np.zeros((3, 2, 3)))
     pos_prev = vectors(np.zeros((3, 2, 3)))
     v1 = np.random.default_rng(1).standard_normal((3, 2, 3)).astype(np.float32)
-    opt.initialize(
+    initialize(
+        opt,
         duration(dt),
         info,
         gravity,
@@ -440,7 +444,7 @@ def test_adaptive_scale_is_one_in_free_fall_and_zero_at_rest():
     expected[2] = 0.0
     assert np.abs(displacement.to_numpy() - expected).max() < 1.0e-6
     # zero gravity gives scale 0
-    opt.update_adaptive_scale(duration(dt), info, vectors(np.zeros((2, 3))), vectors(x0), vectors(x1), vectors(v0))
+    update_adaptive_scale(opt, duration(dt), info, vectors(np.zeros((2, 3))), vectors(x0), vectors(x1), vectors(v0))
     assert opt.history.adaptive_scale.to_numpy().max() == 0.0
 
 
@@ -462,7 +466,7 @@ def test_initialization_modes():
     ):
         opt = _line(4, initialization=mode)
         out = [vectors(np.zeros((4, 1, 3))) for _ in range(3)]
-        opt.initialize(duration(dt), info, vectors(g[None]), vectors(x), vectors(v), vectors(f), *out)
+        initialize(opt, duration(dt), info, vectors(g[None]), vectors(x), vectors(v), vectors(f), *out)
         pos_prev, inertia, displacement = (array.to_numpy() for array in out)
         assert np.array_equal(pos_prev, x)
         free = np.array([True, True, False, False])
@@ -476,8 +480,8 @@ def test_adaptive_scale_update_is_skipped_outside_the_adaptive_mode():
     opt = _line(2, initialization="inertia-velocity-only")
     opt.history.adaptive_scale.from_numpy(np.full((2, 1), 0.25, dtype=np.float32))
     zeros = vectors(np.zeros((2, 1, 3)))
-    opt.update_adaptive_scale(
-        duration(0.01), particles_info([1, 1], [1.0, 1.0]), vectors([[0.0, 0.0, -9.81]]), zeros, zeros, zeros
+    update_adaptive_scale(
+        opt, duration(0.01), particles_info([1, 1], [1.0, 1.0]), vectors([[0.0, 0.0, -9.81]]), zeros, zeros, zeros
     )
     assert np.all(opt.history.adaptive_scale.to_numpy() == 0.25)
 
@@ -488,7 +492,7 @@ def test_adaptive_scale_update_is_skipped_outside_the_adaptive_mode():
 
 
 def _run_iteration(opt: NedoOptimizer, info, forces, positions, direction, new_log_scale, applied=None):
-    opt.evaluate_inputs(info, vectors(forces), vectors(positions))
+    evaluate_inputs(opt, info, vectors(forces), vectors(positions))
     opt.scratch.direction.from_numpy(np.ascontiguousarray(direction, dtype=np.float32))
     opt.scratch.new_log_scale.from_numpy(np.ascontiguousarray(new_log_scale, dtype=np.float32))
     update = opt.evaluate_update(info).to_numpy()
@@ -560,7 +564,7 @@ def test_history_at_step_start(option, clears_vectors, resets_scale):
     opt.history.last_gradient.from_numpy(stored)
     opt.history.last_update.from_numpy(stored)
     opt.history.log_scale.from_numpy(np.full((1, 1, 1), -6.0, dtype=np.float32))
-    opt.start_step()
+    start_step(opt)
     expected = 0.0 if clears_vectors else 0.5
     assert np.all(opt.history.last_gradient.to_numpy() == expected)
     assert np.all(opt.history.last_update.to_numpy() == expected)
@@ -571,7 +575,7 @@ def _network_iteration(opt: NedoOptimizer, network, info, run: dict, prefix: str
     """One iteration at the recorded iterate of ``prefix``, with the port's own frames, network and update."""
     forces = vectors(run[prefix + "forces/total"].numpy()[:, None])
     positions = vectors(run[prefix + "forces/particle_q"].numpy()[:, None])
-    opt.evaluate_inputs(info, forces, positions)
+    evaluate_inputs(opt, info, forces, positions)
     opt.run_network(network)
     opt.commit(info, opt.evaluate_update(info))
 
@@ -587,7 +591,7 @@ def test_pinning_half_a_cloth_mid_run_matches_a_fresh_optimizer_with_those_flags
     opt = recorded_optimizer(model)
     network = NedoNetwork(network_checkpoint, opt.topology, 1)
     prefixes = [prefix for prefix in detail_prefixes(run) if prefix.startswith("step001/")]
-    opt.start_step()
+    start_step(opt)
     for prefix in prefixes[:2]:
         _network_iteration(opt, network, info, run, prefix)
     assert np.abs(opt.history.last_update.to_numpy()).max() > 0.0
@@ -605,7 +609,7 @@ def test_pinning_half_a_cloth_mid_run_matches_a_fresh_optimizer_with_those_flags
     prefix = prefixes[2]
     forces = vectors(run[prefix + "forces/total"].numpy()[:, None])
     positions = vectors(run[prefix + "forces/particle_q"].numpy()[:, None])
-    opt.evaluate_inputs(info, forces, positions)
+    evaluate_inputs(opt, info, forces, positions)
     assert np.array_equal(opt.scratch.free_count.to_numpy()[:, 0], expected_free_count)
 
     opt.notify_flags_changed()
@@ -615,7 +619,7 @@ def test_pinning_half_a_cloth_mid_run_matches_a_fresh_optimizer_with_those_flags
     assert np.array_equal(opt.history.adaptive_scale.to_numpy(), adaptive)
 
     fresh = recorded_optimizer(model)
-    fresh.start_step()
+    start_step(fresh)
     for optimizer in (opt, fresh):
         _network_iteration(optimizer, network, info, run, prefix)
     assert np.array_equal(opt.scratch.free_count.to_numpy()[:, 0], expected_free_count)
@@ -683,7 +687,7 @@ def test_the_frame_of_an_isolated_particle_is_the_one_of_svd3():
         n_envs=1,
         initial_log_scale=-9.0,
     )
-    opt.evaluate_inputs(particles_info([1, 1], [1.0, 1.0]), vectors(np.zeros((2, 1, 3))), vectors(np.ones((2, 1, 3))))
+    evaluate_inputs(opt, particles_info([1, 1], [1.0, 1.0]), vectors(np.zeros((2, 1, 3))), vectors(np.ones((2, 1, 3))))
     assert np.abs(opt.scratch.frames.to_numpy()[:, 0] - SVD3_ROTATION_OF_ZERO).max() <= 1.0e-7
 
 
@@ -700,11 +704,11 @@ def _batch_run(parity, network_checkpoint, envs: list[int], chunk_rows: int) -> 
     rng = np.random.default_rng(5)
     noise = rng.standard_normal((4, 3, len(parity["node_ids"]), 3)).astype(np.float32)
     outputs = {}
-    opt.start_step()
+    start_step(opt)
     for k, iteration in enumerate(parity["iterations"]):
         positions = np.stack([iteration["positions"].numpy() + 1.0e-3 * noise[b, 0] for b in envs], 1)
         forces = np.stack([-iteration["gradient"].numpy() * (1.0 + 0.1 * b) + noise[b, 1] for b in envs], 1)
-        opt.evaluate_inputs(info, vectors(forces), vectors(positions))
+        evaluate_inputs(opt, info, vectors(forces), vectors(positions))
         opt.run_network(network)
         update = opt.evaluate_update(info)
         opt.commit(info, update)
@@ -768,7 +772,7 @@ def test_log_scale_underflow_does_not_produce_nan_features():
     info = particles_info([1, 1, 0], [1.0, 1.0, 0.0])
     pos = vectors(np.array([[[0.0, 0.0, 0.0]], [[0.1, 0.0, 0.0]], [[0.2, 0.0, 0.0]]], dtype=np.float32))
     force = vectors(np.zeros((3, 1, 3), dtype=np.float32))
-    opt.evaluate_inputs(info, force, pos, fit_frames=True)
+    evaluate_inputs(opt, info, force, pos, fit_frames=True)
     feats = opt.scratch.features.to_numpy()
     assert np.isfinite(feats).all()
     assert np.all(feats[:, :, 6:9] == 0.0)
@@ -784,7 +788,7 @@ def test_three_iteration_history_shifts_and_resets():
         gradients[2] = 0
         opt.scratch.gradient.from_numpy(gradients)
         opt.commit(info, vectors(-gradients))
-    opt.start_step()
+    start_step(opt)
     older = opt.history.older.to_numpy().reshape(3, 4, 2, 3)
     np.testing.assert_array_equal(
         older[:2], np.broadcast_to(np.array([3, -3, 2, -2])[None, :, None, None], (2, 4, 2, 3))

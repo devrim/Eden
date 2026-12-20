@@ -8,10 +8,6 @@ from scipy import sparse
 from trimesh.graph import connected_component_labels
 
 
-def _pair_tensor(items, device) -> torch.Tensor:
-    return torch.tensor(items, dtype=torch.long, device=device).reshape(-1, 2)
-
-
 def mesh_topology(faces: torch.Tensor):
     device = faces.device
     if not len(faces):
@@ -127,23 +123,3 @@ def stitch_contact_filter_keys(faces, edges, vertex_count, rings, indices, ratio
     ee = ev @ near @ ev.T
     ee.setdiag(False)
     return sparse_pair_keys(vt).to(faces.device), sparse_pair_keys(ee).to(faces.device)
-
-
-def _spread_bits_10(n: torch.Tensor) -> torch.Tensor:
-    n = (n | (n << 16)) & 0x030000FF
-    n = (n | (n << 8)) & 0x0300F00F
-    n = (n | (n << 4)) & 0x030C30C3
-    n = (n | (n << 2)) & 0x09249249
-    return n
-
-
-def morton_mesh_permutation(rest: torch.Tensor, faces: torch.Tensor):
-    lo = rest.amin(0)
-    span = (rest.amax(0) - lo).clamp_min(1e-6)
-    q = ((rest - lo) / span * 1023.0).clamp(0, 1023).to(torch.int64)
-    code = _spread_bits_10(q[:, 0]) | (_spread_bits_10(q[:, 1]) << 1) | (_spread_bits_10(q[:, 2]) << 2)
-    perm = torch.argsort(code)
-    inv_perm = torch.empty_like(perm)
-    inv_perm[perm] = torch.arange(len(perm), device=rest.device)
-    face_order = torch.argsort(inv_perm[faces].amin(1))
-    return perm, inv_perm, face_order

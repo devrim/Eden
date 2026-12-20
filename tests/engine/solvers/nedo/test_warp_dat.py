@@ -160,3 +160,80 @@ def test_graph_replay_preserves_bound_arguments(runtime):
         torch.testing.assert_close(first, 2.0 * x)
         torch.testing.assert_close(second, 3.0 * x)
     del graph, bindings
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Shared garment gradients require CUDA.")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+def test_shared_garment_gradients(runtime):
+    """Many rows target each vertex. Every contribution is exactly representable in FP32."""
+    from eden.engine.solvers.nedo.garment_kernels import elastic, stitch
+
+    n = 4096
+    x = torch.tensor([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]], device="cuda")
+    faces = torch.tensor([[0, 1, 2]], dtype=torch.int32, device="cuda").repeat(n, 1)
+    dm = torch.eye(2, device="cuda").repeat(n, 1, 1)
+    area = torch.ones(n, device="cuda")
+    hinges = faces.new_empty((0, 4))
+    grad = torch.zeros_like(x)
+    # F = diag(2, 1), mu = bulk = 1, so the determinant term vanishes.
+    elastic(n, x, faces, dm, area, hinges, area[:0], 1.0, 1.0, 0.0, grad)
+    torch.testing.assert_close(grad, n * x.new_tensor([[-2, -1, 0], [2, 0, 0], [0, 1, 0]]), rtol=0, atol=0)
+
+    grad.zero_()
+    stitch(n, x, faces.long(), area * 0.5, 2.0, faces.new_empty(0, dtype=torch.long), x[:0], 0.0, area[:0], grad)
+    torch.testing.assert_close(grad, n * x.new_tensor([[-2, -1, 0], [1, 0.5, 0], [1, 0.5, 0]]), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="The counting grid uses CUDA warp intrinsics.")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+def test_broad_phase_grid_specializations(runtime):
+    """Padding with distant triangles switches grid size without changing the first two triangles' contacts."""
+    pytest.importorskip("warp")
+    from eden.engine.solvers.nedo._warp.collision.counting import CountingEngine
+    from eden.engine.solvers.nedo._warp.collision.topology import contact_filter_keys, mesh_topology
+
+    def contacts(n):
+        xyz = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], device="cuda").repeat(n, 1, 1)
+        xyz[1, :, 2] = 0.001
+        xyz[2:, :, 0] += torch.arange(2, n, device="cuda")[:, None] * 3
+        x = xyz.view(-1, 3)
+        faces = torch.arange(3 * n, device="cuda").view(-1, 3)
+        edges, _, _ = mesh_topology(faces)
+        filters = contact_filter_keys(faces, edges, len(x), 1)
+        engine = CountingEngine(x, faces, edges, *filters, 0.01, 1e-5, (1024, 1024))
+        nv, _, ne, _ = engine.run(x).tolist()
+        assert 0 < nv <= 1024 and 0 < ne <= 1024
+        v, f, a, b = engine.pairs(nv, ne).tensors()
+        return sorted(zip(v.tolist(), f.tolist(), strict=True)), sorted(zip(a.tolist(), b.tolist(), strict=True))
+
+    small = contacts(2)
+    assert contacts(2800) == small
+    assert contacts(2) == small
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
+@pytest.mark.parametrize("components", [1, 2])
+def test_garment_contact_planes_after_refit(components):
+    """The cached solver and uncached diagnostics should see the same moving planes."""
+    pytest.importorskip("warp")
+    from eden.engine.solvers.nedo._warp.collision.body import BodyContactQuery
+
+    faces = torch.arange(components * 3, device="cuda").reshape(-1, 3)
+    query = BodyContactQuery(faces)
+    vertices = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], device="cuda").repeat(components, 1)
+    vertices[3:, 2] = 1.0
+    x = vertices.new_tensor([[0.25, 0.25, 0.5], [0.125, 0.25, 0.25]])
+    hints = torch.full((len(x), components), -1, dtype=torch.int32, device=x.device)
+    cached = query.allocate_planes(len(x), x.device)
+    diagnostic = query.allocate_planes(len(x), x.device)
+    shift = vertices.new_tensor([0.0, 0.0, 0.0625])
+    for _ in range(2):
+        moved = vertices + shift
+        query.query_into(x, moved, vertices, cached, prev_faces=hints)
+        query.query_into(x, moved, vertices, diagnostic, refit=False)
+        expected = x[:, None].expand(-1, components, -1).clone()
+        expected[:, :, 2] = moved[::3, 2]
+        for planes in (diagnostic, cached):
+            torch.testing.assert_close(planes.collision_points, expected)
+            torch.testing.assert_close(planes.collision_displacement, shift.expand_as(expected))
+        vertices = moved

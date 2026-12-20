@@ -43,7 +43,7 @@ from eden.engine.solvers.nedo.rigid_model import (
     JOINT_LIMIT_NONE,
     JOINT_REVOLUTE,
 )
-from eden.engine.solvers.nedo.solver import NedoFreeFallStepper
+from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
 from tests.engine.solvers.nedo.recorded_scenes import PR8_ROOT, RECORDINGS
 from tests.engine.solvers.nedo.rigid_examples import build_rigid_example
 

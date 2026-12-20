@@ -938,116 +938,6 @@ def _make_broad_ee_code(side0: int) -> str:
     )
 
 
-@wp.func_native(_make_broad_vt_code(64))
-def _broad_vt64_impl(
-    gid: wp.int32,
-    nrows: wp.int32,
-    pos4: wp.array[wp.vec4],
-    scalars: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    f_meta: wp.array[wp.vec4i],
-    p_hx: wp.array[wp.uint32],
-    p_hyz: wp.array[wp.vec2ui],
-    adj8: wp.array[wp.int32],
-    bloom0: wp.array[wp.uint64],
-    bloom1: wp.array[wp.uint64],
-    flt_off: wp.array[wp.int32],
-    flt_col: wp.array[wp.int32],
-    cand_src: wp.array[wp.int32],
-    cand_dst: wp.array[wp.int32],
-    cand_cap: wp.int32,
-    radius: wp.float32,
-    threshold: wp.float32,
-    use_adj8: wp.int32,
-    has_res: wp.int32,
-    src_split: wp.int32,
-    dst_split: wp.int32,
-): ...
-
-
-@wp.func_native(_make_broad_vt_code(32))
-def _broad_vt32_impl(
-    gid: wp.int32,
-    nrows: wp.int32,
-    pos4: wp.array[wp.vec4],
-    scalars: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    f_meta: wp.array[wp.vec4i],
-    p_hx: wp.array[wp.uint32],
-    p_hyz: wp.array[wp.vec2ui],
-    adj8: wp.array[wp.int32],
-    bloom0: wp.array[wp.uint64],
-    bloom1: wp.array[wp.uint64],
-    flt_off: wp.array[wp.int32],
-    flt_col: wp.array[wp.int32],
-    cand_src: wp.array[wp.int32],
-    cand_dst: wp.array[wp.int32],
-    cand_cap: wp.int32,
-    radius: wp.float32,
-    threshold: wp.float32,
-    use_adj8: wp.int32,
-    has_res: wp.int32,
-    src_split: wp.int32,
-    dst_split: wp.int32,
-): ...
-
-
-@wp.func_native(_make_broad_ee_code(64))
-def _broad_ee64_impl(
-    gid: wp.int32,
-    nrows: wp.int32,
-    nb: wp.int32,
-    pos4: wp.array[wp.vec4],
-    scalars: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    e_meta: wp.array[wp.vec4i],
-    p_hx: wp.array[wp.uint32],
-    p_hyz: wp.array[wp.vec2ui],
-    adj8: wp.array[wp.int32],
-    bloom0: wp.array[wp.uint64],
-    bloom1: wp.array[wp.uint64],
-    flt_off: wp.array[wp.int32],
-    flt_col: wp.array[wp.int32],
-    cand_src: wp.array[wp.int32],
-    cand_dst: wp.array[wp.int32],
-    cand_cap: wp.int32,
-    radius: wp.float32,
-    threshold: wp.float32,
-    use_adj8: wp.int32,
-    has_res: wp.int32,
-    src_split: wp.int32,
-    dst_split: wp.int32,
-): ...
-
-
-@wp.func_native(_make_broad_ee_code(32))
-def _broad_ee32_impl(
-    gid: wp.int32,
-    nrows: wp.int32,
-    nb: wp.int32,
-    pos4: wp.array[wp.vec4],
-    scalars: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    e_meta: wp.array[wp.vec4i],
-    p_hx: wp.array[wp.uint32],
-    p_hyz: wp.array[wp.vec2ui],
-    adj8: wp.array[wp.int32],
-    bloom0: wp.array[wp.uint64],
-    bloom1: wp.array[wp.uint64],
-    flt_off: wp.array[wp.int32],
-    flt_col: wp.array[wp.int32],
-    cand_src: wp.array[wp.int32],
-    cand_dst: wp.array[wp.int32],
-    cand_cap: wp.int32,
-    radius: wp.float32,
-    threshold: wp.float32,
-    use_adj8: wp.int32,
-    has_res: wp.int32,
-    src_split: wp.int32,
-    dst_split: wp.int32,
-): ...
-
-
 @wp.func_native(
     _CUDA_COMMON
     + r"""
@@ -1490,208 +1380,169 @@ def _k_scatter_both(
     )
 
 
-@wp.kernel(grid_stride=False)
-def _k_broad_vt64(
-    nrows: int,
-    pos4: wp.array[wp.vec4],
-    scalars: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    f_meta: wp.array[wp.vec4i],
-    p_hx: wp.array[wp.uint32],
-    p_hyz: wp.array[wp.vec2ui],
-    adj8: wp.array[wp.int32],
-    bloom0: wp.array[wp.uint64],
-    bloom1: wp.array[wp.uint64],
-    flt_off: wp.array[wp.int32],
-    flt_col: wp.array[wp.int32],
-    cand_src: wp.array[wp.int32],
-    cand_dst: wp.array[wp.int32],
-    cand_cap: int,
-    radius: float,
-    threshold: float,
-    use_adj8: int,
-    has_res: int,
-    src_split: int,
-    dst_split: int,
-):
-    _broad_vt64_impl(
-        wp.tid(),
-        nrows,
-        pos4,
-        scalars,
-        offsets,
-        f_meta,
-        p_hx,
-        p_hyz,
-        adj8,
-        bloom0,
-        bloom1,
-        flt_off,
-        flt_col,
-        cand_src,
-        cand_dst,
-        cand_cap,
-        radius,
-        threshold,
-        use_adj8,
-        has_res,
-        src_split,
-        dst_split,
-    )
+def _make_broad_vt(side: int):
+    @wp.func_native(_make_broad_vt_code(side))
+    def query(
+        gid: wp.int32,
+        nrows: wp.int32,
+        pos4: wp.array[wp.vec4],
+        scalars: wp.array[wp.int32],
+        offsets: wp.array[wp.int32],
+        f_meta: wp.array[wp.vec4i],
+        p_hx: wp.array[wp.uint32],
+        p_hyz: wp.array[wp.vec2ui],
+        adj8: wp.array[wp.int32],
+        bloom0: wp.array[wp.uint64],
+        bloom1: wp.array[wp.uint64],
+        flt_off: wp.array[wp.int32],
+        flt_col: wp.array[wp.int32],
+        cand_src: wp.array[wp.int32],
+        cand_dst: wp.array[wp.int32],
+        cand_cap: wp.int32,
+        radius: wp.float32,
+        threshold: wp.float32,
+        use_adj8: wp.int32,
+        has_res: wp.int32,
+        src_split: wp.int32,
+        dst_split: wp.int32,
+    ): ...
+
+    @wp.kernel(grid_stride=False, module="unique", module_options={"enable_backward": False})
+    def broad_vt(
+        nrows: int,
+        pos4: wp.array[wp.vec4],
+        scalars: wp.array[wp.int32],
+        offsets: wp.array[wp.int32],
+        f_meta: wp.array[wp.vec4i],
+        p_hx: wp.array[wp.uint32],
+        p_hyz: wp.array[wp.vec2ui],
+        adj8: wp.array[wp.int32],
+        bloom0: wp.array[wp.uint64],
+        bloom1: wp.array[wp.uint64],
+        flt_off: wp.array[wp.int32],
+        flt_col: wp.array[wp.int32],
+        cand_src: wp.array[wp.int32],
+        cand_dst: wp.array[wp.int32],
+        cand_cap: int,
+        radius: float,
+        threshold: float,
+        use_adj8: int,
+        has_res: int,
+        src_split: int,
+        dst_split: int,
+    ):
+        query(
+            wp.tid(),
+            nrows,
+            pos4,
+            scalars,
+            offsets,
+            f_meta,
+            p_hx,
+            p_hyz,
+            adj8,
+            bloom0,
+            bloom1,
+            flt_off,
+            flt_col,
+            cand_src,
+            cand_dst,
+            cand_cap,
+            radius,
+            threshold,
+            use_adj8,
+            has_res,
+            src_split,
+            dst_split,
+        )
+
+    return broad_vt
 
 
-@wp.kernel(grid_stride=False)
-def _k_broad_vt32(
-    nrows: int,
-    pos4: wp.array[wp.vec4],
-    scalars: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    f_meta: wp.array[wp.vec4i],
-    p_hx: wp.array[wp.uint32],
-    p_hyz: wp.array[wp.vec2ui],
-    adj8: wp.array[wp.int32],
-    bloom0: wp.array[wp.uint64],
-    bloom1: wp.array[wp.uint64],
-    flt_off: wp.array[wp.int32],
-    flt_col: wp.array[wp.int32],
-    cand_src: wp.array[wp.int32],
-    cand_dst: wp.array[wp.int32],
-    cand_cap: int,
-    radius: float,
-    threshold: float,
-    use_adj8: int,
-    has_res: int,
-    src_split: int,
-    dst_split: int,
-):
-    _broad_vt32_impl(
-        wp.tid(),
-        nrows,
-        pos4,
-        scalars,
-        offsets,
-        f_meta,
-        p_hx,
-        p_hyz,
-        adj8,
-        bloom0,
-        bloom1,
-        flt_off,
-        flt_col,
-        cand_src,
-        cand_dst,
-        cand_cap,
-        radius,
-        threshold,
-        use_adj8,
-        has_res,
-        src_split,
-        dst_split,
-    )
+def _make_broad_ee(side: int):
+    @wp.func_native(_make_broad_ee_code(side))
+    def query(
+        gid: wp.int32,
+        nrows: wp.int32,
+        nb: wp.int32,
+        pos4: wp.array[wp.vec4],
+        scalars: wp.array[wp.int32],
+        offsets: wp.array[wp.int32],
+        e_meta: wp.array[wp.vec4i],
+        p_hx: wp.array[wp.uint32],
+        p_hyz: wp.array[wp.vec2ui],
+        adj8: wp.array[wp.int32],
+        bloom0: wp.array[wp.uint64],
+        bloom1: wp.array[wp.uint64],
+        flt_off: wp.array[wp.int32],
+        flt_col: wp.array[wp.int32],
+        cand_src: wp.array[wp.int32],
+        cand_dst: wp.array[wp.int32],
+        cand_cap: wp.int32,
+        radius: wp.float32,
+        threshold: wp.float32,
+        use_adj8: wp.int32,
+        has_res: wp.int32,
+        src_split: wp.int32,
+        dst_split: wp.int32,
+    ): ...
+
+    @wp.kernel(grid_stride=False, module="unique", module_options={"enable_backward": False})
+    def broad_ee(
+        nrows: int,
+        nb: int,
+        pos4: wp.array[wp.vec4],
+        scalars: wp.array[wp.int32],
+        offsets: wp.array[wp.int32],
+        e_meta: wp.array[wp.vec4i],
+        p_hx: wp.array[wp.uint32],
+        p_hyz: wp.array[wp.vec2ui],
+        adj8: wp.array[wp.int32],
+        bloom0: wp.array[wp.uint64],
+        bloom1: wp.array[wp.uint64],
+        flt_off: wp.array[wp.int32],
+        flt_col: wp.array[wp.int32],
+        cand_src: wp.array[wp.int32],
+        cand_dst: wp.array[wp.int32],
+        cand_cap: int,
+        radius: float,
+        threshold: float,
+        use_adj8: int,
+        has_res: int,
+        src_split: int,
+        dst_split: int,
+    ):
+        query(
+            wp.tid(),
+            nrows,
+            nb,
+            pos4,
+            scalars,
+            offsets,
+            e_meta,
+            p_hx,
+            p_hyz,
+            adj8,
+            bloom0,
+            bloom1,
+            flt_off,
+            flt_col,
+            cand_src,
+            cand_dst,
+            cand_cap,
+            radius,
+            threshold,
+            use_adj8,
+            has_res,
+            src_split,
+            dst_split,
+        )
+
+    return broad_ee
 
 
-@wp.kernel(grid_stride=False)
-def _k_broad_ee64(
-    nrows: int,
-    nb: int,
-    pos4: wp.array[wp.vec4],
-    scalars: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    e_meta: wp.array[wp.vec4i],
-    p_hx: wp.array[wp.uint32],
-    p_hyz: wp.array[wp.vec2ui],
-    adj8: wp.array[wp.int32],
-    bloom0: wp.array[wp.uint64],
-    bloom1: wp.array[wp.uint64],
-    flt_off: wp.array[wp.int32],
-    flt_col: wp.array[wp.int32],
-    cand_src: wp.array[wp.int32],
-    cand_dst: wp.array[wp.int32],
-    cand_cap: int,
-    radius: float,
-    threshold: float,
-    use_adj8: int,
-    has_res: int,
-    src_split: int,
-    dst_split: int,
-):
-    _broad_ee64_impl(
-        wp.tid(),
-        nrows,
-        nb,
-        pos4,
-        scalars,
-        offsets,
-        e_meta,
-        p_hx,
-        p_hyz,
-        adj8,
-        bloom0,
-        bloom1,
-        flt_off,
-        flt_col,
-        cand_src,
-        cand_dst,
-        cand_cap,
-        radius,
-        threshold,
-        use_adj8,
-        has_res,
-        src_split,
-        dst_split,
-    )
-
-
-@wp.kernel(grid_stride=False)
-def _k_broad_ee32(
-    nrows: int,
-    nb: int,
-    pos4: wp.array[wp.vec4],
-    scalars: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    e_meta: wp.array[wp.vec4i],
-    p_hx: wp.array[wp.uint32],
-    p_hyz: wp.array[wp.vec2ui],
-    adj8: wp.array[wp.int32],
-    bloom0: wp.array[wp.uint64],
-    bloom1: wp.array[wp.uint64],
-    flt_off: wp.array[wp.int32],
-    flt_col: wp.array[wp.int32],
-    cand_src: wp.array[wp.int32],
-    cand_dst: wp.array[wp.int32],
-    cand_cap: int,
-    radius: float,
-    threshold: float,
-    use_adj8: int,
-    has_res: int,
-    src_split: int,
-    dst_split: int,
-):
-    _broad_ee32_impl(
-        wp.tid(),
-        nrows,
-        nb,
-        pos4,
-        scalars,
-        offsets,
-        e_meta,
-        p_hx,
-        p_hyz,
-        adj8,
-        bloom0,
-        bloom1,
-        flt_off,
-        flt_col,
-        cand_src,
-        cand_dst,
-        cand_cap,
-        radius,
-        threshold,
-        use_adj8,
-        has_res,
-        src_split,
-        dst_split,
-    )
+# Keep grid dimensions constant in CUDA and reuse each specialization across scenes.
+_BROAD_PHASE = {side: (_make_broad_vt(side), _make_broad_ee(side)) for side in (32, 64)}
 
 
 @wp.kernel(grid_stride=False)
@@ -1948,8 +1799,7 @@ class CountingEngine:
         self.vt_splits = (-1, -1) if cloth_counts is None else (cloth_counts[0], cloth_counts[1])
         self.ee_splits = (-1, -1) if cloth_counts is None else (cloth_counts[2], cloth_counts[2])
         self.side = 64 if max(self.nf, self.ne) >= 8192 else 32
-        self._k_broad_vt = _k_broad_vt64 if self.side == 64 else _k_broad_vt32
-        self._k_broad_ee = _k_broad_ee64 if self.side == 64 else _k_broad_ee32
+        self._k_broad_vt, self._k_broad_ee = _BROAD_PHASE[self.side]
         n_parts = 1 if cloth_counts is None else 2
         self.nb = n_parts * (self.side**3 + 4096)
         self.nb2 = 2 * self.nb
@@ -2004,8 +1854,6 @@ class CountingEngine:
         self.ee_osrc = torch.empty(self.ee_cap, dtype=torch.int32, device=device)
         self.ee_odst = torch.empty(self.ee_cap, dtype=torch.int32, device=device)
         self._empty_i32 = torch.empty(1, dtype=torch.int32, device=device)
-        self._jbcnt = torch.zeros(96, dtype=torch.int32, device=device)
-        self._jbcur = torch.zeros(96, dtype=torch.int32, device=device)
 
         if cached_filters is not None:
             self.vt_flt, self.ee_flt = cached_filters

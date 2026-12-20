@@ -26,7 +26,7 @@ from eden.engine.solvers.nedo.rigid_model import (
     JOINT_REVOLUTE,
     JOINT_ROWS_OF_TYPE,
 )
-from eden.engine.solvers.nedo.solver import NedoFreeFallStepper
+from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
 from tests.engine.solvers.nedo.rigid_examples import RIGID_EXAMPLES, build_rigid_example, load_rigid_recording
 
 #: Relative tolerance of the float arrays, against the largest magnitude of each recorded array.
