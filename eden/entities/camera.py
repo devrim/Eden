@@ -65,10 +65,10 @@ def _apply_rasterizer_sensor_shadow_setting(sensor, *, shadow: bool) -> None:
     dropping the setting instead would render shadows back with nothing to say why. The same path is pinned by
     ``tests/entities/test_camera.py``, so a Genesis bump fails there first.
     """
-    context = getattr(sensor._shared_metadata, "context", None)
+    context = getattr(getattr(sensor, "_array", None), "context", None)
     if context is None or not hasattr(context, "shadow"):
         raise RuntimeError(
-            f"Genesis' {type(sensor).__name__} no longer exposes `_shared_metadata.context.shadow`, so "
+            f"Genesis' {type(sensor).__name__} no longer exposes `_array.context.shadow`, so "
             "`EnvOptions.rasterizer_shadows` cannot be applied to a camera sensor. Genesis has reworked its "
             "standalone Rasterizer context: re-point this shim, or delete it if the scene's `VisOptions.shadow` "
             "now reaches camera sensors on its own."

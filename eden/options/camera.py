@@ -59,7 +59,7 @@ class CameraOverlayOptions(DynamicConfigurableOptions):
             )
         # Extras are kept as written; give them their declared types, as a declared options field would get.
         extras = validated_parameter_values(overlay, self.__pydantic_extra__ or {}, subject=overlay.__name__)
-        if extras:
+        if extras and self.__pydantic_extra__ is not None:
             self.__pydantic_extra__.update(extras)
         defaults = {name: getattr(overlay, name) for name in overlay.get_parameter_names()}
         overlay.check_parameters({**defaults, **extras})
@@ -133,8 +133,8 @@ class CameraOptions(ConfigurableOptions):
     cam_lookat: Vec3FType = (0.0, 0.0, 0.5)
     cam_resolution: Vec2IType = (720, 480)
     cam_up: Vec3FType = (0.0, 0.0, 1.0)
-    cam_intrinsic: FloatArray[3, 3] | None = None
-    cam_extrinsic: FloatArray[4, 4] | None = None
+    cam_intrinsic: FloatArray[3, 3] | None = None  # ty: ignore[invalid-type-form]
+    cam_extrinsic: FloatArray[4, 4] | None = None  # ty: ignore[invalid-type-form]
     cam_aperture: float = 2.0
     cam_fov: float = 80.0
     cam_near: float | None = None

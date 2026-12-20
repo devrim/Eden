@@ -69,6 +69,13 @@ def test_mochi_rigid_and_soft_entities_build_and_step():
     assert rope.is_rod and rope.n_vertices == 8
     assert box.get_pos().shape == (2, 3)
 
+    # Mochi contact friction is shared across envs: scalar floats and 1-element tensors work; per-env tensors fail loud.
+    box.set_friction(0.4)
+    box.set_friction(torch.tensor(0.5))
+    box.set_friction(torch.tensor([0.6]))
+    with pytest.raises(ValueError, match="shared across all environments"):
+        box.set_friction(torch.tensor([0.4, 0.6]))
+
     # A pinned vertex set is a Dirichlet condition: those rows must not move while the body falls.
     top = np.flatnonzero(blob.init_positions[:, 2] > blob.init_positions[:, 2].max() - 1e-3)
     assert len(top) > 0
@@ -109,6 +116,13 @@ def test_mochi_articulated_entity_reads_dof_info():
     assert franka.get_dofs_kp()[0, 0] > 0.0
     for getter in (franka.get_dofs_stiffness, franka.get_dofs_damping, franka.get_dofs_armature):
         assert getter().shape == (2, 9)
+    # Exercise MochiSolver._set_dofs_info -> Solver._sanitize_io_variables(is_batched=...) (Genesis 1.6+).
+    target_armature = torch.full((9,), 0.05)
+    franka.set_dofs_armature(target_armature)
+    torch.testing.assert_close(franka.get_dofs_armature()[0], target_armature, atol=1e-6, rtol=0)
+    target_kp = torch.full((9,), 123.0)
+    franka.set_dofs_kp(target_kp)
+    torch.testing.assert_close(franka.get_dofs_kp()[0], target_kp, atol=1e-5, rtol=0)
     assert franka.default_dofs_force_limits.shape == (1, 9)
     env.scene.step()
     assert franka.get_dofs_pos().shape == (2, 9)

@@ -8,7 +8,7 @@ from pydantic import StrictBool
 from eden.engine.solvers.mochi.materials.base import Base
 
 if TYPE_CHECKING:
-    pass
+    from genesis.engine.entities.rigid_entity import RigidEntity  # noqa: F401
 
 ColliderType = Literal["auto", "plane", "sphere", "box", "sdf", "none"]
 
@@ -18,7 +18,7 @@ ColliderType = Literal["auto", "plane", "sphere", "box", "sdf", "none"]
 # `gs.materials.Rigid` and break export/load of every rigid scene in a process that imported this module. The Genesis
 # fork the solver was ported from fixes the serializer instead (https://github.com/Kashu7100/Genesis/pull/31); `Rigid`
 # below keeps the fork's spelling.
-class MochiRigid(Base["MochiEntity"], RigidMaterial):
+class MochiRigid(Base["RigidEntity"], RigidMaterial):
     """
     Rigid body material simulated by the MochiSolver.
 

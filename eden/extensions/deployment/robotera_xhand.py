@@ -1,7 +1,7 @@
 """RobotEra XHand real-robot deployment backend."""
 
 from __future__ import annotations
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import time
 
@@ -113,7 +113,7 @@ class RoboTeraXHandDeployment(DeploymentBase):
     """
 
     # Firmware PD on gains programmed at connect: a command's kp/kd never reach the hand.
-    sends_command_gains: ClassVar[bool] = False
+    sends_command_gains: bool = False
 
     protocol: Literal["RS485", "EtherCAT"] = "RS485"
     serial_port: str = "/dev/ttyUSB0"

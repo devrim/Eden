@@ -4,6 +4,11 @@ repos:
     hooks:
       - id: ruff-check
       - id: ruff-format
+  - repo: https://github.com/astral-sh/ty-pre-commit
+    rev: v1.5.0
+    hooks:
+      - id: ty
+        args: [--isolated, --no-default-groups]
   - repo: https://github.com/google/yamlfmt
     rev: v0.16.0
     hooks:

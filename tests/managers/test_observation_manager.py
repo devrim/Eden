@@ -692,6 +692,7 @@ def test_a_term_shared_by_two_groups_computes_once_per_step(box_env, policy, cri
     mgr.compute()
 
     assert _computes(mgr) - before == 1
+    assert not mgr._raw_cache
 
 
 @pytest.mark.parametrize(

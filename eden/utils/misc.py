@@ -8,7 +8,7 @@ import re
 import reprlib
 import socket
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from importlib import metadata, util as importlib_util
@@ -255,7 +255,7 @@ def _shared_ids(mask: torch.Tensor) -> torch.Tensor | None:
 
 
 @contextmanager
-def sharing_env_indices(envs_idx) -> Iterator[None]:
+def sharing_env_indices(envs_idx) -> Generator[None, None, None]:
     """Take a bool ``envs_idx`` mask's ids once, for every :func:`env_indices` call on it inside.
 
     The auto-reset hands the same ``reset_buf`` to the scene reset, every RESET event and every

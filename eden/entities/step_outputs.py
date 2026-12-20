@@ -26,7 +26,7 @@ equivalent: retire this module once it refuses a step output per env, or offers 
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Generator, MutableMapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -34,6 +34,7 @@ import genesis as gs
 import torch
 from genesis.engine import state_change
 from genesis.engine.solvers.rigid.collider import collider as rigid_collider
+from genesis.engine.solvers.rigid.collider.data import ColliderState, ContactData
 from genesis.engine.state_change import StateChange, Subscriber
 from genesis.utils import misc
 
@@ -47,10 +48,23 @@ require_members(
         state_change: ("_ARRAY_READERS", "TrackedCache"),
         # Rebound inside `last_step_read` too, so that the cache keeps nothing computed from a stale array
         state_change.TrackedCache: ("get",),
-        # Rebound inside `uncached_contact_reads`: Genesis 1.5.1 (#4053) gathers padded contacts via Quadrants
-        # kernels, which launch off torch's CUDA-graph capture stream; during capture we gather in pure PyTorch.
+        # Rebound inside `uncached_contact_reads`: Genesis 1.5.1+ gathers padded contacts and Genesis 1.6.0 (#4089)
+        # computes link net contact forces via Quadrants kernels, which launch off torch's CUDA-graph capture stream;
+        # during capture we compute both in pure PyTorch over the zero-copy contact views.
         rigid_collider: ("Collider", "_CONTACT_POINT_KEYS"),
-        rigid_collider.Collider: ("_get_contacts_fields",),
+        rigid_collider.Collider: ("_get_contacts_fields", "get_links_net_contact_force"),
+        ColliderState: ("n_contacts", "contact_sort_idx", "contact_data"),
+        ContactData: (
+            "link_a_idx",
+            "link_b_idx",
+            "geom_a_idx",
+            "geom_b_idx",
+            "penetration",
+            "pos",
+            "normal",
+            "force",
+            "torque",
+        ),
     },
 )
 
@@ -110,34 +124,56 @@ _lift_lock = threading.Lock()
 _lift_count = 0
 
 
-#: Genesis' own ``TrackedCache.get`` and ``Collider._get_contacts_fields``, while our wrappers stand in for them.
+#: Genesis' own ``TrackedCache.get``, ``Collider._get_contacts_fields`` and ``Collider.get_links_net_contact_force``,
+#: while our wrappers stand in for them.
 _cache_get = None
 _collider_get_contacts_fields = None
+_collider_get_links_net_contact_force = None
 
 
 def _capture_safe_get_contacts_fields(
     collider,
-    arrays,
-    keys,
+    keys: tuple[str, ...],
+    is_partial: bool,
+    envs_idx: torch.Tensor,
+    n_contacts_sel: torch.Tensor | None,
+    width: int,
     as_tensor: bool,
     to_torch: bool,
     keep_batch_dim: bool,
     is_padded: bool,
-):
+) -> tuple[dict[str, Any], bool]:
     """``Collider._get_contacts_fields`` as :func:`uncached_contact_reads` installs it.
 
-    Genesis 1.5.1 (#4053) gathers padded contacts through Quadrants kernels
-    (``collider_kernel_get_contact_{points,forces}_padded``), which launch on Quadrants' stream rather than
-    PyTorch's CUDA-graph capture stream: during a ``torch.cuda.CUDAGraph`` capture, those launches are not recorded
-    into the graph and every replay reads sentinel zeros. Inside :func:`uncached_contact_reads` (the graded phase's
-    capture scope), gather the same live contact prefix in pure PyTorch over the zero-copy views so every op is
-    recorded on torch's stream. Outside the block, delegate straight to Genesis.
+    Genesis gathers contacts through Quadrants kernels (``kernel_collider_get_contact_{points,forces}``), which launch
+    on Quadrants' stream rather than PyTorch's CUDA-graph capture stream: during a ``torch.cuda.CUDAGraph`` capture,
+    those launches are not recorded into the graph and every replay reads sentinel zeros. Inside
+    :func:`uncached_contact_reads` (the graded phase's capture scope), gather the same live contact prefix in pure
+    PyTorch over the zero-copy views so every op is recorded on torch's stream. Outside the block, delegate straight to
+    Genesis.
     """
     if getattr(_lifted, "uncached", 0) == 0 or not (is_padded and gs.use_zerocopy and to_torch and as_tensor):
-        return _collider_get_contacts_fields(collider, arrays, keys, as_tensor, to_torch, keep_batch_dim, is_padded)
+        return _collider_get_contacts_fields(
+            collider, keys, is_partial, envs_idx, n_contacts_sel, width, as_tensor, to_torch, keep_batch_dim, is_padded
+        )
 
     n_envs = collider._solver.n_envs
-    n_contacts, sort_idx_view, *fields = [misc.qd_to_torch(array, transpose=True, copy=False) for array in arrays]
+    cd = collider.collider_state.contact_data
+    field_map = {
+        "link_a": cd.link_a_idx,
+        "link_b": cd.link_b_idx,
+        "geom_a": cd.geom_a_idx,
+        "geom_b": cd.geom_b_idx,
+        "penetration": cd.penetration,
+        "position": cd.pos,
+        "normal": cd.normal,
+        "force": cd.force,
+        "torque": cd.torque,
+    }
+    n_contacts_all = misc.qd_to_torch(collider.collider_state.n_contacts, transpose=True, copy=False)
+    sort_idx_all = misc.qd_to_torch(collider.collider_state.contact_sort_idx, transpose=True, copy=False)
+    n_contacts = n_contacts_all[envs_idx] if is_partial else n_contacts_all
+    sort_idx_view = sort_idx_all[envs_idx] if is_partial else sort_idx_all
     _, capacity = sort_idx_view.shape
     pad_mask = torch.arange(capacity, device=sort_idx_view.device)[None, :] >= n_contacts[:, None]
     # Unused sort slots may hold arbitrary indices; clamp them to 0 before gathering, then overwrite with sentinels.
@@ -147,7 +183,10 @@ def _capture_safe_get_contacts_fields(
         gather_idx_vec = gather_idx_vec.contiguous()
 
     contact_data: dict[str, Any] = {}
-    for key, data in zip(keys, fields):
+    for key in keys:
+        data = misc.qd_to_torch(field_map[key], transpose=True, copy=False)
+        if is_partial:
+            data = data[envs_idx]
         gidx = gather_idx_vec if data.dim() == 3 else gather_idx_flat
         mask = pad_mask if data.dim() == 2 else pad_mask[..., None]
         gathered = data.gather(dim=1, index=gidx).masked_fill_(mask, -1 if data.dtype == gs.tc_int else 0)
@@ -155,11 +194,47 @@ def _capture_safe_get_contacts_fields(
             gathered = gathered[0]
         contact_data[key] = gathered
     if keys is rigid_collider._CONTACT_POINT_KEYS:
-        contact_data["n_contacts"] = n_contacts
-    return contact_data
+        contact_data["n_contacts"] = n_contacts if is_partial else n_contacts.clone()
+    return contact_data, False
 
 
-def _tracked_cache_get(cache):
+def _capture_safe_get_links_net_contact_force(collider, envs_idx=None) -> torch.Tensor | None:
+    """``Collider.get_links_net_contact_force`` as :func:`uncached_contact_reads` installs it.
+
+    Genesis 1.6.0 (#4089) computes link net contact forces lazily via ``kernel_get_links_net_contact_force`` (a
+    Quadrants kernel), which launches off PyTorch's CUDA-graph capture stream. Inside :func:`uncached_contact_reads`,
+    sum ``-force`` onto ``link_a_idx`` and ``+force`` onto ``link_b_idx`` in pure PyTorch over zero-copy views so every
+    op is recorded on torch's stream. Outside the block, delegate straight to Genesis.
+    """
+    if getattr(_lifted, "uncached", 0) == 0 or not gs.use_zerocopy:
+        return _collider_get_links_net_contact_force(collider, envs_idx)
+    if collider._links_net_contact_force_cache.get(envs_idx) is None:
+        return None
+
+    cs = collider.collider_state
+    cd = cs.contact_data
+    n_contacts, sort_idx, link_a, link_b, force = [
+        misc.qd_to_torch(array, transpose=True, copy=False)
+        for array in (cs.n_contacts, cs.contact_sort_idx, cd.link_a_idx, cd.link_b_idx, cd.force)
+    ]
+    _, capacity = sort_idx.shape
+    out = torch.zeros((collider._solver.n_envs_, collider._solver.n_links_, 3), dtype=gs.tc_float, device=gs.device)
+    if capacity == 0:
+        return out
+    pad_mask = torch.arange(capacity, device=sort_idx.device)[None, :] >= n_contacts[:, None]
+    gather_idx = torch.where(pad_mask, 0, sort_idx).to(torch.long)
+    gather_vec = gather_idx.unsqueeze(-1).expand(-1, -1, 3)
+    if gs.backend == gs.metal:
+        gather_vec = gather_vec.contiguous()
+    la = torch.where(pad_mask, 0, link_a.gather(1, gather_idx)).to(torch.long).unsqueeze(-1).expand(-1, -1, 3)
+    lb = torch.where(pad_mask, 0, link_b.gather(1, gather_idx)).to(torch.long).unsqueeze(-1).expand(-1, -1, 3)
+    f = force.gather(1, gather_vec).masked_fill(pad_mask.unsqueeze(-1), 0.0)
+    out.scatter_add_(1, la, -f)
+    out.scatter_add_(1, lb, f)
+    return out
+
+
+def _tracked_cache_get(cache, *args, **kwargs):
     """``TrackedCache.get`` as :func:`last_step_read` and :func:`uncached_contact_reads` install it.
 
     The cache keeps the values a read computes (the contacts, by layout) until its arrays next change, and serves
@@ -170,25 +245,27 @@ def _tracked_cache_get(cache):
     are served as they are.
     """
     if getattr(_lifted, "uncached", 0) > 0:
-        return None if _cache_get(cache) is None else {}
+        return None if _cache_get(cache, *args, **kwargs) is None else {}
     if getattr(_lifted, "depth", 0) == 0:
-        return _cache_get(cache)
+        return _cache_get(cache, *args, **kwargs)
     _lifted.passed_stale = False
-    values = _cache_get(cache)
+    values = _cache_get(cache, *args, **kwargs)
     return {} if values is not None and _lifted.passed_stale else values
 
 
 def _install_permissive_readers() -> None:
-    global _cache_get, _collider_get_contacts_fields
+    global _cache_get, _collider_get_contacts_fields, _collider_get_links_net_contact_force
     state_change._ARRAY_READERS = _PermissiveReaders(state_change._ARRAY_READERS)
     _cache_get = state_change.TrackedCache.get
     state_change.TrackedCache.get = _tracked_cache_get
     _collider_get_contacts_fields = rigid_collider.Collider._get_contacts_fields
     rigid_collider.Collider._get_contacts_fields = _capture_safe_get_contacts_fields
+    _collider_get_links_net_contact_force = rigid_collider.Collider.get_links_net_contact_force
+    rigid_collider.Collider.get_links_net_contact_force = _capture_safe_get_links_net_contact_force
 
 
 def _restore_readers() -> None:
-    global _cache_get, _collider_get_contacts_fields
+    global _cache_get, _collider_get_contacts_fields, _collider_get_links_net_contact_force
     # Only a registry still the one installed: something else may have rebound it since
     if isinstance(state_change._ARRAY_READERS, _PermissiveReaders):
         state_change._ARRAY_READERS = state_change._ARRAY_READERS.readers
@@ -198,10 +275,13 @@ def _restore_readers() -> None:
     if rigid_collider.Collider._get_contacts_fields is _capture_safe_get_contacts_fields:
         rigid_collider.Collider._get_contacts_fields = _collider_get_contacts_fields
     _collider_get_contacts_fields = None
+    if rigid_collider.Collider.get_links_net_contact_force is _capture_safe_get_links_net_contact_force:
+        rigid_collider.Collider.get_links_net_contact_force = _collider_get_links_net_contact_force
+    _collider_get_links_net_contact_force = None
 
 
 @contextmanager
-def last_step_read() -> Iterator[None]:
+def last_step_read() -> Generator[None, None, None]:
     """Read what the last step computed as it stands, on this thread, Genesis' refusal lifted.
 
     Only the refusal is lifted. Every reader of an array still runs first, so an array Genesis derives from the state
@@ -224,7 +304,7 @@ def last_step_read() -> Iterator[None]:
 
 
 @contextmanager
-def uncached_contact_reads() -> Iterator[None]:
+def uncached_contact_reads() -> Generator[None, None, None]:
     """Read the contacts on this thread without Genesis' cache of them: it serves and keeps nothing in the block.
 
     The capture of a CUDA graph reads in such a block (:meth:`~eden.envs.base.RLEnvBase.graded_capture_scope`). A
@@ -239,7 +319,7 @@ def uncached_contact_reads() -> Iterator[None]:
 
 
 @contextmanager
-def _lifted_block(counter: str) -> Iterator[None]:
+def _lifted_block(counter: str) -> Generator[None, None, None]:
     """Count the current thread into a block (``_lifted.<counter>``), the wrappers installed while any is open."""
     global _lift_count
     with _lift_lock:
@@ -319,6 +399,14 @@ class StepOutputStaleness:
             self.sync()
         return self._is_written
 
+    def _select_stale(self, envs_idx: Any) -> torch.Tensor:
+        stale = self.stale_envs()
+        if isinstance(envs_idx, slice) or (isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool):
+            return stale[envs_idx]
+        if envs_idx is not None:
+            return stale[misc.sanitize_index(envs_idx, -1, stale.shape[0], 0, "envs_idx")]
+        return stale
+
     def zero_stale(self, value: torch.Tensor | None, envs_idx: Any = None) -> torch.Tensor | None:
         """``value`` (a read of a step output, its rows the envs of ``envs_idx``) with the rows of the stale envs zeroed.
 
@@ -332,20 +420,17 @@ class StepOutputStaleness:
         """
         if value is None:
             return None
-        stale = self.stale_envs()
         if not self._is_batched:
-            return value.masked_fill(stale[0], 0)
+            return value.masked_fill(self.stale_envs()[0], 0)
         # The rows a getter returns for `envs_idx`, as Genesis selects them (a mask's in order), with no read to the
         # host: the getter checked `envs_idx` already.
-        if isinstance(envs_idx, slice) or (isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool):
-            stale = stale[envs_idx]
-        elif envs_idx is not None:
-            stale = stale[misc.sanitize_index(envs_idx, -1, stale.shape[0], 0, "envs_idx")]
+        stale = self._select_stale(envs_idx)
         return value.masked_fill(stale.view(*stale.shape, *(1,) * (value.dim() - stale.dim())), 0)
 
-    def drop_stale_contacts(self, contacts: dict[str, Any]) -> dict[str, Any]:
-        """``contacts`` (a contact query of every env, env-first) with the slots of the stale envs marked invalid."""
+    def drop_stale_contacts(self, contacts: dict[str, Any], envs_idx: Any = None) -> dict[str, Any]:
+        """``contacts`` (a contact query of ``envs_idx`` or every env, env-first) with stale envs marked invalid."""
         valid = contacts["valid_mask"]
         if valid.dim() != 2:  # a scene without parallel environments
             return {**contacts, "valid_mask": valid & ~self.stale_envs()[0]}
-        return {**contacts, "valid_mask": valid & ~self.stale_envs()[:, None]}
+        stale = self._select_stale(envs_idx)
+        return {**contacts, "valid_mask": valid & ~stale[:, None]}

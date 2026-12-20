@@ -61,17 +61,21 @@ does not list, these included: reinstall them after one, or sync with `--inexact
 
 ### State-check recipes
 
-Before running a policy on a new robot, run its state-check recipe under
-`examples/recipes/deployment/`: each reads the real robot through its backend, mirrors it in sim and
-prints a side-by-side comparison of every quantity the observation terms use, flagging mismatches.
+Use the matching read-only recipe in `examples/recipes/deployment/` to compare real and simulated
+observations. Resolve mismatches before running a policy. If none exists, ask the operator for a
+verified read-only procedure.
 
-| Recipe | Robot |
+| Robot | Read-only recipe |
 |---|---|
-| `real_g1_states.py` | Unitree G1 |
-| `real_oli_states.py`, `real_oli_teleoperation_slider.py` (joint sliders in the viewer) | LimX Oli |
-| `real_franka_states.py`, `real_franka_teleoperation_keyboard.py` | Franka Panda |
-| `real_xhand.py` (same sinusoid to sim and real) | XHand |
-| `real_wuji_hand2.py` (open and close, reports tracking) | Wuji Hand 2 |
+| Unitree G1 | `real_g1_states.py` |
+| LimX Oli | `real_oli_states.py` |
+| Franka Panda | `real_franka_states.py` |
+
+**The following scripts move hardware.** Keep them out of state checks. `real_xhand.py` drives a
+sinusoidal finger sweep and `real_wuji_hand2.py` opens and closes the hand. The checkout also contains
+`real_oli_teleoperation_slider.py` and `real_franka_teleoperation_keyboard.py`, which command joints.
+Follow the [hardware safety guidance](deployment.md#safety) and obtain explicit operator confirmation
+before each motion command.
 
 The G1 and Franka recipes are run with `LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6`, as
 their headers show. The headers do not say why. If `eden deploy` on the same machine fails to import the robot's

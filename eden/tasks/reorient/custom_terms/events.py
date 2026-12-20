@@ -11,7 +11,7 @@ Eden has no term for.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import torch
 from genesis.utils.geom import transform_by_quat
@@ -26,6 +26,7 @@ from eden.utils.sample import sample_uniform
 from eden.utils.string import term_subject
 
 if TYPE_CHECKING:
+    from eden.entities.rigid import RigidEntity
     from eden.envs.base import EnvBase
     from eden.options.managers.events import EventTermOptions
 
@@ -79,7 +80,7 @@ class ResetObjectInPalm(EventTerm):
     def compute(self, envs_idx: slice | torch.Tensor | None = None) -> None:
         envs_idx = sanitize_envs_idx(envs_idx, self._env.num_envs)
         hand = self.resolve_entity(self.hand_entity_name)
-        obj = self.resolve_entity(self.object_entity_name)
+        obj = cast("RigidEntity", self.resolve_entity(self.object_entity_name))
 
         palm_pos = hand.get_links_pos(ls_idx_local=self._palm_idx, envs_idx=envs_idx).squeeze(1)
         palm_quat = hand.get_links_quat(ls_idx_local=self._palm_idx, envs_idx=envs_idx).squeeze(1)
@@ -337,7 +338,7 @@ class ObjectVelocityDisturbance(EventTerm):
 
     def compute(self, envs_idx: slice | torch.Tensor | None = None) -> None:
         envs_idx = sanitize_envs_idx(envs_idx, self._env.num_envs)
-        obj = self.resolve_entity(self.object_entity_name)
+        obj = cast("RigidEntity", self.resolve_entity(self.object_entity_name))
 
         self.force_dir[envs_idx] = 0.0
         self.velocity_cache[envs_idx] = 0.0

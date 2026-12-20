@@ -13,6 +13,7 @@ from eden.options import BoxOptions, EnvOptions, PlaneOptions, SceneOptions
 from eden.options.surfaces import (
     BSDFSurfaceOptions,
     EmissionSurfaceOptions,
+    GlassSurfaceOptions,
     PlasticSurfaceOptions,
     SurfaceOptions,
     WaterSurfaceOptions,
@@ -109,3 +110,25 @@ def test_surface_and_color_shortcut_reach_the_built_entity():
             assert tuple(surface.diffuse_texture.color) == color
     finally:
         env.destroy()
+
+
+@pytest.mark.parametrize(
+    ("opacity", "expected_mode"),
+    [
+        ("opaque", gs.OPACITY_MODE.OPAQUE),
+        ("transparent", gs.OPACITY_MODE.TRANSPARENT),
+        (gs.OPACITY_MODE.OPAQUE, gs.OPACITY_MODE.OPAQUE),
+        (0.5, gs.OPACITY_MODE.TRANSPARENT),
+    ],
+)
+def test_diffuse_surface_options_accept_static_opacity_modes(opacity, expected_mode):
+    """Genesis 1.6.0 (#4097) extends DiffuseSurface.opacity to accept static OPACITY_MODE values."""
+    surface = PlasticSurfaceOptions(color=(1.0, 0.0, 0.0), opacity=opacity).to_genesis_surface()
+    assert surface.opacity_mode == expected_mode
+
+
+@pytest.mark.parametrize("cls", [GlassSurfaceOptions, EmissionSurfaceOptions])
+def test_non_diffuse_surfaces_reject_opacity(cls):
+    """Genesis 1.6.0 (#4097) rejects `opacity` on Glass and Emission surfaces."""
+    with pytest.raises(gs.GenesisException, match="opacity"):
+        cls(opacity=0.5).to_genesis_surface()

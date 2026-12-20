@@ -704,9 +704,9 @@ def test_place_on_to_leaves_the_geom_boxes_of_the_scene_as_it_found_them(batched
     solver = batched_env.rigid_solver
     geoms, collider_info = solver.dyn_state.geoms, solver.collider.collider_info
     rest_boxes = (
-        solver.rigid_info.geoms_init_AABB,
-        collider_info.links_init_aabb_min,
-        collider_info.links_init_aabb_max,
+        solver.rigid_info.geoms_AABB0,
+        collider_info.links_aabb0_min,
+        collider_info.links_aabb0_max,
     )
     rest_before = [qd_to_torch(array, copy=True) for array in rest_boxes]
     before = qd_to_torch(geoms.aabb_min, copy=True), qd_to_torch(geoms.aabb_max, copy=True)
@@ -1675,8 +1675,7 @@ def test_a_collision_mask_reaches_the_solver_and_the_collider(mjcf_build):
     assert _solver_by_link(mjcf_env, masked, "conaffinity") == {"base": 0, "pad": 1}
     assert _solver_by_link(mjcf_env, masked, "friction") == {"base": 1.0, "pad": pytest.approx(_PAD_FRICTION)}
 
-    # Genesis exposes the candidate pairs it built from those bits only through this private table.
-    pair_idx = mjcf_env.rigid_solver.collider._collision_pair_idx
+    pair_idx = mjcf_env.rigid_solver.collider.geom_pair_idx
 
     def candidates(other_geom):
         return {g.link.name: bool(pair_idx[tuple(sorted((g.idx, other_geom.idx)))] >= 0) for g in masked.geoms}

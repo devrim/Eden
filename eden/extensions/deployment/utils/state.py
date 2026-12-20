@@ -18,6 +18,7 @@ from eden.utils.geom import heading_from_quat, quat_mul, yaw_from_quat
 
 if TYPE_CHECKING:
     from eden.entities.base import Entity
+    from eden.entities.rigid import RigidEntity
 
 
 @dataclass
@@ -32,7 +33,7 @@ class RobotState:
     full_dofs_pos: np.ndarray | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
-    def to(self, device: torch.device = "cpu") -> RobotState:
+    def to(self, device: torch.device | str = "cpu") -> RobotState:
         return RobotState(
             stamp=self.stamp,
             base_quat=torch.from_numpy(self.base_quat).to(device) if self.base_quat is not None else None,
@@ -124,7 +125,7 @@ class RobotStateEntity(DofDefaultsMixin):
         "default_dofs_kd",
     )
 
-    def __init__(self, sim_entity: Entity, device: torch.device) -> None:
+    def __init__(self, sim_entity: RigidEntity, device: torch.device) -> None:
         self.device = device
         # Kept as the kinematics oracle: link-level getters (get_links_pos, etc.)
         # delegate here, with the sim entity's qpos synced from real state in update().

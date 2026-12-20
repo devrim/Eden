@@ -8,7 +8,7 @@ from pydantic import Field, StrictBool
 from eden.engine.solvers.mochi.materials.base import Base
 
 if TYPE_CHECKING:
-    pass
+    from eden.engine.solvers.mochi.mochi_soft_entity import MochiSoftEntity  # noqa: F401
 
 RodColliderType = Literal["auto", "point_cloud", "none"]
 
