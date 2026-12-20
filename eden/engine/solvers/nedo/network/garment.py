@@ -21,9 +21,6 @@ class History:
             like.new_full((*like.shape[:-2], 1, 3), math.log(initial_scale)),
         )
 
-    def detach(self) -> "History":
-        return History(self.last_gradient.detach(), self.last_update.detach(), self.log_scale.detach())
-
     def clone(self) -> "History":
         return History(self.last_gradient.clone(), self.last_update.clone(), self.log_scale.clone())
 

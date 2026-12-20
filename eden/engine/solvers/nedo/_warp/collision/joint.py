@@ -8,7 +8,7 @@ from eden.engine.solvers.nedo._warp.collision.dat import DATWorkspace
 from eden.engine.solvers.nedo._warp.collision.hash import Detector
 from eden.engine.solvers.nedo._warp.collision.topology import contact_filter_keys, mesh_topology
 from eden.engine.solvers.nedo._warp.state import ContactSnapshot
-from eden.engine.solvers.nedo._warp.warp_utils import KernelLauncher, from_torch
+from eden.engine.solvers.nedo._warp.warp_utils import from_torch
 
 
 @dataclass(frozen=True)
@@ -47,13 +47,7 @@ class BodyDAT:
         self.nf = len(cloth.faces)
         self.ne = len(cloth.edges)
         self.config = config
-        self.body_surface = torch.zeros(len(body), dtype=torch.bool, device=body.device)
-        self.body_surface[body_faces.flatten()] = True
-        self.has_unused_vertices = not bool(self.body_surface.all())
-        self.surface_vertices = torch.cat(
-            (torch.ones(self.nv, dtype=torch.bool, device=body.device), self.body_surface)
-        )
-
+        # The caller already extracted and remapped the compact body surface.
         body_edges, _, _ = mesh_topology(body_faces)
         faces = torch.cat((cloth.faces, body_faces + self.nv))
         edges = torch.cat((cloth.edges, body_edges + self.nv))
@@ -75,16 +69,8 @@ class BodyDAT:
         self.dat = DATWorkspace(self.model, query_radius=solver_config.query_radius, gamma=solver_config.dat_gamma)
         self.faces_wp = from_torch(self.model.faces_i32)
         self.edges_wp = from_torch(self.model.edges_i32)
-        self.pressure_launcher = KernelLauncher()
         self._current_buf = torch.empty_like(rest)
-        self._proposal_buf = torch.empty_like(rest)
-        self.surface_mask_i32 = self.surface_vertices.to(torch.int32).contiguous() if self.has_unused_vertices else None
-        self._jcounts = torch.zeros(6, dtype=torch.int32, device=body.device)
-        self._jsafe = torch.zeros(1, dtype=torch.int32, device=body.device)
         self.snapshot = None
-        self.cloth_snapshot = None
-        self.updates = 0
-        self.detections = 0
 
     def _build_detector_mesh(self, cloth, body, body_faces, body_edges, filter_rings):
         # Keep oversized collider primitives (e.g. ground planes) out of the fine spatial hash grid.
@@ -130,7 +116,7 @@ class BodyDAT:
         return torch.cat((cloth, body), out=self._current_buf)
 
     def detect(self, positions):
-        if self.has_large or self.has_unused_vertices:
+        if self.has_large:
             raise ValueError("Warp joint contact needs a compact surface without oversized primitives.")
         pairs = self.detector.detect(positions, self.dat.query_radius)
         self.snapshot = ContactSnapshot(positions.clone(), pairs)

@@ -435,7 +435,6 @@ class DeformableBody:
         )
         self._empty_hx = from_torch(torch.empty(0, dtype=torch.int32, device=self.device))
         self._empty_hyz = from_torch(torch.empty((0, 2), dtype=torch.int32, device=self.device), dtype=wp.vec2i)
-        self._eager_bufs = None
         self.iteration_graph = None
         self.metrics: dict = {}
 
