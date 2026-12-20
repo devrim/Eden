@@ -495,17 +495,6 @@ include = [
 invalid-type-form = "ignore"
 
 [[tool.ty.overrides]]
-# @wp.func_native implements the return in C++ and requires an empty Python stub.
-include = [
-  "eden/engine/solvers/nedo/_warp/collision/body.py",
-  "eden/engine/solvers/nedo/_warp/collision/dat.py",
-  "eden/engine/solvers/nedo/_warp/energy/kernels.py"
-]
-
-[tool.ty.overrides.rules]
-invalid-implicit-return-in-function-with-stub-body = "ignore"
-
-[[tool.ty.overrides]]
 # Triton consumes launch options separately from the kernel signature.
 include = [
   "eden/engine/solvers/nedo/network/garment_triton.py",

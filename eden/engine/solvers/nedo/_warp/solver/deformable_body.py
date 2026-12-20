@@ -9,48 +9,22 @@ from weakref import proxy
 import torch
 import warp as wp
 
+from eden.engine.solvers.nedo import garment_contact as gc
 from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision.joint import BodyDAT, JointBodyConfig
 from eden.engine.solvers.nedo._warp.collision.topology import mesh_topology
 from eden.engine.solvers.nedo._warp.energy import StitchEnergy
-from eden.engine.solvers.nedo._warp.energy.kernels import (
-    build_primitive_boxes,
-    cloth_ee_gradient,
-    cloth_vt_gradient,
-    combined_ee_gradient,
-    combined_vt_gradient,
-)
 from eden.engine.solvers.nedo._warp.solver.recorded import (
     DETECTIONS,
     ITER,
     REFRESH,
     UPDATED,
     RecordedGraph,
-    _predictor_advance,
-    _predictor_init,
 )
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch
 from eden.engine.solvers.nedo.garment_compat import launch_qd
 from eden.engine.solvers.nedo.network.garment import History, MeshGraph
 from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
-
-wp.set_module_options({"enable_backward": False})
-
-
-@wp.kernel(enable_backward=False)
-def _body_laplacian_gradient(
-    x_curr: wp.array[wp.vec3],
-    body_target: wp.array[wp.vec3],
-    edges: wp.array2d[wp.int32],
-    grad: wp.array[wp.vec3],
-    nv: int,
-    k_lap: float,
-):
-    idx = wp.tid()
-    u, v = edges[idx, 0], edges[idx, 1]
-    d = k_lap * ((x_curr[nv + u] - body_target[u]) - (x_curr[nv + v] - body_target[v]))
-    wp.atomic_add(grad, nv + u, d)
-    wp.atomic_add(grad, nv + v, -d)
 
 
 @dataclass(frozen=True)
@@ -231,10 +205,10 @@ class DeformableBodyGraph(RecordedGraph):
         wp.capture_if(self.refresh_flag_wp, self.refresh)
         extra = max(owner.config.init_substeps - 1, 0)
         if extra > 0:
-            wp.launch(
-                _predictor_init,
+            launch_qd(
+                gc.predictor_init,
                 1,
-                inputs=[self.refresh_flag_wp, self.pred_remaining_wp, self.status_wp, self.pred_cond_wp, int(extra)],
+                [self.refresh_flag, self.pred_remaining, self.status, self.pred_cond, int(extra)],
             )
             wp.capture_while(self.pred_cond_wp, self._predictor_step)
         self.condition.copy_(1 - self.status[REFRESH : REFRESH + 1])
@@ -250,10 +224,10 @@ class DeformableBodyGraph(RecordedGraph):
         )
         self.x_curr.copy_(self.x_next)
         wp.capture_if(self.refresh_flag_wp, self.refresh)
-        wp.launch(
-            _predictor_advance,
+        launch_qd(
+            gc.predictor_advance,
             1,
-            inputs=[self.refresh_flag_wp, self.pred_remaining_wp, self.status_wp, self.pred_cond_wp],
+            [self.refresh_flag, self.pred_remaining, self.status, self.pred_cond],
         )
 
     def iteration(self):
@@ -418,23 +392,17 @@ class DeformableBody:
         self.body_net = FusedOptimizer(solver.network, MeshGraph.build(surf_edges, self.n_surf))
         self.body_history: History | None = None
 
-        sm = wp.get_device(str(self.device)).sm_count
+        sm = torch.cuda.get_device_properties(self.device).multi_processor_count if self.device.type == "cuda" else 0
         self._contact_launch_size = sm * 16 * 256 if sm else (1 << 30)
         n_tot, nf_tot, ne_tot = self.nv + self.n_surf, len(self.joint.model.faces), len(self.joint.model.edges)
-        self._vert_hx = torch.empty(n_tot, dtype=torch.int32, device=self.device)
-        self._vert_hyz = torch.empty((n_tot, 2), dtype=torch.int32, device=self.device)
-        self._face_hx = torch.empty(nf_tot, dtype=torch.int32, device=self.device)
-        self._face_hyz = torch.empty((nf_tot, 2), dtype=torch.int32, device=self.device)
-        self._edge_hx = torch.empty(ne_tot, dtype=torch.int32, device=self.device)
-        self._edge_hyz = torch.empty((ne_tot, 2), dtype=torch.int32, device=self.device)
-        self._vert_hx_wp, self._face_hx_wp, self._edge_hx_wp = (
-            from_torch(t) for t in (self._vert_hx, self._face_hx, self._edge_hx)
-        )
-        self._vert_hyz_wp, self._face_hyz_wp, self._edge_hyz_wp = (
-            from_torch(t, dtype=wp.vec2i) for t in (self._vert_hyz, self._face_hyz, self._edge_hyz)
-        )
-        self._empty_hx = from_torch(torch.empty(0, dtype=torch.int32, device=self.device))
-        self._empty_hyz = from_torch(torch.empty((0, 2), dtype=torch.int32, device=self.device), dtype=wp.vec2i)
+        self._vert_hx = torch.empty(n_tot, dtype=torch.uint32, device=self.device)
+        self._vert_hyz = torch.empty(n_tot, dtype=torch.uint64, device=self.device)
+        self._face_hx = torch.empty(nf_tot, dtype=torch.uint32, device=self.device)
+        self._face_hyz = torch.empty(nf_tot, dtype=torch.uint64, device=self.device)
+        self._edge_hx = torch.empty(ne_tot, dtype=torch.uint32, device=self.device)
+        self._edge_hyz = torch.empty(ne_tot, dtype=torch.uint64, device=self.device)
+        self._empty_hx = torch.empty(0, dtype=torch.uint32, device=self.device)
+        self._empty_hyz = torch.empty(0, dtype=torch.uint64, device=self.device)
         self.iteration_graph = None
         self.metrics: dict = {}
 
@@ -462,18 +430,19 @@ class DeformableBody:
         if not (vt_cap or ee_cap):
             return
         cfg, mat = self.solver.model.config, self.solver.model.material
-        vhx, vhyz = (self._vert_hx_wp, self._vert_hyz_wp) if vt_cap else (self._empty_hx, self._empty_hyz)
-        fhx, fhyz = (self._face_hx_wp, self._face_hyz_wp) if vt_cap else (self._empty_hx, self._empty_hyz)
-        ehx, ehyz = (self._edge_hx_wp, self._edge_hyz_wp) if ee_cap else (self._empty_hx, self._empty_hyz)
+        vhx, vhyz = (self._vert_hx, self._vert_hyz) if vt_cap else (self._empty_hx, self._empty_hyz)
+        fhx, fhyz = (self._face_hx, self._face_hyz) if vt_cap else (self._empty_hx, self._empty_hyz)
+        ehx, ehyz = (self._edge_hx, self._edge_hyz) if ee_cap else (self._empty_hx, self._empty_hyz)
         prim_raw = max(
             self.nv + self.n_surf,
             len(self.joint.model.faces) if vt_cap else 0,
             len(self.joint.model.edges) if ee_cap else 0,
         )
-        wp.launch(
-            build_primitive_boxes,
-            ((prim_raw + 255) // 256) * 256,
-            inputs=[
+        prim_dim = ((prim_raw + 255) // 256) * 256
+        launch_qd(
+            gc.build_primitive_boxes,
+            prim_dim,
+            [
                 x_curr_wp,
                 ref_wp,
                 self.joint.faces_wp,
@@ -496,120 +465,69 @@ class DeformableBody:
             and cf == mat.friction
         )
         if vt_cap:
-            s = min(vt_cap, self._contact_launch_size)
-            if same:
-                wp.launch(
-                    cloth_vt_gradient,
-                    s,
-                    inputs=[
-                        x_curr_wp,
-                        x_prev_wp,
-                        self.joint.faces_wp,
-                        vhx,
-                        vhyz,
-                        fhx,
-                        fhyz,
-                        vt_v_wp,
-                        vt_f_wp,
-                        float(cfg.cloth_contact_radius),
-                        float(cfg.cloth_contact_stiffness),
-                        float(cf),
-                        eps,
-                        pair_counts_wp,
-                        drift_stats_wp,
-                        bucket_ends_wp,
-                        bucket_radius,
-                        int(s),
-                        grad_wp,
-                    ],
-                )
-            else:
-                wp.launch(
-                    combined_vt_gradient,
-                    s,
-                    inputs=[
-                        x_curr_wp,
-                        x_prev_wp,
-                        self.joint.faces_wp,
-                        vhx,
-                        vhyz,
-                        fhx,
-                        fhyz,
-                        vt_v_wp,
-                        vt_f_wp,
-                        int(self.nv),
-                        int(self.joint.nf),
-                        float(cfg.cloth_contact_radius),
-                        float(cfg.cloth_contact_stiffness),
-                        float(cf),
-                        float(cfg.body_contact_radius),
-                        float(cfg.body_contact_stiffness),
-                        float(mat.friction),
-                        eps,
-                        pair_counts_wp,
-                        drift_stats_wp,
-                        bucket_ends_wp,
-                        bucket_radius,
-                        int(s),
-                        grad_wp,
-                    ],
-                )
+            s = ((min(vt_cap, self._contact_launch_size) + 255) // 256) * 256
+            launch_qd(
+                gc.vt_gradient,
+                s,
+                [
+                    not same,
+                    x_curr_wp,
+                    x_prev_wp,
+                    self.joint.faces_wp,
+                    vhx,
+                    vhyz,
+                    fhx,
+                    fhyz,
+                    vt_v_wp,
+                    vt_f_wp,
+                    int(self.nv),
+                    int(self.joint.nf),
+                    float(cfg.cloth_contact_radius),
+                    float(cfg.cloth_contact_stiffness),
+                    float(cf),
+                    float(cfg.body_contact_radius),
+                    float(cfg.body_contact_stiffness),
+                    float(mat.friction),
+                    eps,
+                    pair_counts_wp,
+                    drift_stats_wp,
+                    bucket_ends_wp,
+                    float(bucket_radius),
+                    int(s),
+                    grad_wp,
+                ],
+            )
         if ee_cap:
-            s = min(ee_cap, self._contact_launch_size)
-            if same:
-                wp.launch(
-                    cloth_ee_gradient,
-                    s,
-                    inputs=[
-                        x_curr_wp,
-                        x_prev_wp,
-                        self.joint.edges_wp,
-                        ehx,
-                        ehyz,
-                        ee_a_wp,
-                        ee_b_wp,
-                        float(cfg.cloth_contact_radius),
-                        float(cfg.cloth_contact_stiffness),
-                        float(cf),
-                        eps,
-                        float(self.solver.config.edge_eps),
-                        pair_counts_wp,
-                        drift_stats_wp,
-                        bucket_ends_wp,
-                        bucket_radius,
-                        int(s),
-                        grad_wp,
-                    ],
-                )
-            else:
-                wp.launch(
-                    combined_ee_gradient,
-                    s,
-                    inputs=[
-                        x_curr_wp,
-                        x_prev_wp,
-                        self.joint.edges_wp,
-                        ehx,
-                        ehyz,
-                        ee_a_wp,
-                        ee_b_wp,
-                        int(self.joint.ne),
-                        float(cfg.cloth_contact_radius),
-                        float(cfg.cloth_contact_stiffness),
-                        float(cf),
-                        float(cfg.body_contact_radius),
-                        float(cfg.body_contact_stiffness),
-                        float(mat.friction),
-                        eps,
-                        float(self.solver.config.edge_eps),
-                        pair_counts_wp,
-                        drift_stats_wp,
-                        bucket_ends_wp,
-                        bucket_radius,
-                        int(s),
-                        grad_wp,
-                    ],
-                )
+            s = ((min(ee_cap, self._contact_launch_size) + 255) // 256) * 256
+            launch_qd(
+                gc.ee_gradient,
+                s,
+                [
+                    not same,
+                    x_curr_wp,
+                    x_prev_wp,
+                    self.joint.edges_wp,
+                    ehx,
+                    ehyz,
+                    ee_a_wp,
+                    ee_b_wp,
+                    int(self.joint.ne),
+                    float(cfg.cloth_contact_radius),
+                    float(cfg.cloth_contact_stiffness),
+                    float(cf),
+                    float(cfg.body_contact_radius),
+                    float(cfg.body_contact_stiffness),
+                    float(mat.friction),
+                    eps,
+                    float(self.solver.config.edge_eps),
+                    pair_counts_wp,
+                    drift_stats_wp,
+                    bucket_ends_wp,
+                    float(bucket_radius),
+                    int(s),
+                    grad_wp,
+                ],
+            )
 
     def _launch_body_regularization(
         self, x_curr_wp, body_curr_wp, body_target_wp, body_dm_wp, body_area_wp, grad_wp, body_grad_wp
@@ -635,10 +553,10 @@ class DeformableBody:
                 ],
             )
         elif reg == "laplacian" and k_reg > 0.0:
-            wp.launch(
-                _body_laplacian_gradient,
+            launch_qd(
+                gc.body_laplacian,
                 len(self.surf_edges),
-                inputs=[x_curr_wp, body_target_wp, self.surf_edges_wp, grad_wp, int(self.nv), k_reg],
+                [x_curr_wp, body_target_wp, self.surf_edges_wp, grad_wp, int(self.nv), k_reg],
             )
 
     def _sync_full_positions(self, target_full: torch.Tensor):

@@ -20,48 +20,35 @@ def runtime(request):
 
 @pytest.mark.parametrize("runtime", [gs.cpu], indirect=True)
 def test_overflow_latches_across_steps(runtime):
-    wp = pytest.importorskip("warp")
-    from eden.engine.solvers.nedo._warp.solver.recorded import _begin
+    from eden.engine.solvers.nedo.garment_contact import begin
     from eden.engine.solvers.nedo.garment_kernels import snapshot
 
-    status = wp.zeros(8, dtype=wp.int32, device="cpu")
-    x = wp.ones(2, dtype=wp.vec3, device="cpu")
-    reference = wp.zeros_like(x)
-    histogram = wp.ones(40, dtype=wp.int32, device="cpu")
-    cursors = wp.zeros(32, dtype=wp.int32, device="cpu")
-    ends = wp.zeros_like(cursors)
+    status = torch.zeros(8, dtype=torch.int32)
+    x = torch.ones((2, 3), dtype=torch.float32)
+    reference = torch.zeros_like(x)
+    histogram = torch.ones(40, dtype=torch.int32)
+    cursors = torch.zeros(32, dtype=torch.int32)
+    ends = torch.zeros_like(cursors)
     for counts, expected in (
         ([8, 8, 6, 6], [8, 6, 0]),
         ([9, 9, 6, 6], [0, 0, 1]),
         ([8, 8, 6, 10], [0, 0, 1]),
         ([1, 1, 2, 2], [1, 2, 1]),
     ):
-        summary = wp.array(counts, dtype=wp.int64, device="cpu")
-        wp.launch(_begin, 1, inputs=[status, 5], device="cpu")
-        snapshot(
-            2,
-            *(wp.to_torch(t) for t in (x, reference, summary)),
-            8,
-            8,
-            9,
-            9,
-            *(wp.to_torch(t) for t in (status, histogram, cursors, ends)),
-        )
-        assert ends.numpy().tolist() == list(range(1, 17)) * 2
-        assert cursors.numpy().tolist() == list(range(16)) * 2
-        assert (reference.numpy() == x.numpy()).all()
-        assert status.numpy()[4:7].tolist() == expected
+        summary = torch.tensor(counts, dtype=torch.int64)
+        begin(1, status, 5)
+        snapshot(2, x, reference, summary, 8, 8, 9, 9, status, histogram, cursors, ends)
+        assert ends.tolist() == list(range(1, 17)) * 2
+        assert cursors.tolist() == list(range(16)) * 2
+        assert (reference == x).all()
+        assert status[4:7].tolist() == expected
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="DAT uses native CUDA half2 ballot kernels")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="DAT uses CUDA warp-ballot compaction")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
-def test_warp_dat_matches_unfused(runtime):
-    wp = pytest.importorskip("warp")
-    from eden.engine.solvers.nedo._warp.collision.dat import DATWorkspace
+def test_garment_dat_projection(runtime):
     from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
-    from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
-    from eden.engine.solvers.nedo.collision.warp_dat import GarmentDAT
-    from tests.engine.solvers.nedo.validation.unfused_contacts import UnfusedDAT
+    from eden.engine.solvers.nedo.garment_contact import DATWorkspace, GarmentDAT
 
     def ids(values):
         return torch.tensor(values, device="cuda", dtype=torch.int32)
@@ -74,26 +61,19 @@ def test_warp_dat_matches_unfused(runtime):
     model = SimpleNamespace(rest=x, faces=ids([[0, 1, 2]]), edges=ids([[0, 1], [4, 5]]))
     pairs = ContactPairs(ids([3] * 257), ids([0] * 257), ids([0] * 257), ids([1] * 257), ids([257] * 32), 0.02)
     snapshot = ContactSnapshot(x.clone(), pairs)
-    baseline = UnfusedDAT(DATWorkspace(model), pairs)
     fused = GarmentDAT(DATWorkspace(model), pairs)
     proposed = x.clone()
     proposed[3:, 2] = -0.003
-    with wp.ScopedStream(stream_from_torch(torch.cuda.current_stream())):
-        for counts in ([257, 257], [1, 0], [0, 33], [0, 0]):
-            sizes = ids(counts)
-            expected = baseline.project(snapshot, proposed, x, pair_counts=sizes)
-            actual = fused.project(snapshot, proposed, x, pair_counts=sizes)
-            torch.testing.assert_close(actual.positions, expected.positions, atol=1e-7, rtol=0)
-            torch.testing.assert_close(actual.needs_refresh, expected.needs_refresh)
-            # Both schedules share clipping. Check the pre-cleanup projection
-            # independently for mixed, VT-only, EE-only and empty contact sets.
-            reference = proposed.clone()
-            if counts[0]:
-                reference[3, 2] = 0.00019335
-            if counts[1]:
-                reference[4:, 2] = 0.00019335
-            torch.testing.assert_close(actual.positions, reference, atol=1e-7, rtol=0)
-            assert actual.needs_refresh.item() == 0
+    for counts in ([257, 257], [1, 0], [0, 33], [0, 0]):
+        sizes = ids(counts)
+        actual = fused.project(snapshot, proposed, x, pair_counts=sizes)
+        reference = proposed.clone()
+        if counts[0]:
+            reference[3, 2] = 0.00019335
+        if counts[1]:
+            reference[4:, 2] = 0.00019335
+        torch.testing.assert_close(actual.positions, reference, atol=1e-7, rtol=0)
+        assert actual.needs_refresh.item() == 0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Scatter requires CUDA block synchronization")
@@ -212,14 +192,14 @@ def test_broad_phase_grid_specializations(runtime):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 @pytest.mark.parametrize("components", [1, 2])
-def test_garment_contact_planes_after_refit(components):
+def test_garment_contact_planes_after_refit(runtime, components):
     """The cached solver and uncached diagnostics should see the same moving planes."""
-    pytest.importorskip("warp")
-    from eden.engine.solvers.nedo._warp.collision.body import BodyContactQuery
+    from eden.engine.solvers.nedo.garment_body import GarmentBodyQuery
 
     faces = torch.arange(components * 3, device="cuda").reshape(-1, 3)
-    query = BodyContactQuery(faces)
+    query = GarmentBodyQuery(faces)
     vertices = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], device="cuda").repeat(components, 1)
     vertices[3:, 2] = 1.0
     x = vertices.new_tensor([[0.25, 0.25, 0.5], [0.125, 0.25, 0.25]])

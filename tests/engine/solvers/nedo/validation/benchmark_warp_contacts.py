@@ -19,7 +19,6 @@ from eden.engine.solvers.nedo._warp.collision.counting import _k_bucket_prefix
 from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
 from eden.engine.solvers.nedo.garment_compat import capture_bindings
 from eden.engine.solvers.nedo.standalone import _morton_order, load_example
-from tests.engine.solvers.nedo.validation.unfused_contacts import UnfusedDAT
 
 
 @wp.kernel(enable_backward=False)
@@ -43,7 +42,7 @@ def _unfused_refresh(graph, x):
             len(graph.pairs.edge_a),
             engine.vt_cap,
             engine.ee_cap,
-            graph.status_wp,
+            wp.from_torch(graph.status),
         ],
     )
     graph.snapshot.reference.copy_(x)
@@ -95,7 +94,6 @@ def benchmark(args):
     scene, _, motion = simulation.build(args.weights, warp_contacts=True)
     solver, owner, graph = motion.warp.operators, motion.warp.owner, motion.warp.graph
     projector = owner.joint.dat if owner else solver.dat
-    unfused = UnfusedDAT(projector.workspace, graph.pairs)
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     ws = stream_from_torch(stream)
@@ -130,24 +128,19 @@ def benchmark(args):
             for a, b in zip(expected, _pairs(graph), strict=True):
                 torch.testing.assert_close(a, b, atol=0, rtol=0)
 
-            def project(dat, proposal=y):
-                dat.project(
+            def project(proposal=y):
+                projector.project(
                     graph.snapshot, proposal, x, pair_counts=graph.pair_counts, positions_out=out, refresh_out=flag
                 )
 
-            ref_time = _time_us(lambda: project(unfused), stream, ws)
-            projected, refresh = out.clone(), flag.clone()
-            elapsed = _time_us(lambda: project(projector), stream, ws)
-            torch.testing.assert_close(refresh, flag)
-            torch.testing.assert_close(projected, out, atol=1e-7, rtol=0)
+            elapsed = _time_us(project, stream, ws)
             row = {
                 "scene": args.config.stem,
                 "step": int(steps[i]),
                 "pair_counts": graph.pair_counts.tolist(),
                 "same_pairs": True,
                 "refresh_us": [ref_detect, detect],
-                "project_us": [ref_time, elapsed],
-                "max_abs_m": float((projected - out).abs().max()),
+                "project_us": elapsed,
             }
             print(json.dumps(row, allow_nan=False), flush=True)
 

@@ -6,36 +6,15 @@ import torch
 import triton
 import warp as wp
 
+from eden.engine.solvers.nedo import garment_contact as gc
 from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
 from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
-from eden.engine.solvers.nedo.collision.warp_dat import GarmentDAT
 from eden.engine.solvers.nedo.garment_compat import capture_bindings, launch_qd
+from eden.engine.solvers.nedo.garment_contact import GarmentDAT
 
 # The coupled graph appends a detection count to the common status buffer.
 ITER, REFRESH, LIMIT, UPDATED, VT_COUNT, EE_COUNT, OVERFLOW, DETECTIONS = range(8)
-
-
-@wp.kernel(enable_backward=False)
-def _begin(status: wp.array[int], limit: int):
-    status[ITER] = 0
-    status[REFRESH] = 0
-    status[LIMIT] = limit
-    status[UPDATED] = 0
-
-
-@wp.kernel(enable_backward=False)
-def _predictor_init(
-    refresh: wp.array[int], remaining: wp.array[int], status: wp.array[int], cond: wp.array[int], max_extra: int
-):
-    remaining[0] = max_extra
-    cond[0] = wp.int32(refresh[0] != 0 and max_extra > 0 and status[REFRESH] == 0)
-
-
-@wp.kernel(enable_backward=False)
-def _predictor_advance(refresh: wp.array[int], remaining: wp.array[int], status: wp.array[int], cond: wp.array[int]):
-    remaining[0] -= 1
-    cond[0] = wp.int32(refresh[0] != 0 and remaining[0] > 0 and status[REFRESH] == 0)
 
 
 class RecordedGraph:
@@ -69,13 +48,11 @@ class RecordedGraph:
         self.no_refresh = torch.zeros_like(self.condition)
 
         self.finish_flag = torch.zeros_like(self.condition)
-        self.status_wp = wp.from_torch(self.status)
         self.last_status = [0] * len(self.status)
 
     def _init_predictor(self):
         self.pred_remaining = torch.zeros_like(self.condition)
         self.pred_cond = torch.zeros_like(self.condition)
-        self.pred_remaining_wp = wp.from_torch(self.pred_remaining)
         self.pred_cond_wp = wp.from_torch(self.pred_cond)
 
     def load_snapshot(self, snapshot):
@@ -136,7 +113,7 @@ class RecordedGraph:
             self.iteration()
             self.refresh()
             self._launch_finish()
-            wp.launch(_begin, 1, inputs=[self.status_wp, self.solver.config.iterations])
+            launch_qd(gc.begin, 1, [self.status, int(self.solver.config.iterations)])
         torch.cuda.current_stream().wait_stream(stream)
         self.pool = torch.cuda.MemPool()
         self.graph = torch.cuda.CUDAGraph()
@@ -149,7 +126,7 @@ class RecordedGraph:
             wp.capture_begin(stream=ws, external=True)
             try:
                 n = self.solver.config.iterations
-                wp.launch(_begin, 1, inputs=[self.status_wp, n])
+                launch_qd(gc.begin, 1, [self.status, int(n)])
                 if not self.joint:
                     self.refit_body()
                 self.prepare()

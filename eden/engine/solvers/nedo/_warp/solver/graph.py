@@ -6,6 +6,7 @@ from weakref import proxy
 import torch
 import warp as wp
 
+from eden.engine.solvers.nedo import garment_contact as gc
 from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.energy import scalar_terms
 from eden.engine.solvers.nedo._warp.solver.recorded import (
@@ -15,8 +16,6 @@ from eden.engine.solvers.nedo._warp.solver.recorded import (
     UPDATED,
     VT_COUNT,
     RecordedGraph,
-    _predictor_advance,
-    _predictor_init,
 )
 from eden.engine.solvers.nedo._warp.state import ContactPairs, State
 from eden.engine.solvers.nedo.garment_compat import launch_qd
@@ -183,16 +182,10 @@ class IterationGraph(RecordedGraph):
         state.candidate.copy_(projection.positions)
         wp.capture_if(wp.from_torch(projection.needs_refresh), self.refresh)
         if self.pred_target is not None:
-            wp.launch(
-                _predictor_init,
+            launch_qd(
+                gc.predictor_init,
                 1,
-                inputs=[
-                    wp.from_torch(projection.needs_refresh),
-                    self.pred_remaining_wp,
-                    self.status_wp,
-                    self.pred_cond_wp,
-                    7,
-                ],
+                [projection.needs_refresh, self.pred_remaining, self.status, self.pred_cond, 7],
             )
             wp.capture_while(self.pred_cond_wp, self._predictor_step)
         self.condition.copy_(1 - self.status[REFRESH : REFRESH + 1])
@@ -206,15 +199,10 @@ class IterationGraph(RecordedGraph):
         )
         self.state.candidate.copy_(projection.positions)
         wp.capture_if(wp.from_torch(projection.needs_refresh), self.refresh)
-        wp.launch(
-            _predictor_advance,
+        launch_qd(
+            gc.predictor_advance,
             1,
-            inputs=[
-                wp.from_torch(projection.needs_refresh),
-                self.pred_remaining_wp,
-                self.status_wp,
-                self.pred_cond_wp,
-            ],
+            [projection.needs_refresh, self.pred_remaining, self.status, self.pred_cond],
         )
 
     def iteration(self):
