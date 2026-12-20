@@ -398,6 +398,9 @@ def check_coupled_replay(recorded, weights, interval, backend, resident=False, b
                 scene.step(update_visualizer=False)
                 scene.nedo_solver.check_errno()
                 body = motion.deformable
+                # Internal contact forces must cancel even when multiple pairs share a vertex.
+                joint_force = body.joint.data.force.to_numpy()
+                np.testing.assert_allclose(joint_force.sum(axis=0), 0.0, rtol=0, atol=2e-6)
                 for tensor in (
                     motion._pos,
                     body.surface.pos,
