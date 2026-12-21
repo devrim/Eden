@@ -96,14 +96,6 @@ def _yz_overlaps(a: qd.u64, b: qd.u64) -> qd.i32:
 
 
 @qd.func
-def _popcnt32(x_in: qd.u32) -> qd.i32:
-    x = x_in - ((x_in >> qd.u32(1)) & qd.u32(0x55555555))
-    x = (x & qd.u32(0x33333333)) + ((x >> qd.u32(2)) & qd.u32(0x33333333))
-    x = (x + (x >> qd.u32(4))) & qd.u32(0x0F0F0F0F)
-    return qd.cast((x * qd.u32(0x01010101)) >> qd.u32(24), qd.i32)
-
-
-@qd.func
 def _bucket_index(cutoff: qd.f32, bucket_radius: qd.f32) -> qd.i32:
     # Literal binary tree avoids allocating a 16-element local Vector per thread.
     r = cutoff / bucket_radius
@@ -914,9 +906,9 @@ def _compact_list_ballot(
                     ok = 1
         mask = qd.cast(qd.simt.warp.ballot(ok), qd.u32)
         if mask != qd.u32(0):
-            n_hits = _popcnt32(mask)
+            n_hits = qd.cast(qd.math.popcnt(mask), qd.i32)
             prefix_mask = (qd.u32(1) << qd.cast(lane, qd.u32)) - qd.u32(1)
-            rank = _popcnt32(mask & prefix_mask)
+            rank = qd.cast(qd.math.popcnt(mask & prefix_mask), qd.i32)
             slot_base = 0
             if lane == 0:
                 slot_base = qd.atomic_add(stats[cnt_slot], n_hits)

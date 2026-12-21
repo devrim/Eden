@@ -424,18 +424,6 @@ def check_coupled_replay(recorded, weights, interval, backend, resident=False, b
         np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-6)
 
 
-def test_contact_graph_matches_eager(recorded, weights, tmp_path):
-    example, _, _ = recorded
-    del example.plan["body_motion"]
-    config = example.plan["solver"]
-    config.update(iterations=3, collision_backend="counting", cuda_graph=False)
-    rollout(example, weights, tmp_path / "eager")
-    config.update(contact_graph=True, cuda_graph=True)
-    rollout(example, weights, tmp_path / "graph")
-    with np.load(tmp_path / "eager/rollout.npz") as a, np.load(tmp_path / "graph/rollout.npz") as b:
-        np.testing.assert_allclose(a["positions"], b["positions"], atol=1e-6)
-
-
 def test_export_and_reset(tmp_path, weights, recorded):
     example, box, initial = recorded
     plan = example.plan.copy()
@@ -507,33 +495,6 @@ def test_contact_reserves():
         _contact_capacities({"grid_row_reserve": [3]}, mesh, 1)
 
 
-def test_multi_step_matches_single(tmp_path, weights):
-    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
-    mesh = SolidMesh(vertices, np.array([[0, 1, 2, 3]]))
-    plan = {
-        "physics": {
-            "dt": 0.01,
-            "gravity": 9.81,
-            "body_contact_radius": 0.002,
-            "cloth_contact_radius": 0.002,
-            "cloth_contact_stiffness": 0,
-            "body_contact_stiffness": 0,
-            "friction_eps": 0.01,
-        },
-        "solver": {"iterations": 2, "query_radius": 0.02, "filter_rings": 2, "edge_eps": 1e-5, "dat": False},
-        "material": {"friction": 0.6},
-        "save_stride": 3,
-        "check_stride": 2,
-    }
-    example = Example(plan, mesh, vertices, np.zeros(4, dtype=int), 0.05)
-    rollout(example, weights, tmp_path / "single")
-    rollout(example, weights, tmp_path / "multi", multi_step=True)
-    with np.load(tmp_path / "single/rollout.npz") as a, np.load(tmp_path / "multi/rollout.npz") as b:
-        np.testing.assert_array_equal(b["saved_steps"], [0, 3, 5])
-        np.testing.assert_allclose(b["positions"], a["positions"], atol=1e-6)
-        assert not np.array_equal(b["positions"][0], b["positions"][-1])
-
-
 @pytest.mark.parametrize(
     "name",
     [
@@ -602,7 +563,7 @@ def test_reuse_refreshes_moving_layers(tmp_path, weights):
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     assert [row["vt_max_candidates"] for row in rows] == [0, 0, 1]
 
-    # Force a latched overflow during reuse, including a compact first attempt.
+    # Force a latched overflow during reuse.
     # The successful export must contain only frames from the final, fresh run.
     advance = example.advance
 
@@ -613,12 +574,9 @@ def test_reuse_refreshes_moving_layers(tmp_path, weights):
             solver.flag_errno(NedoErrorCode.NEDO_SELF_CONTACT_EE_OVERFLOW)
 
     example.advance = overflow_on_reuse
-    rollout(example, weights, tmp_path, compact=True)
+    rollout(example, weights, tmp_path)
     result = json.loads((tmp_path / "result.json").read_text())
-    assert result["contact_retries"] == [
-        {"action": "full_rows", "step": 2},
-        {"action": "fresh_contacts", "step": 2},
-    ]
+    assert result["contact_retries"] == [{"action": "fresh_contacts", "step": 2}]
     assert result["status"] == "complete" and not result["reuse_contacts"]
     assert len((tmp_path / "metrics.jsonl").read_text().splitlines()) == 3
     with pytest.raises(gs.GenesisException, match="edge-edge"):
@@ -801,52 +759,6 @@ def test_garment_selection_keeps_sewn_panels_together(tmp_path):
     with pytest.raises(ValueError, match="cuts a seam"):
         load_garments(tmp_path, files, [0, 1, 2])
     np.testing.assert_array_equal(load_garments(tmp_path, files, [2, 3])["stitch_indices"], [[1, 4, 5]])
-
-
-def test_prescribed_scatter(recorded, weights, tmp_path):
-    example, _, _ = recorded
-    example.plan.pop("body_motion")
-    example.plan["solver"].update(collision_backend="counting")
-    rollout(example, weights, tmp_path / "ordered", steps=2)
-    example.plan["solver"]["scatter_contacts"] = True
-    rollout(example, weights, tmp_path / "scatter", steps=2)
-    with np.load(tmp_path / "ordered/rollout.npz") as a, np.load(tmp_path / "scatter/rollout.npz") as b:
-        np.testing.assert_allclose(a["positions"], b["positions"], atol=1e-6)
-
-
-def test_warp_body_queries_moving_components():
-    pytest.importorskip("warp")
-    from eden.engine.solvers.nedo.collision.warp_body import WarpBodyContact
-
-    first = trimesh.creation.box()
-    second = first.copy()
-    second.apply_translation([2, 0, 0])
-    mesh = trimesh.util.concatenate([first, second])
-    particles = vectors(np.array([[0.52, 0.1, 0.04], [2.49, 0.01, 0.1]])[:, None])
-    vertices = np.array(mesh.vertices, dtype=np.float32)[:, None]
-    old, body = vectors(vertices), vectors(vertices)
-    warp = WarpBodyContact(mesh.faces, particles, old, body)
-    quadrants = AnimatedContact(mesh.vertices, mesh.faces, 2, "cpu")
-    for shift in (0.0, 0.05, 1.2, 0.0):
-        old.from_numpy(body.to_numpy())
-        body.from_numpy(vertices + np.array([shift, 0.0, 0.0], dtype=np.float32))
-        for contact in (warp, quadrants):
-            contact.query(particles, old, body, 0.1)
-        # Outside the component box the zero normal disables the plane.
-        torch.testing.assert_close(warp.planes[:, :, 3:], quadrants.planes[:, :, 3:], atol=2e-5, rtol=0)
-        active = torch.any(warp.planes[:, :, 3:6] != 0, dim=-1)
-        torch.testing.assert_close(warp.planes[active], quadrants.planes[active], atol=2e-5, rtol=0)
-
-
-def test_warp_body_rollout(recorded, weights, tmp_path):
-    pytest.importorskip("warp")
-    example, _, _ = recorded
-    example.plan.pop("body_motion")
-    example.plan["solver"]["warp_body"] = True
-    rollout(example, weights, tmp_path / "warp", steps=2)
-    with np.load(tmp_path / "warp/rollout.npz") as data:
-        assert np.isfinite(data["positions"]).all()
-        np.testing.assert_allclose(data["body_positions"][-1], example.body_at(2 * example.dt))
 
 
 def test_warp_contacts_require_cuda(recorded, weights, tmp_path):

@@ -360,7 +360,6 @@ class MotionStepper(NedoLearnedStepper):
             self._distance_bins = body_config(plan).distance_bins
         self.joint = None
         self.deformable = None
-        self.contact_graph = None
         self.warp = None
 
     def _build_auxiliary_optimizer(self, solver, weights):
@@ -402,16 +401,7 @@ class MotionStepper(NedoLearnedStepper):
             self.warp = WarpMotion(solver, self)
             return
         self.constraints = GarmentConstraints(self.garment, solver.n_particles, len(self.vertices), self.plan)
-        if self.plan["solver"].get("scatter_contacts", False):
-            if self._scatter_contacts or "body_motion" in self.plan or not solver.options.dat:
-                raise ValueError("scatter_contacts requires a prescribed body with DAT.")
-            self._scatter_contacts = True
-            self._prescribed_cloth = True
         super().build(solver)
-        if self.plan["solver"].get("scatter_contacts", False) and (
-            self.self_contact is None or not self.self_contact.sizes.scatter
-        ):
-            raise ValueError("scatter_contacts requires counting self-contact without rest exclusions.")
         self.body = MotionState(sizes={"motion_vertices": len(self.vertices), "envs": 1}, env_first=False)
         self.body.pos.from_numpy(self.vertices[:, None, :].copy())
         self.set_target(self.vertices)
@@ -420,27 +410,13 @@ class MotionStepper(NedoLearnedStepper):
             np.asarray(self.display_faces, dtype=gs.np_int),
             self.body.pos,
         )
-        if self.plan["solver"].get("warp_body", False):
-            if self.deformable is not None or not gs.use_ndarray:
-                raise ValueError("warp_body requires a prescribed triangle body and Quadrants ndarrays.")
-            try:
-                from eden.engine.solvers.nedo.collision.warp_body import WarpBodyContact
-            except ModuleNotFoundError as exc:
-                if exc.name != "warp":
-                    raise
-                raise ImportError("Install warp-lang or disable solver.warp_body to use Quadrants.") from exc
-
-            self.contact = WarpBodyContact(
-                self.faces, self._pos, self.body.previous, self.body.pos, graph=solver.options.cuda_graph
-            )
-        else:
-            self.contact = AnimatedContact(
-                self.vertices,
-                self.faces,
-                solver.n_particles,
-                gs.device,
-                graph=solver.options.cuda_graph,
-            )
+        self.contact = AnimatedContact(
+            self.vertices,
+            self.faces,
+            solver.n_particles,
+            gs.device,
+            graph=solver.options.cuda_graph,
+        )
         physics = self.plan["physics"]
         self.radius = float(physics["body_contact_radius"])
         self.query_reach = max(0.05, self.radius + self.plan["solver"]["query_radius"])
@@ -451,11 +427,6 @@ class MotionStepper(NedoLearnedStepper):
             if self.self_contact is None:
                 raise ValueError("Joint body motion requires self-contact.")
             self.joint = JointProjection(solver, self.vertices, self.faces, self.plan["body_motion"])
-
-        if self.plan["solver"].get("contact_graph", False):
-            from eden.engine.solvers.nedo.contact_graph import ContactGraph
-
-            self.contact_graph = ContactGraph(self, solver)
 
     def set_target(self, vertices):
         vertices = np.asarray(vertices, dtype=np.float32)
@@ -493,11 +464,6 @@ class MotionStepper(NedoLearnedStepper):
             return
         if self.joint is None:
             self._query(self._pos)
-            if self.contact_graph is not None:
-                self._particles_start(solver)
-                self.contact_graph.run(self)
-                self._launch_end()
-                return
             super().step(solver)
             return
 

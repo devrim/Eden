@@ -41,21 +41,6 @@ The stair climb uses two garments on a prescribed body. Basketball uses three ga
 
 By default, all components come from the sequence's `garment.npz`. To combine archives fitted to the same body, add e.g. `garment_files: [skirt.npz, shirt.npz]` at the top level of a recorded YAML plan. Each path is relative to the sequence directory. Each archive uses local cloth indices and the same `body.npz` vertex order. Supply the fitted starting positions, rest geometry, triangles and integer component labels. Velocities default to zero. All layers share the plan's material and collide with each other. With several files, IDs start at zero and follow file order and then sorted local label order. A single archive retains its labels. The optional YAML field `component_ids` uses these IDs and the CLI overrides it.
 
-For an experimental CUDA variant of the stair climb, add `--scatter-contacts --morton` to the command above. The equivalent YAML field under `solver` is `scatter_contacts: true` for unordered contacts. This accumulates forces from unordered pairs with atomics. It needs a prescribed body, counting self-contact, DAT and no rest exclusions. The ordering can affect the timing of a garment slipping off. The default keeps the ordered calculation for prescribed bodies. Basketball already uses the coupled contact path. It takes `--morton` alone.
-
-### Optional Warp body search
-
-With `warp-lang==1.20.1` installed, add `--warp-body` to the stair-climb command or set `solver.warp_body: true`. The body query shares the Quadrants particle buffers and uses Warp to refit one bounding volume hierarchy per connected component. Quadrants evaluates forces, friction and contact projection. The flag requires ndarray storage. It does not apply to the deformable body in basketball, which uses two-way contact pairs. Keep the upstream configuration unchanged when comparing the solvers.
-
-To time upstream, Quadrants and the optional paths side by side, run
-
-```bash
-uv run --extra nedo-warp python -m tests.engine.solvers.nedo.validation.benchmark_standalone \
-    ../nedo two-layers outputs/layer-benchmark --fp16 --warp-body --repeats 3
-```
-
-The benchmark compares the Warp query with the same Triton network, precision, mesh ordering and self-contact settings. Omit `--fp16` to use the Quadrants network for the Warp trial.
-
 Render with the upstream renderer in its own environment. To compare against a matching upstream export, run the following from Eden.
 
 ```bash
@@ -114,33 +99,6 @@ The command checks the saved steps, times, shapes and finite coordinates. It rep
 
 Pass `--morton` or `rollout(..., morton=True)` to spatially reorder unpinned meshes for simulation. Exports keep their original vertex and face order. Pinned meshes keep their simulation order as well. The `morton` field in `result.json` indicates whether reordering ran. Changing element order can change floating-point reductions and the resulting motion.
 
-### Timing upstream and Eden together
-
-On a single allocated CUDA device, run both implementations sequentially with the same configuration, assets and weights. Supply a new output directory. Use `--reference-python` if upstream has its own Python environment.
-
-```bash
-uv run python -m tests.engine.solvers.nedo.validation.benchmark_standalone \
-    ../nedo basketball outputs/basketball-pair --warmup 120 --stop 360 --fp16
-```
-
-The runner saves complete rollouts and a `benchmark.json` with steps per second, the upstream-to-port rate ratio and position errors. The timing window starts after the warm-up sample and includes intermediate diagnostics. Both boundaries must be diagnostic steps. Omitting `--stop` measures through the end. The optional `--fp16` adds a separate Triton run. Check full-trajectory drift even when comparing a shorter timing window.
-
-### Locating numerical drift
-
-For a short run on CUDA, capture upstream's eager iterations and then compare the Eden iterates. Run the first command from Eden with the upstream Python environment, then use the Eden environment for the second. Choose a new trace directory each time. The example uses the same checkout, assets, checkpoint and iteration count in both commands.
-
-```bash
-trace=tests/engine/solvers/nedo/validation/trace_standalone.py
-config=../nedo/examples/configs/franka.yaml
-weights=../nedo/checkpoints/2026-12-05.pt
-python "$trace" --config "$config" --weights "$weights" --steps 2 \
-    --output outputs/franka-trace --upstream ../nedo
-uv run python "$trace" --config "$config" --weights "$weights" --steps 2 \
-    --output outputs/franka-trace --report outputs/franka.jsonl
-```
-
-Each JSON line gives the RMS difference at one learned iteration. Origins, proposals, accepted updates and positions use millimetres on the simulation mesh before skinning. Gradient and log-scale errors use their native units. The trace uses Morton ordering on unpinned meshes by default. Pass `--no-morton` to both commands to disable it. To compare mixed precision against the same reference, append `--network-backend triton --precision fp16` to the second command and choose a different report. Eager tracing copies tensors to the host every iteration, so use the normal runner for timings. The trace supports prescribed bodies and solids. Use the rollout comparator for joint motion.
-
 ## Inference options
 
 ### CUDA garments in the regular solver
@@ -174,7 +132,7 @@ For a garment that stretches excessively, try `--warp-contacts --predictor-stret
 
 The optional predictor uses one Jacobi sweep on the previous positions. For each edge longer than the specified multiple of its rest length, the endpoints share the excess in proportion to their inverse masses. Each vertex averages these corrections over its overstretched edges. This changes only the starting guess before contact projection. Inertia, material coefficients and the learned iteration count stay fixed. With a finite number of iterations the resulting trajectory can change and individual edges can still exceed the trigger ratio. Compare several repeats with and without the option using the [garment graph validation instructions](nedo-garment-graph.md).
 
-For headless recording, the CLI stages the animation and batches error checks at save and diagnostic boundaries. It calls the same solver substep and restores the original vertex order on export. The flag enables Morton ordering for simulation. Avoid combining it with the separate `--warp-body`, `--scatter-contacts`, `--multi-step`, `--contact-graph` or `--compact` options. An overflow invalidates the run. Raise the relevant buffer reservation and restart from frame zero.
+For headless recording, the CLI stages the animation and batches error checks at save and diagnostic boundaries. It calls the same solver substep and restores the original vertex order on export. The flag enables Morton ordering for simulation. An overflow invalidates the run. Raise the relevant buffer reservation and restart from frame zero.
 
 ```bash
 for scene in two-layers basketball; do
@@ -185,27 +143,17 @@ for scene in two-layers basketball; do
 done
 ```
 
-To test contact kernels on identical poses, supply a reference recording. The script checks sorted pairs between the fused Quadrants snapshot refresh and separate Warp launches, and measures median CUDA timings in microseconds for refresh (unfused first) and Quadrants DAT projection. Use the arithmetic tests in `test_qd_clip.py` to check clipping independently. The motion estimate uses displacement between adjacent saved frames divided by the number of steps. Measure end-to-end throughput on the full simulations.
-
-```bash
-uv run --extra nedo-warp python -m tests.engine.solvers.nedo.validation.benchmark_warp_contacts \
-    --config data/examples/configs/basketball.yaml \
-    --weights data/checkpoints/2026-12-05.pt \
-    --reference outputs/basketball-warp/rollout.npz
-```
-
 ### Native options
 
 - Leave the backend at Quadrants FP32 for reference comparisons. On CUDA with ndarray storage, `--network-backend triton` selects the fused network with TF32 products. Use `--precision fp32` for IEEE products. The optional `--precision fp16` path uses half-precision matrix operands and hidden state, FP32 accumulation, folded normalization and an FP32 scale head. This matches the precision choices of the released fused network. Floating-point reductions and geometry can still cause drift. Mechanics and contact stay in Quadrants.
-- `solver.cuda_graph` controls replay of the particle step kernels and network. When false, the kernels use ordinary launches. With graphs enabled, `--multi-step` batches steps between export and diagnostic events for the two beams and two teapots. It uses a private scene without callbacks, changing targets or contacts. The CLI rejects unsupported scenes. Other plans use the normal scene loop.
-- `--contact-graph` (or `solver.contact_graph: true`) uses two Quadrants graphs per learned iteration for cloth with a prescribed triangle body. The first combines contact contributions with element forces, runs the network and computes the proposed displacement. The second applies DAT, refreshes contact pairs as needed and gathers self-contact forces. Frame upload, body-plane forces and garment constraints remain outside these two graphs. A separate graph refits the body BVH from leaves to roots once per query. It requires DAT, self-contact, ndarray storage, graph replay and the Quadrants network. Use Sphere or Two Layers to try it.
+- `solver.cuda_graph` controls replay of the particle step kernels and network. When false, the kernels use ordinary launches.
 - For coupled motion with graph replay, Quadrants can run the cloth and body proposals in parallel. With Triton, Quadrants prepares both networks' inputs in parallel, then one Torch CUDA graph runs the two networks on separate streams. The streams rejoin before Quadrants reads either result. Both paths apply joint DAT limits and commit the two clipped updates to optimizer history in the same projection graph. Predictor projections leave history untouched. Eager execution and runtimes without parallel graph support run the networks sequentially.
 - When both contact sets use counting with symmetric force accumulation and the runtime supports parallel graph loops, each search runs in the same branch as its force calculation. Reusing a contact list skips the search but still recomputes the forces at the current positions. Garment constraints run after both branches finish.
 - The plan selects `solver.initialization` from `inertial`, `gravity` and `adaptive`. With `solver.dat: false`, self-contact forces can still run, but updates have no displacement bound. Joint body projection requires DAT.
 - With DAT, clipping a displacement to the query budget triggers a refresh even when rounding places the endpoint just inside the boundary. Hitting only a separation plane ends the predictor. The continuous unpinned runner can reuse valid queries across steps, including for co-simulated surfaces. The two meshes share a motion budget and refresh together. With Quadrants graph loops, coupled prediction runs up to `init_substeps` passes and exits when the query budget allows. The last pass leaves any pending refresh for the first learned iteration. By default each learned iteration packs the two meshes and runs both masked searches in one graph. GPUs with conditional graph support evaluate the loop on the device. Other runtimes may check the counter on the host. Eager execution and runtimes without graph loops check the predictor refresh flag in Python. Both pair sets lower a shared array of displacement limits before either mesh moves. Direct scene stepping always starts a fresh query. Moving attachments on prescribed bodies default to fresh queries. Use `--fresh-contacts` or `--reuse-contacts` to override the policy. Check `continuous_contacts` in the result for the effective behavior.
 - `solver.collision_backend` selects `grid` or `counting`. The CLI accepts `--collision-backend`. Older plans without a setting keep the grid layout. Explicit vertex or edge row limits always select grid.
 - Ordinary counting uses two passes over the spatial hash. The first counts contacts and reserves a span per vertex or edge in an environment-wide pool. The second fills those spans. Ordinary gathers use sorted lists. Coupled standalone scenes with symmetric filters and no rest exclusion store one copy of each edge pair and atomically add the four force contributions. This skips the reverse index and can change the last bits across runs. These scenes write pairs during counting. If a row exceeds its storage budget, the solver repeats the search for that table using pooled storage. Vertex-triangle and edge-edge tables make that decision independently in each environment. For meshes with large primitives, a second grid level prevents large floor triangles from widening every search. Both levels use the same pool. DAT rejects pairs with disjoint motion-expanded bounds before computing separation planes. The coupled scatter path rebuilds edge and triangle bounds once per projection, even when it reuses the contact list. Each edge and each triangle requires 32 bytes of scratch storage per environment. In the standard coupled counting configuration, removing the reverse index frees enough storage to double the default vertex–triangle row size. Compact mode keeps its smaller rows. Row sizes set the average storage budget. A dense row can use space left by sparse rows. The bounds use full precision. Pool exhaustion raises a solver error.
-- Grid stores pairs in fixed rows. `grid_row_reserve` sets minimum row lengths and `graph_pair_reserve` sets minimum aggregate slot counts, rounded up per row. Explicit `vt_buffer_size` and `ee_buffer_size` take precedence. The two entries correspond to vertex-triangle and edge-edge contacts. `--compact` tries default rows of 128 and 256 before applying reservations. If a compact row overflows, the runner destroys the scene and replays from step zero with the usual capacities. If a continuous rollout with standard rows overflows, the runner retries once with fresh queries. This can change the trajectory. An overflow of an explicit limit is an error. Passing `reuse_contacts=True` directly to `rollout` prevents the fresh-query retry. Check `contact_retries`, `reuse_contacts`, `contact_rows` and `compact` in the result for the effective settings.
+- Grid stores pairs in fixed rows. `grid_row_reserve` sets minimum row lengths and `graph_pair_reserve` sets minimum aggregate slot counts, rounded up per row. Explicit `vt_buffer_size` and `ee_buffer_size` take precedence. The two entries correspond to vertex-triangle and edge-edge contacts. If a continuous rollout overflows, the runner retries once with fresh queries. This can change the trajectory. An overflow of an explicit limit is an error. Passing `reuse_contacts=True` directly to `rollout` prevents the fresh-query retry. Check `contact_retries`, `reuse_contacts`, and `contact_rows` in the result for the effective settings.
 
 ## Diagnostics and recovery
 
@@ -248,14 +196,5 @@ The last two switches are experimental and independent. Use them with the counti
 - The beams carry alternating tet properties. Both teapots use distinct starting and rest positions. Squishy Ball uses a fixed Genesis box. Standalone solid self-contact tests boundary vertices and edges, excluding internal particles.
 
 Contact geometry near open boundaries and floating-point reduction order can change long trajectories. Successful export alone does not establish numerical equivalence.
-
-To run all plans on CUDA with the four supported multi-step scenes, use
-
-```bash
-uv run python -m tests.engine.solvers.nedo.validation.run_standalone \
-    ../nedo ../nedo/checkpoints/2026-12-05.pt outputs/suite --multi-step
-```
-
-Use `--steps 2` for a smoke test or `--only basketball sphere two-layers` to select plans. The runner checks the saved timeline, finite coordinates, face indices, diagnostic cadence and overflow reports. It writes `summary.jsonl` and exits unsuccessfully if a plan fails. Pass `--reference DIR` to compare against `DIR/<plan>/rollout.npz` for each plan. Add `--max-rms-mm N` for a peak world-space deformable RMS limit.
 
 Run `uv run pytest tests/engine/solvers/nedo/test_standalone.py` for synthetic tests. Set `NEDO_STANDALONE_ROOT` to the absolute standalone checkout path and optionally `NEDO_EXAMPLES` to the asset root to enable one-step integration tests for all 15 plans. These use the released December 8 checkpoint. They check simulation and the exported mesh arrays. They do not establish full-trajectory parity.

@@ -91,19 +91,9 @@ class Example:
     def steps(self):
         return self.plan.get("steps", int(np.floor(self.duration / self.dt + 1e-7)))
 
-    def build(self, weights, *, camera=None, compact=False, **overrides):
+    def build(self, weights, *, camera=None, **overrides):
         ph, m, c = (self.plan[k] for k in ("physics", "material", "solver"))
-        if (c.get("warp_body") or c.get("scatter_contacts")) and (
-            self.body_at is None
-            or self.plan.get("scene", {}).get("type") == "squishy_ball"
-            or self.plan.get("deformable_body") not in (None, False)
-        ):
-            raise ValueError("Warp body queries and scatter contacts require a prescribed triangle body.")
         margin = ph["cloth_contact_radius"]
-        if c.get("contact_graph") and (
-            self.body_at is None or self.plan.get("scene", {}).get("type") == "squishy_ball"
-        ):
-            raise ValueError("Contact graph needs a recorded triangle body.")
         query_radius = c["query_radius"]
         if self.plan.get("deformable_body") not in (None, False):
             from eden.engine.solvers.nedo.deformable_body import body_config
@@ -127,12 +117,11 @@ class Example:
             backend = "grid"
         if backend == "counting":
             capacity = min(capacity, 256)
-        vt, ee = _contact_capacities(c, self.mesh, min(128, capacity) if compact else capacity)
+        vt, ee = _contact_capacities(c, self.mesh, capacity)
         # Coupled scatter needs no triangle reverse index. Spend its former
         # storage on direct VT rows so dense folds avoid a second search.
         if (
             backend == "counting"
-            and not compact
             and self.plan.get("deformable_body") not in (None, False)
             and not overrides.get("rest_shape_contact_exclusion_radius", c.get("rest_exclusion_radius", 0))
         ):
@@ -524,7 +513,7 @@ class _RetryContacts(Exception):
     """Replay a failed private rollout without carrying its invalid state forward."""
 
 
-def _contact_retry(solver, config, overrides, compact, continuous):
+def _contact_retry(solver, config, overrides, continuous):
     """Only retry a latched pair overflow. Never relax an explicit capacity or caller override."""
     flags = int(np.bitwise_or.reduce(solver.nedo_state.errno.to_numpy()))
     overflow = False
@@ -536,28 +525,22 @@ def _contact_retry(solver, config, overrides, compact, continuous):
             if config.get(key) is not None or option in overrides:
                 return None
             overflow = True
-    if overflow:
-        if compact:
-            return "full_rows"
-        if continuous and "reuse_contacts" not in overrides:
-            return "fresh_contacts"
+    if overflow and continuous and "reuse_contacts" not in overrides:
+        return "fresh_contacts"
     return None
 
 
-def rollout(example, weights, output, steps=None, *, morton=False, multi_step=False, compact=False, **overrides):
+def rollout(example, weights, output, steps=None, *, morton=False, **overrides):
     """Export saved frames. Recover from implicit pair overflows by replaying from frame zero."""
     retries = []
     while True:
         try:
-            return _rollout(example, weights, output, steps, morton, multi_step, compact, overrides, retries)
+            return _rollout(example, weights, output, steps, morton, overrides, retries)
         except _RetryContacts as exc:
             # Leave this exception scope before allocating another scene.
             action, step = exc.args
             retries.append({"action": action, "step": step})
-            if action == "full_rows":
-                compact = False
-            else:
-                overrides["reuse_contacts"] = False
+            overrides["reuse_contacts"] = False
             gs.logger.warning(f"Contact overflow at step {step}. Replaying from step zero with {action}.")
 
 
@@ -580,7 +563,7 @@ def _save_rollout(output, example, saved, positions, bodies, faces, body_faces, 
     (output / "result.json").write_text(json.dumps(result, indent=2))
 
 
-def _rollout(example, weights, output, steps, morton, multi_step, compact, overrides, retries):
+def _rollout(example, weights, output, steps, morton, overrides, retries):
     count = example.steps if steps is None else steps
     if not 0 <= count <= example.steps:
         raise ValueError(f"Expected steps in [0, {example.steps}], got {count}.")
@@ -595,14 +578,11 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
         if (
             not count
             or gs.backend != gs.cuda
-            or multi_step
-            or compact
             or example.garment is None
             or not isinstance(example.body_at, _RecordedTrajectory)
             or not example.mesh.active.all()
             or "body_motion" in example.plan
             or not example.plan.get("check_stride")
-            or any(cfg.get(key) for key in ("warp_body", "scatter_contacts", "contact_graph"))
             or not cfg.get("dat")
             or not cfg.get("reuse_contacts")
             or not cfg.get("cuda_graph", True)
@@ -633,7 +613,7 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
         finally:
             scene.destroy()
     simulation, inverse = _morton_order(example) if morton else (example, None)
-    scene, entity, motion = simulation.build(weights, compact=compact, **overrides)
+    scene, entity, motion = simulation.build(weights, **overrides)
     try:
         skin = example.skin
         faces = example.mesh.faces if isinstance(example.mesh, ClothMesh) else example.mesh.surface
@@ -675,37 +655,14 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
             chunk_size = 64
             direct = True
         live_pos = qd_to_torch(solver.nedo_state.particles.pos, copy=False)[:, 0] if direct else None
-        graph = None
         events = range(count + 1)
-        if multi_step:
-            from eden.engine.solvers.nedo.solid_graph import SolidGraph
-
-            if (
-                not isinstance(simulation.mesh, SolidMesh)
-                or motion is not None
-                or solver.stepper.self_contact is not None
-                or solver.stepper.body_contacts is not None
-                or simulation.plan.get("scene", {}).get("type") in ("twist", "squishy_ball")
-                or solver.stepper.network_backend != "quadrants"
-                or not solver.options.cuda_graph
-                or not gs.use_ndarray
-            ):
-                raise ValueError(
-                    "Multi-step requires autonomous contact-free Quadrants solids with graphs and ndarrays."
-                )
-            graph = SolidGraph(solver)
-            events = np.union1d(saved, np.arange(0, count, check_stride, dtype=int)).tolist()
-        last = 0
         started = time.monotonic()
         recorded = 0
         failure = None
         try:
             with (output / "metrics.jsonl").open("w") as log:
                 for step in events:
-                    if step and graph is not None:
-                        graph.advance(step - last)
-                        last = step
-                    elif step and direct:
+                    if step and direct:
                         if recorded_cuda:
                             offset = (step - 1) % chunk_size
                             if offset == 0:
@@ -757,7 +714,7 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
         except (Exception, KeyboardInterrupt) as exc:
             failure = f"{type(exc).__name__}: {exc}"
             if isinstance(exc, gs.GenesisException):
-                retry = _contact_retry(solver, example.plan["solver"], overrides, compact, continuous)
+                retry = _contact_retry(solver, example.plan["solver"], overrides, continuous)
                 if retry:
                     raise _RetryContacts(retry, step) from exc
             raise
@@ -782,7 +739,6 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                     "seconds": time.monotonic() - started,
                     "network_backend": scene.nedo_solver.stepper.network_backend,
                     "precision": scene.nedo_solver.stepper.precision,
-                    "compact": compact,
                     "contact_retries": retries,
                     "contact_rows": [
                         solver.options.vertex_contact_buffer_size,
@@ -790,16 +746,11 @@ def _rollout(example, weights, output, steps, morton, multi_step, compact, overr
                     ],
                     "cuda_graph": solver.options.cuda_graph,
                     "collision_backend": solver.options.collision_backend,
-                    "contact_graph": motion is not None and motion.contact_graph is not None,
-                    "scatter_contacts": solver.stepper.self_contact is not None
-                    and solver.stepper.self_contact.sizes.scatter,
-                    "warp_body": motion is not None and bool(simulation.plan["solver"].get("warp_body")),
                     "deformable_body": example.plan.get("deformable_body", False),
                     "dat": solver.options.dat,
                     "reuse_contacts": solver.options.reuse_contacts,
                     "initialization": solver.options.initialization,
                     "continuous_contacts": continuous,
-                    "multi_step": multi_step,
                     "morton": inverse is not None,
                     "total_steps": example.steps,
                     "checkpoint": str(weights),
@@ -831,10 +782,6 @@ def main():
         nargs="+",
         help="Simulate only these recorded garment panels, keeping complete seams.",
     )
-    parser.add_argument(
-        "--multi-step", action="store_true", help="Batch autonomous contact-free solids between samples."
-    )
-    parser.add_argument("--compact", action="store_true", help="Try smaller pair buffers and replay on overflow.")
     contacts = parser.add_mutually_exclusive_group()
     contacts.add_argument(
         "--fresh-contacts", dest="reuse", action="store_false", help="Rebuild the contact list every step."
@@ -847,20 +794,11 @@ def main():
         "--predictor-stretch", type=float, help="Relax edges above this rest length ratio in the CUDA initial guess."
     )
     parser.add_argument("--warp-contacts", action="store_true", help="Use the optional NeDO Warp garment backend.")
-    parser.add_argument("--warp-body", action="store_true", help="Use Warp BVH queries for prescribed body contact.")
-    parser.add_argument(
-        "--scatter-contacts", action="store_true", help="Use unordered self-contact rows for prescribed cloth."
-    )
     parser.add_argument("--steps", type=int)
     parser.add_argument("--network-backend", choices=("quadrants", "triton"))
     parser.add_argument("--precision", choices=("auto", "fp32", "tf32", "fp16"), default="auto")
     parser.add_argument(
         "--morton", action="store_true", help="Spatially order unpinned meshes while preserving exported vertex order."
-    )
-    parser.add_argument(
-        "--contact-graph",
-        action="store_true",
-        help="Replay the prescribed-body force and network proposal as a Quadrants graph.",
     )
     parser.add_argument("--deformable-body", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--body-target-stiffness", type=float)
@@ -875,12 +813,6 @@ def main():
         example = load_example(args.config, args.assets, component_ids=args.component_ids)
         if args.predictor_stretch is not None:
             example.plan["solver"]["predictor_stretch"] = args.predictor_stretch
-        if args.scatter_contacts:
-            example.plan["solver"]["scatter_contacts"] = True
-        if args.warp_body:
-            example.plan["solver"]["warp_body"] = True
-        if args.contact_graph:
-            example.plan["solver"]["contact_graph"] = True
         settings = {
             name.removeprefix("body_"): value
             for name, value in vars(args).items()
@@ -900,8 +832,6 @@ def main():
             args.steps,
             warp_contacts=args.warp_contacts,
             morton=args.morton,
-            multi_step=args.multi_step,
-            compact=args.compact,
             network_backend=args.network_backend
             or ("triton" if args.warp_contacts or example.plan["solver"].get("warp_contacts") else "quadrants"),
             precision=args.precision,
