@@ -9,8 +9,6 @@ from weakref import proxy
 import torch
 import warp as wp
 
-from eden.engine.solvers.nedo import garment_contact as gc
-from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision.joint import BodyDAT, JointBodyConfig
 from eden.engine.solvers.nedo._warp.collision.topology import mesh_topology
 from eden.engine.solvers.nedo._warp.energy import StitchEnergy
@@ -22,7 +20,9 @@ from eden.engine.solvers.nedo._warp.solver.recorded import (
     RecordedGraph,
 )
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch
-from eden.engine.solvers.nedo.garment_compat import launch_qd
+from eden.engine.solvers.nedo.garment import contact as gc
+from eden.engine.solvers.nedo.garment import kernels as garment
+from eden.engine.solvers.nedo.garment.compat import launch_qd
 from eden.engine.solvers.nedo.network.garment import History, MeshGraph
 from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
 

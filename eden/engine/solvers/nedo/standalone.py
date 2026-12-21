@@ -598,7 +598,7 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
         ):
             raise ValueError("warp_contacts requires recorded CUDA cloth, Triton FP16, counting DAT and contact reuse.")
         try:
-            from eden.engine.solvers.nedo.warp_garment import run
+            from eden.engine.solvers.nedo.garment.warp import run
         except ModuleNotFoundError as exc:
             if exc.name is None or exc.name.split(".")[0] not in ("warp", "triton"):
                 raise

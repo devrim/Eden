@@ -20,8 +20,8 @@ def runtime(request):
 
 @pytest.mark.parametrize("runtime", [gs.cpu], indirect=True)
 def test_overflow_latches_across_steps(runtime):
-    from eden.engine.solvers.nedo.garment_contact import begin
-    from eden.engine.solvers.nedo.garment_kernels import snapshot
+    from eden.engine.solvers.nedo.garment.contact import begin
+    from eden.engine.solvers.nedo.garment.kernels import snapshot
 
     status = torch.zeros(8, dtype=torch.int32)
     x = torch.ones((2, 3), dtype=torch.float32)
@@ -48,7 +48,7 @@ def test_overflow_latches_across_steps(runtime):
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_garment_dat_projection(runtime):
     from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
-    from eden.engine.solvers.nedo.garment_contact import DATWorkspace, GarmentDAT
+    from eden.engine.solvers.nedo.garment.contact import DATWorkspace, GarmentDAT
 
     def ids(values):
         return torch.tensor(values, device="cuda", dtype=torch.int32)
@@ -81,8 +81,8 @@ def test_garment_dat_projection(runtime):
 @pytest.mark.parametrize("use_status,remap", [(0, 0), (1, 0), (1, 1)])
 def test_bucket_scatter_preserves_pairs(runtime, use_status, remap):
     pytest.importorskip("warp")
-    from eden.engine.solvers.nedo.garment_compat import launch_qd
-    from eden.engine.solvers.nedo.garment_kernels import scatter
+    from eden.engine.solvers.nedo.garment.compat import launch_qd
+    from eden.engine.solvers.nedo.garment.kernels import scatter
 
     # Two full blocks and a tail, with interleaved distance buckets.
     n = 531
@@ -113,8 +113,8 @@ def test_bucket_scatter_preserves_pairs(runtime, use_status, remap):
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_graph_replay_preserves_bound_arguments(runtime):
     pytest.importorskip("warp")
-    from eden.engine.solvers.nedo.garment_compat import capture_bindings, launch_qd
-    from eden.engine.solvers.nedo.garment_kernels import spring
+    from eden.engine.solvers.nedo.garment.compat import capture_bindings, launch_qd
+    from eden.engine.solvers.nedo.garment.kernels import spring
 
     x = torch.ones(4, 3, device="cuda")
     target = torch.zeros_like(x)
@@ -146,7 +146,7 @@ def test_graph_replay_preserves_bound_arguments(runtime):
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_shared_garment_gradients(runtime):
     """Many rows target each vertex. Every contribution is exactly representable in FP32."""
-    from eden.engine.solvers.nedo.garment_kernels import elastic, stitch
+    from eden.engine.solvers.nedo.garment.kernels import elastic, stitch
 
     n = 4096
     x = torch.tensor([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]], device="cuda")
@@ -196,7 +196,7 @@ def test_broad_phase_grid_specializations(runtime):
 @pytest.mark.parametrize("components", [1, 2])
 def test_garment_contact_planes_after_refit(runtime, components):
     """The cached solver and uncached diagnostics should see the same moving planes."""
-    from eden.engine.solvers.nedo.garment_body import GarmentBodyQuery
+    from eden.engine.solvers.nedo.garment.body import GarmentBodyQuery
 
     faces = torch.arange(components * 3, device="cuda").reshape(-1, 3)
     query = GarmentBodyQuery(faces)

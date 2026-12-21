@@ -2,8 +2,8 @@
 # Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
 import torch
 
-from eden.engine.solvers.nedo import garment_kernels as garment
-from eden.engine.solvers.nedo.garment_compat import launch_qd
+from eden.engine.solvers.nedo.garment import kernels as garment
+from eden.engine.solvers.nedo.garment.compat import launch_qd
 
 
 class StitchEnergy:

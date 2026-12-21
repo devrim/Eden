@@ -7,7 +7,7 @@ import torch
 
 from eden.engine.solvers.nedo.collision.qd_clip import clip
 from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
-from eden.engine.solvers.nedo.garment_kernels import finish, predict, project
+from eden.engine.solvers.nedo.garment.kernels import finish, predict, project
 
 
 @pytest.fixture(scope="module", autouse=True)
