@@ -14,7 +14,7 @@ from eden.engine.solvers.nedo.collision.animated import (
     body_components,
 )
 from eden.engine.solvers.nedo.collision.colliders import func_ray_hits_triangle, func_triangle_closest_point
-from eden.engine.solvers.nedo.garment_compat import launch_qd
+from eden.engine.solvers.nedo.garment.compat import launch_qd
 
 V = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=1)
 Planes = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=2)

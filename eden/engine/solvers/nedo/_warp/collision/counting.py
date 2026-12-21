@@ -24,10 +24,10 @@ import torch
 import triton
 import warp as wp
 
-from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.state import ContactPairs
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch, warp_stream
-from eden.engine.solvers.nedo.garment_compat import launch_qd
+from eden.engine.solvers.nedo.garment import kernels as garment
+from eden.engine.solvers.nedo.garment.compat import launch_qd
 
 wp.set_module_options({"enable_backward": False, "fast_math": False})
 

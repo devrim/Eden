@@ -8,7 +8,7 @@ from eden.engine.solvers.nedo._warp.collision.hash import Detector
 from eden.engine.solvers.nedo._warp.collision.topology import contact_filter_keys, mesh_topology
 from eden.engine.solvers.nedo._warp.state import ContactSnapshot
 from eden.engine.solvers.nedo._warp.warp_utils import from_torch
-from eden.engine.solvers.nedo.garment_contact import DATWorkspace
+from eden.engine.solvers.nedo.garment.contact import DATWorkspace
 
 
 @dataclass(frozen=True)

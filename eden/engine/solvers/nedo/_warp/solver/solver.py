@@ -2,11 +2,11 @@
 # Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
 import math
 
-from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.collision import BodyContactQuery, DATWorkspace, Detector
 from eden.engine.solvers.nedo._warp.energy import Energy
 from eden.engine.solvers.nedo._warp.state import ContactSnapshot
-from eden.engine.solvers.nedo.garment_compat import launch_qd
+from eden.engine.solvers.nedo.garment import kernels as garment
+from eden.engine.solvers.nedo.garment.compat import launch_qd
 from eden.engine.solvers.nedo.network.garment import MeshGraph
 from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
 

@@ -6,12 +6,12 @@ import torch
 import triton
 import warp as wp
 
-from eden.engine.solvers.nedo import garment_contact as gc
-from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
 from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
-from eden.engine.solvers.nedo.garment_compat import capture_bindings, launch_qd
-from eden.engine.solvers.nedo.garment_contact import GarmentDAT
+from eden.engine.solvers.nedo.garment import contact as gc
+from eden.engine.solvers.nedo.garment import kernels as garment
+from eden.engine.solvers.nedo.garment.compat import capture_bindings, launch_qd
+from eden.engine.solvers.nedo.garment.contact import GarmentDAT
 
 # The coupled graph appends a detection count to the common status buffer.
 ITER, REFRESH, LIMIT, UPDATED, VT_COUNT, EE_COUNT, OVERFLOW, DETECTIONS = range(8)

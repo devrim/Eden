@@ -11,7 +11,7 @@ from genesis.utils.misc import qd_isfinite
 from eden.engine.solvers.nedo.collision.colliders import func_triangle_closest_point
 from eden.engine.solvers.nedo.collision.qd_clip import clip as _qd_clip
 from eden.engine.solvers.nedo.collision.self_contact import func_closest_point_edge_edge, without_fast_math
-from eden.engine.solvers.nedo.garment_compat import launch_qd
+from eden.engine.solvers.nedo.garment.compat import launch_qd
 
 V = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=1)
 IntArray = qd.types.ndarray(dtype=qd.i32, ndim=1)
@@ -1075,7 +1075,7 @@ class GarmentDAT:
         self.clip_threads = sms * 8 * 128
 
     def project(self, snapshot, proposed, current, *, pair_counts, positions_out=None, refresh_out=None):
-        from eden.engine.solvers.nedo import garment_kernels as garment
+        from eden.engine.solvers.nedo.garment import kernels as garment
 
         w = self.workspace
         if positions_out is None:

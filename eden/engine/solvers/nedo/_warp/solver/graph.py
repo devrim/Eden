@@ -6,8 +6,6 @@ from weakref import proxy
 import torch
 import warp as wp
 
-from eden.engine.solvers.nedo import garment_contact as gc
-from eden.engine.solvers.nedo import garment_kernels as garment
 from eden.engine.solvers.nedo._warp.energy import scalar_terms
 from eden.engine.solvers.nedo._warp.solver.recorded import (
     EE_COUNT,
@@ -18,7 +16,9 @@ from eden.engine.solvers.nedo._warp.solver.recorded import (
     RecordedGraph,
 )
 from eden.engine.solvers.nedo._warp.state import ContactPairs, State
-from eden.engine.solvers.nedo.garment_compat import launch_qd
+from eden.engine.solvers.nedo.garment import contact as gc
+from eden.engine.solvers.nedo.garment import kernels as garment
+from eden.engine.solvers.nedo.garment.compat import launch_qd
 
 
 class IterationGraph(RecordedGraph):

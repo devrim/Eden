@@ -384,7 +384,7 @@ class MotionStepper(NedoLearnedStepper):
         if solver.options.warp_contacts:
             if gs.backend != gs.cuda or not gs.use_ndarray or not solver.model.particle_free.all():
                 raise ValueError("warp_contacts requires CUDA ndarrays and unpinned cloth.")
-            from eden.engine.solvers.nedo.warp_garment import WarpMotion
+            from eden.engine.solvers.nedo.garment.warp import WarpMotion
 
             self.body = MotionState(sizes={"motion_vertices": len(self.vertices), "envs": 1}, env_first=False)
             self.body.pos.from_numpy(self.vertices[:, None, :].copy())
