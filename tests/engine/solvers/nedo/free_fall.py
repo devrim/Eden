@@ -3,19 +3,23 @@
 import quadrants as qd
 from genesis.utils.misc import qd_isfinite
 
-from eden.engine.solvers.nedo.data import NedoInfo, NedoParticles
+from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoInfo, NedoParticles
 from eden.engine.solvers.nedo.solver import (
     NedoErrorCode,
     NedoSolver,
     NedoStepper,
     func_nedo_pinned_position,
+    func_nedo_quat_mul,
+    func_nedo_quat_rotate,
+    func_nedo_tf_pos,
+    func_nedo_tf_quat,
 )
 
 
 class NedoFreeFallStepper(NedoStepper):
-    """Step particles under gravity and external loads without contacts.
+    """Step particles and rigid bodies under gravity and external loads without joints or contacts.
 
-    Pinned particles follow their targets.
+    Pinned particles follow their targets. Kinematic bodies retain their poses.
     """
 
     def step(self, solver: "NedoSolver") -> None:
@@ -27,6 +31,60 @@ class NedoFreeFallStepper(NedoStepper):
             int(NedoErrorCode.NEDO_NON_FINITE),
             solver.pin_steps_left,
         )
+        if solver.n_bodies:
+            kernel_nedo_bodies_free_fall(
+                solver.rigid_sizes,
+                solver.nedo_bodies,
+                solver.nedo_rigid_info.bodies,
+                solver.nedo_state.errno,
+                solver.nedo_info,
+                int(NedoErrorCode.NEDO_NON_FINITE),
+            )
+
+
+@qd.kernel(fastcache=True)
+def kernel_nedo_bodies_free_fall(
+    sizes: qd.template(),
+    bodies: NedoBodies,
+    bodies_info: NedoBodiesInfo,
+    errno: qd.Tensor,
+    nedo_info: NedoInfo,
+    non_finite_code: qd.i32,
+):
+    """One step of `NedoFreeFallStepper` for the NeDO bodies: semi-implicit Euler of the centre of mass under gravity
+    and the external force, of the angular velocity under the external torque (world inverse inertia ``R I^-1 R^T``),
+    and of the orientation by ``q + dt/2 (w, 0) q``, normalized. A kinematic body or one of zero inverse mass keeps its
+    pose. ``q_prev`` takes the pose at the start of the step.
+    """
+    for i_n, i_b in qd.ndrange(sizes.bodies, sizes.envs):
+        q = bodies.q[i_n, i_b]
+        bodies.q_prev[i_n, i_b] = q
+        inv_mass = bodies_info.inv_mass_effective[i_n]
+        if (bodies_info.flags[i_n] & sizes.kinematic_flag) == 0 and inv_mass > qd.f32(0.0):
+            dt = nedo_info.dt[None]
+            gravity = qd.cast(nedo_info.gravity[i_b], qd.f32)
+            vel = bodies.vel[i_n, i_b]
+            wrench = bodies.f[i_n, i_b]
+            rot = func_nedo_tf_quat(q)
+            torque = qd.Vector([wrench[3], wrench[4], wrench[5]], dt=qd.f32)
+            torque_body = func_nedo_quat_rotate(rot, torque, qd.f32(-1.0))
+            alpha = func_nedo_quat_rotate(rot, bodies_info.inv_inertia_effective[i_n] @ torque_body, qd.f32(1.0))
+            lin = qd.Vector([vel[0], vel[1], vel[2]], dt=qd.f32) + dt * (
+                gravity + inv_mass * qd.Vector([wrench[0], wrench[1], wrench[2]], dt=qd.f32)
+            )
+            ang = qd.Vector([vel[3], vel[4], vel[5]], dt=qd.f32) + dt * alpha
+            com = bodies_info.com[i_n]
+            com_world = func_nedo_tf_pos(q) + func_nedo_quat_rotate(rot, com, qd.f32(1.0)) + dt * lin
+            spin = func_nedo_quat_mul(qd.Vector([ang[0], ang[1], ang[2], qd.f32(0.0)], dt=qd.f32), rot)
+            rot_new = rot + qd.f32(0.5) * dt * spin
+            rot_new = rot_new / qd.sqrt(rot_new.dot(rot_new))
+            pos_new = com_world - func_nedo_quat_rotate(rot_new, com, qd.f32(1.0))
+            bodies.q[i_n, i_b] = qd.Vector(
+                [pos_new[0], pos_new[1], pos_new[2], rot_new[0], rot_new[1], rot_new[2], rot_new[3]], dt=qd.f32
+            )
+            bodies.vel[i_n, i_b] = qd.Vector([lin[0], lin[1], lin[2], ang[0], ang[1], ang[2]], dt=qd.f32)
+            if not qd_isfinite(pos_new):
+                qd.atomic_or(errno[i_b], non_finite_code)
 
 
 @qd.kernel(fastcache=True)
