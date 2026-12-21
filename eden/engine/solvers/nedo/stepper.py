@@ -94,10 +94,7 @@ from eden.engine.solvers.nedo.checkpoint import NedoCheckpoint, fetch_nedo_weigh
 from eden.engine.solvers.nedo.collision.colliders import (
     NedoBodyContactRecords,
     NedoBodyContacts,
-    NedoBodyShapeContactRecords,
     func_nedo_body_contact_forces,
-    func_nedo_body_shape_contact_forces,
-    func_nedo_body_shape_contact_reaction,
     func_nedo_detect_body_contacts,
 )
 from eden.engine.solvers.nedo.collision.self_contact import (
@@ -128,7 +125,6 @@ from eden.engine.solvers.nedo.data import (
     NedoCollidersInfo,
     NedoParticles,
     NedoParticlesInfo,
-    NedoRigidShapesInfo,
 )
 from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements, NedoForcePass, func_nedo_forces
 from eden.engine.solvers.nedo.launch import NedoBoundLaunch, check_bound_launch_support
@@ -156,7 +152,6 @@ from eden.engine.solvers.nedo.optimizer import (
     func_nedo_soft_clip,
     func_nedo_update_adaptive_scale,
 )
-from eden.engine.solvers.nedo.rigid_step import NedoRigidStep
 from eden.engine.solvers.nedo.solver import NedoErrorCode, NedoStepper, func_nedo_pinned_position
 
 if TYPE_CHECKING:
@@ -714,69 +709,6 @@ def kernel_nedo_iteration_inputs_with_bodies(
     )  # fmt: skip
 
 
-@_step_kernel
-def kernel_nedo_iteration_inputs_coupled(
-    shapes_cfg: qd.template(),
-    body_q: qd.Tensor,
-    body_prev: qd.Tensor,
-    com: qd.Tensor,
-    shapes: NedoRigidShapesInfo,
-    contacts: NedoBodyShapeContactRecords,
-    reaction: qd.Tensor,
-    torque: qd.Tensor,
-    body_config: qd.template(),
-    friction_epsilon: qd.Tensor,
-    soft_ke: qd.Tensor,
-    soft_kd: qd.Tensor,
-    soft_mu: qd.Tensor,
-    colliders: NedoColliders,
-    colliders_info: NedoCollidersInfo,
-    records: NedoBodyContactRecords,
-    force_sizes: qd.template(),
-    terms: qd.template(),
-    optimizer_sizes: qd.template(),
-    clear_vectors: qd.template(),
-    reset_scale: qd.template(),
-    dt: qd.Tensor,
-    pos: qd.Tensor,
-    pos_prev: qd.Tensor,
-    inertia: qd.Tensor,
-    particles_info: NedoParticlesInfo,
-    elements: NedoForceElements,
-    forces: NedoForceBuffers,
-    graph: NedoOptimizerGraph,
-    history: NedoOptimizerHistory,
-    scratch: NedoOptimizerScratch,
-):
-    """The body contact forces at the iterate, then :func:`func_nedo_iteration_inputs`; fast math."""
-    func_nedo_body_contact_forces(
-        body_config, dt[None], friction_epsilon[None], soft_ke[None], soft_kd[None], soft_mu[None], pos, pos_prev,
-        particles_info, colliders, colliders_info, records, forces.body_contact,
-    )  # fmt: skip
-    func_nedo_body_shape_contact_forces(
-        shapes_cfg,
-        dt[None],
-        friction_epsilon[None],
-        soft_ke[None],
-        soft_kd[None],
-        soft_mu[None],
-        pos,
-        pos_prev,
-        particles_info,
-        body_q,
-        body_prev,
-        com,
-        shapes,
-        contacts,
-        forces.body_contact,
-    )
-    func_nedo_body_shape_contact_reaction(shapes_cfg, shapes, contacts, reaction, torque)
-    func_nedo_iteration_inputs(
-        force_sizes, terms, optimizer_sizes, clear_vectors, reset_scale, dt[None], pos, pos_prev, inertia,
-        particles_info, elements, forces, graph, history, scratch,
-    )  # fmt: skip
-
-
 @qd.func
 def func_commit_free_motion(
     sizes: qd.template(),
@@ -1234,16 +1166,11 @@ class _TritonNetwork:
 
     def __init__(
         self, checkpoint: NedoCheckpoint, topology, n_envs: int, precision: str, features, log_scale, direction,
-        new_log_scale, *, single_body=False,
+        new_log_scale,
     ):  # fmt: skip
         from eden.engine.solvers.nedo.network.triton import NedoTritonNetwork  # needs triton, CUDA only
 
-        if single_body and topology.node_count == n_envs == topology.edge_count == 1:
-            from eden.engine.solvers.nedo.network.single_body import SingleBodyNetwork
-
-            self.network = SingleBodyNetwork(checkpoint, gs.device)
-        else:
-            self.network = NedoTritonNetwork(checkpoint, topology, n_envs, precision=precision, device=gs.device)
+        self.network = NedoTritonNetwork(checkpoint, topology, n_envs, precision=precision, device=gs.device)
         vectors, scales = checkpoint.settings["vector_size"], checkpoint.settings["scale_size"]
         inputs = checkpoint.settings["input_size"]
         nodes, groups = topology.node_count, topology.group_count
@@ -1329,7 +1256,6 @@ class NedoLearnedStepper(NedoStepper):
         self.self_contact: SelfContact | None = None
         self.truncation: Truncation | None = None
         self.scratch: NedoStepperScratch | None = None
-        self.rigid: NedoRigidStep | None = None
         self._shape_contacts = False
         self._scatter_contacts = False
         self._prescribed_cloth = False
@@ -1360,17 +1286,6 @@ class NedoLearnedStepper(NedoStepper):
             raise ValueError("dat=False requires checkpoint_format='standalone'.")
         # The solver's step duration, already rounded to float32
         self._dt = float(solver.nedo_info.dt.to_numpy())
-        if solver.n_bodies:
-            # The bodies first: the particle force pass sums the body-shape contact when the bodies have it
-            weights = self._load_checkpoint(options.rigid_checkpoint, "NeDORigid", "rigid_checkpoint")
-            self.rigid = NedoRigidStep(
-                solver,
-                weights,
-                self._rigid_network_factory(backend, precision, options),
-                history_at_step_start=options.rigid_history_at_step_start,
-                non_finite_code=self._non_finite_code,
-            )
-            self.rigid.register(solver)
         if solver.n_particles:
             self._build_particles(solver, backend, precision)
 
@@ -1395,9 +1310,6 @@ class NedoLearnedStepper(NedoStepper):
             and "dat_init_max_passes" not in options.model_fields_set
         ):
             self._init_passes = 1
-        self._shape_contacts = self._shape_contacts or (
-            self.rigid is not None and self.rigid.shape_contacts is not None
-        )
 
         self.forces = NedoForcePass(
             model,
@@ -1417,7 +1329,6 @@ class NedoLearnedStepper(NedoStepper):
                 standalone
                 and not options.enable_self_contact
                 and not solver.n_colliders
-                and self.rigid is None
                 and type(self) is NedoLearnedStepper
             ),
             velocity_decay=math.exp(-options.damping_rate * self._dt),
@@ -1497,23 +1408,6 @@ class NedoLearnedStepper(NedoStepper):
         return network
 
     @staticmethod
-    def _rigid_network_factory(backend: str, precision: str, options):
-        """``make_network`` of :class:`NedoRigidStep`: the network of the rigid optimizer's arrays on this backend."""
-
-        def make(weights: NedoCheckpoint, topology, optimizer) -> "_QuadrantsNetwork | _TritonNetwork":
-            if backend == "triton":
-                scratch = optimizer.scratch
-                network = _TritonNetwork(
-                    weights, topology, optimizer.n_envs, precision, scratch.features, scratch.log_scale,
-                    scratch.network_direction, scratch.new_log_scale, single_body=options.rigid_single_body_gemv,
-                )  # fmt: skip
-                network.use_graph = options.cuda_graph
-                return network
-            return _QuadrantsNetwork(weights, topology, optimizer.n_envs, optimizer)
-
-        return make
-
-    @staticmethod
     def _resolve_network(options) -> tuple[str, str]:
         """The network backend and precision the options ask for on this Genesis backend."""
         on_cuda = gs.backend == gs.cuda
@@ -1582,7 +1476,6 @@ class NedoLearnedStepper(NedoStepper):
         if (
             (optimizer.sizes.separate_gravity or (self.network_backend == "triton" and optimizer.sizes.inputs == 22))
             and type(self) is NedoLearnedStepper
-            and self.rigid is None
             and self.body_contacts is None
             and self.self_contact is None
             and truncation.max_displacement == math.inf
@@ -1673,45 +1566,6 @@ class NedoLearnedStepper(NedoStepper):
                 for next_force in (True, False)
             }  # fmt: skip
 
-        self._uncapped = None
-        if (
-            self.rigid is not None
-            and self.self_contact is None
-            and truncation.max_displacement == math.inf
-            and self.network_backend == "triton"
-            and options.cuda_graph
-            and options.bound_launches
-        ):
-            self._uncapped = NedoBoundLaunch(
-                kernel_commit_uncapped,
-                self.sizes,
-                optimizer.sizes,
-                optimizer.graph,
-                optimizer.history,
-                optimizer.scratch,
-                particles_info,
-                pos,
-                truncation.state,
-                scratch.applied,
-            )
-        self._coupled = None
-        if self._shape_contacts and self.rigid is not None and self.body_contacts is not None and gs.backend == gs.cuda:
-            shapes = self.rigid.shape_contacts
-            b, rb = solver.nedo_bodies, solver.nedo_rigid_info
-            forces_rb = self.rigid.forces.buffers
-            self._coupled = (
-                shapes.cfg,
-                b.q,
-                b.q_prev,
-                rb.bodies.com,
-                rb.shapes,
-                shapes.records,
-                forces_rb.soft_contact_force,
-                forces_rb.soft_contact_torque,
-            )
-        self._paired = None
-        if options.cuda_graph and self.rigid is not None and isinstance(self._network, _TritonNetwork):
-            self._paired = self._network.paired_graph(self.rigid.network)
         self._cuda_graph = options.cuda_graph
         # A multi-launch eager kernel does not have a single replayable launch context.
         self._bind_launches(options.bound_launches and self._cuda_graph)
@@ -1739,11 +1593,6 @@ class NedoLearnedStepper(NedoStepper):
             else launch(kernel_nedo_iteration_inputs, *self._inputs[first], self._gravity)
             for first in (True, False)
         }
-        if self._coupled is not None:
-            self._launch_inputs = {
-                first: launch(kernel_nedo_iteration_inputs_coupled, *self._coupled, *self._body_forces, *args)
-                for first, args in self._inputs.items()
-            }
         if self._free_iteration is not None:
             self._launch_free = {
                 more: launch(kernel_free_iteration, more, *self._free_iteration) for more in (True, False)
@@ -1777,59 +1626,39 @@ class NedoLearnedStepper(NedoStepper):
             self._launch_commit = dict.fromkeys((True, False), launch(kernel_nedo_iteration_commit, *self._commit))
 
     def step(self, solver: "NedoSolver") -> None:
-        rigid, particles = self.rigid, self.optimizer is not None
-
-        # P2 and P3 of the bodies: their records at the step start (the particles' against the body shapes too), then
-        # the body start, which overwrites the step-start poses
-        if rigid is not None:
-            rigid.detect()
-            rigid.start()
-        if particles:
-            self._particles_start(solver)
-            if self._free_iteration is not None:
-                self._launch_inputs[True]()
-                for k in range(self._iterations):
-                    self._network()
-                    self._launch_free[k + 1 < self._iterations]()
-                self._launch_end()
-                return
-
-        # P7: the iterations. Both updates of an iteration start from its iterate: the bodies' update and the
-        # particles' read the same force evaluation, and neither reads the other's
-        for k in range(self._iterations):
-            if particles:
-                if self._shape_contacts and self._coupled is None:
-                    self._particle_contact_forces()
-                self._launch_inputs[k == 0]()
-            if rigid is not None:
-                rigid.iterate(k == 0, self._paired if particles else None)
-            if particles:
-                if self._paired is None:
-                    self._network()
-                if self._uncapped is not None:
-                    self._uncapped()
-                    continue
-                self._launch_update()
-                with without_fast_math():
-                    self._launch_commit[k + 1 < self._iterations]()
-                    if not self._dat and self.self_contact is not None and k + 1 < self._iterations:
-                        opts = solver.options
-                        self.self_contact.force(
-                            self._pos,
-                            self._pos_prev,
-                            self.forces.buffers.self_contact,
-                            dt=self._dt,
-                            ke=opts.soft_contact_ke,
-                            kd=opts.soft_contact_kd,
-                            mu=opts.soft_contact_mu,
-                            friction_epsilon=opts.friction_epsilon,
-                        )
-
-        # P9, then P10
-        if rigid is not None:
-            rigid.finalize()
-        if particles:
+        if self.optimizer is None:
+            return
+        self._particles_start(solver)
+        if self._free_iteration is not None:
+            self._launch_inputs[True]()
+            for k in range(self._iterations):
+                self._network()
+                self._launch_free[k + 1 < self._iterations]()
             self._launch_end()
+            return
+
+        for k in range(self._iterations):
+            if self._shape_contacts:
+                self._particle_contact_forces()
+            self._launch_inputs[k == 0]()
+            self._network()
+            self._launch_update()
+            with without_fast_math():
+                self._launch_commit[k + 1 < self._iterations]()
+                if not self._dat and self.self_contact is not None and k + 1 < self._iterations:
+                    opts = solver.options
+                    self.self_contact.force(
+                        self._pos,
+                        self._pos_prev,
+                        self.forces.buffers.self_contact,
+                        dt=self._dt,
+                        ke=opts.soft_contact_ke,
+                        kd=opts.soft_contact_kd,
+                        mu=opts.soft_contact_mu,
+                        friction_epsilon=opts.friction_epsilon,
+                    )
+
+        self._launch_end()
 
     def _particles_start(self, solver: "NedoSolver") -> None:
         """P2 and P4 of the particles: detection at the step start, the truncation reference, the initialization and
@@ -1867,15 +1696,9 @@ class NedoLearnedStepper(NedoStepper):
         self._launch_p6_restart()
 
     def _particle_contact_forces(self) -> None:
-        """The particles' contact forces of a scene with body shapes, before the inputs kernel: the colliders' (which
-        the inputs kernel otherwise folds in), then the body shapes', which add to them and give the bodies their
-        reaction.
-        """
-        pos, pos_prev = self._pos, self._pos_prev
-        body_contact = self.forces.buffers.body_contact
+        """Hook for subclasses (e.g. recorded motion) that evaluate particle contact forces before the inputs kernel."""
         if self.body_contacts is not None:
-            self.body_contacts.evaluate(pos, pos_prev, body_contact, self._dt)
-        self.rigid.particle_contact_forces(body_contact)
+            self.body_contacts.evaluate(self._pos, self._pos_prev, self.forces.buffers.body_contact, self._dt)
 
     def flags_changed(self, solver: "NedoSolver") -> None:
         """Give every environment a fresh optimizer history (last gradient and update, initial log step scale) after
