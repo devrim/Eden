@@ -6,7 +6,9 @@ from dataclasses import dataclass
 
 import quadrants as qd
 import torch
+from genesis.utils.misc import qd_isfinite
 
+from eden.engine.solvers.nedo.collision.colliders import func_triangle_closest_point
 from eden.engine.solvers.nedo.collision.qd_clip import clip as _qd_clip
 from eden.engine.solvers.nedo.collision.self_contact import func_closest_point_edge_edge, without_fast_math
 from eden.engine.solvers.nedo.garment_compat import launch_qd
@@ -37,12 +39,6 @@ _Q_MAX = 65535.0
 @qd.func
 def _sep_eps(scale: qd.f32) -> qd.f32:
     return qd.max(_SEP_EPS, _ULP_FACTOR * _FP32_EPS * scale)
-
-
-@qd.func
-def _is_finite_f32(val: qd.f32) -> qd.i32:
-    bits = qd.bit_cast(val, qd.i32)
-    return 1 if (bits & 0x7F800000) != 0x7F800000 else 0
 
 
 @qd.func
@@ -146,7 +142,7 @@ def _contact_bucket_limit(
             wz = _ord_to_f(drift_stats[7]) - _ord_to_f(drift_stats[4])
             w_rel = qd.sqrt(qd.max(0.0, wx * wx + wy * wy + wz * wz))
             d_bound = 2.0 * qd.sqrt(qd.max(0.0, d2))
-            if _is_finite_f32(w_rel) != 0 and w_rel < d_bound:
+            if qd_isfinite(w_rel) and w_rel < d_bound:
                 d_bound = w_rel
             eps = _sep_eps(sc)
             cutoff = (contact_radius + d_bound) * 1.001 + 48.0 * eps + 1.0e-5 * sc
@@ -182,7 +178,7 @@ def _dat_bucket_limit(
             wz = _ord_to_f(stats[8]) - _ord_to_f(stats[5])
             w_rel = qd.sqrt(qd.max(0.0, wx * wx + wy * wy + wz * wz))
             d_bound = 2.0 * qd.sqrt(qd.max(0.0, d2))
-            if _is_finite_f32(w_rel) != 0 and w_rel < d_bound:
+            if qd_isfinite(w_rel) and w_rel < d_bound:
                 d_bound = w_rel
             s_max = qd.sqrt(qd.max(0.0, s2))
             eps = _sep_eps(sc)
@@ -243,67 +239,6 @@ def body_laplacian(size: qd.template(), x: V, target: V, edges: M, grad: V, nv: 
 
 
 @qd.func
-def _tri_closest(a, b, c, p):
-    """Register-only Ericson/Warp closest point on triangle (a, b, c) to p."""
-    ab, ac, ap = b - a, c - a, p - a
-    d1, d2 = ab.dot(ap), ac.dot(ap)
-    d3 = qd.f32(0.0)
-    d4 = qd.f32(0.0)
-    d5 = qd.f32(0.0)
-    d6 = qd.f32(0.0)
-    va = qd.f32(0.0)
-    vb = qd.f32(0.0)
-    vc = qd.f32(0.0)
-    closest = a
-    bary = qd.Vector([1.0, 0.0, 0.0], dt=qd.f32)
-    done = 0
-    if d1 <= 0.0 and d2 <= 0.0:
-        done = 1
-    if done == 0:
-        bp = p - b
-        d3, d4 = ab.dot(bp), ac.dot(bp)
-        if d3 >= 0.0 and d4 <= d3:
-            closest = b
-            bary = qd.Vector([0.0, 1.0, 0.0], dt=qd.f32)
-            done = 1
-    if done == 0:
-        vc = d1 * d4 - d3 * d2
-        if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
-            v = d1 / (d1 - d3)
-            closest = a + v * ab
-            bary = qd.Vector([1.0 - v, v, 0.0], dt=qd.f32)
-            done = 1
-    if done == 0:
-        cp = p - c
-        d5, d6 = ab.dot(cp), ac.dot(cp)
-        if d6 >= 0.0 and d5 <= d6:
-            closest = c
-            bary = qd.Vector([0.0, 0.0, 1.0], dt=qd.f32)
-            done = 1
-    if done == 0:
-        vb = d5 * d2 - d1 * d6
-        if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
-            w = d2 / (d2 - d6)
-            closest = a + w * ac
-            bary = qd.Vector([1.0 - w, 0.0, w], dt=qd.f32)
-            done = 1
-    if done == 0:
-        va = d3 * d6 - d5 * d4
-        if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
-            w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
-            closest = b + w * (c - b)
-            bary = qd.Vector([0.0, 1.0 - w, w], dt=qd.f32)
-            done = 1
-    if done == 0:
-        denom = 1.0 / (va + vb + vc)
-        v = vb * denom
-        w = vc * denom
-        closest = a + ab * v + ac * w
-        bary = qd.Vector([1.0 - v - w, v, w], dt=qd.f32)
-    return closest, bary
-
-
-@qd.func
 def _add_grad(grad: qd.template(), vertex: qd.i32, value):
     for axis in qd.static(range(3)):
         qd.atomic_add(grad[vertex][axis], value[axis])
@@ -340,7 +275,7 @@ def _vt_cull_and_closest(point, a, b, c, radius: qd.f32):
         upper_axis = qd.max(0.0, qd.max(b_axis, c_axis))
         sep_axis = qd.max(0.0, qd.max(lower_axis - point_axis, point_axis - upper_axis))
         if not (axis_sq > 1.0e-6 * edge_sq * edge_sq and sep_axis * sep_axis > cutoff * cutoff * axis_sq):
-            closest, bary = _tri_closest(a, b, c, point)
+            closest, bary = func_triangle_closest_point(a, b, c, point)
             sep = point - closest
             hit = 1
     return hit, sep, bary
@@ -406,7 +341,7 @@ def _scatter_contact_grad(
     grad: qd.template(),
 ):
     dist = sep.norm()
-    if _is_finite_f32(dist) != 0 and dist < radius:
+    if qd_isfinite(dist) and dist < radius:
         pen = qd.max(radius - dist, 0.0)
         load = stiffness * (pen / radius) * pen
         normal = qd.Vector.zero(qd.f32, 3)
@@ -506,7 +441,7 @@ def build_primitive_boxes(
                 r = p - reference[idx]
                 d2 = r.dot(r)
                 sc = qd.max(1.0, qd.max(qd.abs(p[0]), qd.max(qd.abs(p[1]), qd.abs(p[2]))))
-                if _is_finite_f32(d2) == 0 or _is_finite_f32(sc) == 0:
+                if not (qd_isfinite(d2) and qd_isfinite(sc)):
                     has_nonfinite = 1
                     d2 = qd.f32(0.0)
                     sc = qd.f32(1.0)
@@ -756,7 +691,7 @@ def dat_bounds(
                     ],
                     dt=qd.u32,
                 )
-                if _is_finite_f32(d2) == 0 or _is_finite_f32(sc) == 0:
+                if not (qd_isfinite(d2) and qd_isfinite(sc)):
                     nonfinite_d = 1
                     d2 = qd.f32(0.0)
                     sc = qd.f32(1.0)
@@ -764,7 +699,7 @@ def dat_bounds(
                     lx = hx = r[0]
                     ly = hy = r[1]
                     lz = hz = r[2]
-                if _is_finite_f32(s2) == 0:
+                if not qd_isfinite(s2):
                     nonfinite_s = 1
                     s2 = qd.f32(0.0)
                 if tid == 0:
@@ -1067,7 +1002,7 @@ def physical_values(
             if hit != 0:
                 dist = sep.norm()
                 bin_col = idx % values.shape[1]
-                if _is_finite_f32(dist) == 0:
+                if not qd_isfinite(dist):
                     qd.atomic_add(values[6, bin_col], dist)
                 elif dist < cloth_radius:
                     val, load = _contact_energy_and_load(dist, cloth_radius, cloth_k)

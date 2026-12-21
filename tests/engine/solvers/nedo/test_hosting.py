@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 import torch
 
-import eden as en
 from eden.engine.solvers.nedo import (
     NedoCloth,
     NedoClothSpec,
@@ -35,16 +34,7 @@ GRID = {"dim_x": 4, "dim_y": 3, "cell_x": 0.1, "cell_y": 0.1, "pos": (-0.2, -0.1
 BOX_POS = (0.6, 0.0, 0.5)
 
 
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cpu():
-    """Initialize Genesis on the CPU in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cpu, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_cpu")
 
 
 def _scene(nedo_options=None, substeps=1, **scene_kwargs):

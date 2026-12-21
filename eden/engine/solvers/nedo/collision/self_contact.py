@@ -111,6 +111,7 @@ import scipy.sparse as sp
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
 from quadrants.lang import impl
 
+from eden.engine.solvers.nedo.collision.colliders import func_triangle_closest_point
 from eden.engine.solvers.nedo.data import PARTICLES
 from eden.engine.solvers.nedo.forces import (
     CONTACT_PENALTY_CUBIC,
@@ -658,65 +659,6 @@ def func_standalone_closest_point(a, b, c, p):
                     bary = qd.Vector.zero(qd.f32, 3)
                     bary[i] = 1.0 - t
                     bary[j] = t
-    return closest, bary
-
-
-@qd.func
-def func_triangle_closest_point(a, b, c, p):
-    """Closest point of triangle ``(a, b, c)`` to ``p`` and its barycentric weights (Newton's
-    ``triangle_closest_point``, ``NW/gk:87-150``; the feature type is not returned).
-    """
-    ab = b - a
-    ac = c - a
-    ap = p - a
-    d1 = ab.dot(ap)
-    d2 = ac.dot(ap)
-    closest = a
-    bary = qd.Vector([qd.f32(1.0), qd.f32(0.0), qd.f32(0.0)], dt=qd.f32)
-    if not (d1 <= qd.f32(0.0) and d2 <= qd.f32(0.0)):
-        bp = p - b
-        d3 = ab.dot(bp)
-        d4 = ac.dot(bp)
-        if d3 >= qd.f32(0.0) and d4 <= d3:
-            closest = b
-            bary = qd.Vector([qd.f32(0.0), qd.f32(1.0), qd.f32(0.0)], dt=qd.f32)
-        else:
-            cp = p - c
-            d5 = ab.dot(cp)
-            d6 = ac.dot(cp)
-            if d6 >= qd.f32(0.0) and d5 <= d6:
-                closest = c
-                bary = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(1.0)], dt=qd.f32)
-            else:
-                vc = d1 * d4 - d3 * d2
-                if vc <= qd.f32(0.0) and d1 >= qd.f32(0.0) and d3 <= qd.f32(0.0) and d1 - d3 > qd.f32(0.0):
-                    v = d1 / (d1 - d3)
-                    closest = a + v * ab
-                    bary = qd.Vector([qd.f32(1.0) - v, v, qd.f32(0.0)], dt=qd.f32)
-                else:
-                    vb = d5 * d2 - d1 * d6
-                    if vb <= qd.f32(0.0) and d2 >= qd.f32(0.0) and d6 <= qd.f32(0.0) and d2 - d6 > qd.f32(0.0):
-                        v = d2 / (d2 - d6)
-                        closest = a + v * ac
-                        bary = qd.Vector([qd.f32(1.0) - v, qd.f32(0.0), v], dt=qd.f32)
-                    else:
-                        va = d3 * d6 - d5 * d4
-                        edge_denom = (d4 - d3) + (d5 - d6)
-                        if (
-                            va <= qd.f32(0.0)
-                            and (d4 - d3) >= qd.f32(0.0)
-                            and (d5 - d6) >= qd.f32(0.0)
-                            and edge_denom > qd.f32(0.0)
-                        ):
-                            v = (d4 - d3) / edge_denom
-                            closest = b + v * (c - b)
-                            bary = qd.Vector([qd.f32(0.0), qd.f32(1.0) - v, v], dt=qd.f32)
-                        elif va + vb + vc > qd.f32(0.0):
-                            denom = qd.f32(1.0) / (va + vb + vc)
-                            v = vb * denom
-                            w = vc * denom
-                            closest = a + v * ab + w * ac
-                            bary = qd.Vector([qd.f32(1.0) - v - w, v, w], dt=qd.f32)
     return closest, bary
 
 

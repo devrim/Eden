@@ -40,6 +40,7 @@ import numpy as np
 import quadrants as qd
 from genesis.utils.data import ENVS, Config, Data, DataKind, field
 
+from eden.engine.solvers.nedo.collision.colliders import func_triangle_closest_point
 from eden.engine.solvers.nedo.collision.self_contact import (
     NedoSelfContactPairs,
     NedoSelfContactTopology,
@@ -48,7 +49,6 @@ from eden.engine.solvers.nedo.collision.self_contact import (
     func_distance_bin,
     func_partner,
     func_standalone_closest_point,
-    func_triangle_closest_point,
 )
 from eden.engine.solvers.nedo.data import PARTICLES
 

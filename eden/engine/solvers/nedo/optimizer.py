@@ -73,6 +73,7 @@ import genesis as gs
 import numpy as np
 import quadrants as qd
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
+from genesis.utils.misc import qd_isfinite
 
 from eden.engine.solvers.nedo.data import PARTICLES, NedoParticlesInfo
 from eden.engine.solvers.nedo.network import NetworkTopology
@@ -251,12 +252,6 @@ _SCRATCH_LAYOUT = _row_major(
 def func_nedo_is_free(particles_info: NedoParticlesInfo, i_p):
     """A particle the optimizer moves: ``ACTIVE`` (bit 1 of the flags) and of positive mass."""
     return (particles_info.flags[i_p] & 1) != 0 and particles_info.mass[i_p] > qd.f32(0.0)
-
-
-@qd.func
-def func_nedo_is_finite(x):
-    """Whether a float32 is finite, read from its exponent bits; fast math may fold ``isnan`` and ``isinf`` away."""
-    return (qd.bit_cast(x, qd.u32) & qd.u32(0x7F800000)) != qd.u32(0x7F800000)
 
 
 @qd.func
@@ -808,11 +803,7 @@ def func_nedo_evaluate_update(
             frame = scratch.frames[i_p, i_b]
             for r in qd.static(range(3)):
                 proposed[r] = frame[r, 0] * step[0] + frame[r, 1] * step[1] + frame[r, 2] * step[2]
-            if (
-                func_nedo_is_finite(proposed[0])
-                and func_nedo_is_finite(proposed[1])
-                and func_nedo_is_finite(proposed[2])
-            ):
+            if qd_isfinite(proposed):
                 update = proposed
         scratch.proposed[i_p, i_b] = proposed
         scratch.update[i_p, i_b] = update
@@ -865,9 +856,8 @@ def func_nedo_commit(
                 scratch.stored[i_p, i_b] = stored
                 g = scratch.gradient[i_p, i_b]
                 p = scratch.proposed[i_p, i_b]
-                for c in qd.static(range(3)):
-                    if not (func_nedo_is_finite(g[c]) and func_nedo_is_finite(stored[c]) and func_nedo_is_finite(p[c])):
-                        flag = 1
+                if not (qd_isfinite(g) and qd_isfinite(stored) and qd_isfinite(p)):
+                    flag = 1
         flag = func_nedo_block_reduce(flag, t, sizes, qd.i32, "max")
         if t == 0:
             scratch.chunk_flag[i_c, i_b] = flag
@@ -887,7 +877,7 @@ def func_nedo_commit(
             j = j + sizes.threads
         flag = func_nedo_block_reduce(flag, t, sizes, qd.i32, "max")
         for i_s in qd.static(range(sizes.scales)):
-            if not func_nedo_is_finite(scratch.new_log_scale[i_g, i_b, i_s]):
+            if not qd_isfinite(scratch.new_log_scale[i_g, i_b, i_s]):
                 flag = 1
         first = graph.chunk_start[i_c]
         count = graph.chunk_count[i_c]
