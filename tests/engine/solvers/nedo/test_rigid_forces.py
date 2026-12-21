@@ -43,9 +43,10 @@ from eden.engine.solvers.nedo.rigid_model import (
     JOINT_LIMIT_NONE,
     JOINT_REVOLUTE,
 )
+from eden.utils.geom import transform_by_quat
 from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
 from tests.engine.solvers.nedo.recorded_scenes import PR8_ROOT, RECORDINGS
-from tests.engine.solvers.nedo.rigid_examples import build_rigid_example
+from tests.engine.solvers.nedo.rigid_examples import build_rigid_example, xyzw_to_wxyz_pose, xyzw_to_wxyz_quat
 
 RIGID_SCENES = ("box_stack", "rigid_chain", "chain_on_ground", "box_on_soft", "cloth_on_boxes", "grasp")
 REFERENCE = PR8_ROOT / "newton_neural/tests/reference"
@@ -227,7 +228,11 @@ def _scene_recording(scene: str) -> tuple[dict, dict, float]:
     model, run = (torch.load(path, map_location="cpu", weights_only=True) for path in paths)
     with open(RECORDINGS / scene / "cpu-fp32-run0.json") as file:
         dt = json.load(file)["dt"]
-    return {key: value.numpy() for key, value in model.items()}, run, dt
+    model_np = {key: value.numpy() for key, value in model.items()}
+    for pose_key in ("model/body_q", "model/joint_X_p", "model/joint_X_c", "model/shape_transform"):
+        if pose_key in model_np:
+            model_np[pose_key] = xyzw_to_wxyz_pose(model_np[pose_key])
+    return model_np, run, dt
 
 
 def phase_outputs(scene: str, structs=None, rigid=None) -> tuple[dict[str, np.ndarray], dict]:
@@ -242,30 +247,31 @@ def phase_outputs(scene: str, structs=None, rigid=None) -> tuple[dict[str, np.nd
     out = {}
     for prefix in sorted({key.split("/")[0] + "/" for key in run if key.startswith("step")}):
 
-        def put(array, key):
-            array.from_numpy(per_env(run[prefix + key].numpy()))  # noqa: B023 - called within this iteration
+        def put(array, key, *, pose: bool = False, prefix=prefix):
+            v = xyzw_to_wxyz_pose(run[prefix + key]) if pose else run[prefix + key].numpy()
+            array.from_numpy(per_env(v))
 
-        put(bodies.q, "init/body_q_in")
+        put(bodies.q, "init/body_q_in", pose=True)
         put(bodies.vel, "init/body_qd_in")
         put(bodies.f, "init/body_f")
-        put(bodies.q_prev, "init/body_q_prev_in")
+        put(bodies.q_prev, "init/body_q_prev_in", pose=True)
         put(bodies.adaptive_scale, "init/body_adaptive_scale")
         put(bodies.joint_target_q, "pre/joint_target_q")
         rigid.start(bodies, info, joints, step, gravity)
         out[prefix + "init/body_inertia_q"] = bodies.inertia_q.to_numpy()[:, 0]
         out[prefix + "init/body_q"] = bodies.q.to_numpy()[:, 0]
         # The force pass at each recorded iterate, with the step's recorded body_q_prev (rebaselined at step 1)
-        put(bodies.q_prev, "init/body_q_prev")
-        put(bodies.inertia_q, "init/body_inertia_q")
+        put(bodies.q_prev, "init/body_q_prev", pose=True)
+        put(bodies.inertia_q, "init/body_inertia_q", pose=True)
         for iteration in sorted({key.split("/")[1] for key in run if key.startswith(prefix + "it")}):
             forces = f"{prefix}{iteration}/forces/"
-            bodies.q.from_numpy(per_env(run[forces + "body_q"].numpy()))
+            bodies.q.from_numpy(per_env(xyzw_to_wxyz_pose(run[forces + "body_q"])))
             for name, terms in TERM_ONLY.items():
                 rigid.evaluate(bodies, info, joints, step, terms)
                 out[f"{forces}{name}_body_force"] = rigid.force.to_numpy()[:, 0]
                 out[f"{forces}{name}_body_torque"] = rigid.torque.to_numpy()[:, 0]
-        put(bodies.q, "final/body_q_iterate")
-        put(bodies.q_prev, "final/body_q_prev_before")
+        put(bodies.q, "final/body_q_iterate", pose=True)
+        put(bodies.q_prev, "final/body_q_prev_before", pose=True)
         put(bodies.qd_start, "init/body_qd_start")
         rigid.finalize(bodies, info, step, gravity)
         out[prefix + "final/body_qd"] = bodies.vel.to_numpy()[:, 0]
@@ -323,7 +329,10 @@ def worst_errors(scene: str, structs=None, rigid=None) -> tuple[dict[str, float]
     kinds = dict(PHASE_CHECKS)
     for key, value in out.items():
         cuda = pr_terms.get(f"{scene}/cuda/{key}") if pr_terms is not None else None
-        expected_parts = parts(key, run[key].numpy())
+        expected_raw = (
+            xyzw_to_wxyz_pose(run[key]) if key.endswith(("init/body_inertia_q", "init/body_q")) else run[key].numpy()
+        )
+        expected_parts = parts(key, expected_raw)
         cuda_parts = parts(key, cuda.numpy()) if cuda is not None else [(None, None)] * len(expected_parts)
         for (name, part), (_, expected), (_, cuda_part) in zip(
             parts(key, value), expected_parts, cuda_parts, strict=True
@@ -462,7 +471,7 @@ def _free_bodies(count: int, **overrides) -> dict:
     replace any of them.
     """
     arrays = {
-        "model/body_q": np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], (count, 1)),
+        "model/body_q": np.tile([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], (count, 1)),
         "model/body_mass": np.ones(count),
         "model/body_inv_mass": np.ones(count),
         "model/body_com": np.zeros((count, 3)),
@@ -472,8 +481,8 @@ def _free_bodies(count: int, **overrides) -> dict:
         "model/joint_type": np.full(count, JOINT_FREE),
         "model/joint_parent": np.full(count, -1),
         "model/joint_child": np.arange(count),
-        "model/joint_X_p": np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], (count, 1)),
-        "model/joint_X_c": np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], (count, 1)),
+        "model/joint_X_p": np.tile([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], (count, 1)),
+        "model/joint_X_c": np.tile([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], (count, 1)),
         "model/joint_q_start": np.arange(count + 1) * 7,
         "model/joint_qd_start": np.arange(count + 1) * 6,
         "model/joint_dof_dim": np.tile([3, 3], (count, 1)),
@@ -509,16 +518,16 @@ def _distance_forces(ref: dict, linear_kd: float, limit_upper: np.ndarray | None
             "model/joint_type": ref["joint_type"].numpy(),
             "model/joint_parent": ref["joint_parent"].numpy(),
             "model/joint_child": ref["joint_child"].numpy(),
-            "model/joint_X_p": ref["joint_X_p"].numpy(),
-            "model/joint_X_c": ref["joint_X_c"].numpy(),
+            "model/joint_X_p": xyzw_to_wxyz_pose(ref["joint_X_p"]),
+            "model/joint_X_c": xyzw_to_wxyz_pose(ref["joint_X_c"]),
             "model/joint_qd_start": ref["joint_qd_start"].numpy(),
             "model/joint_limit_lower": ref["joint_limit_lower"].numpy(),
             "model/joint_limit_upper": ref["joint_limit_upper"].numpy() if limit_upper is None else limit_upper,
         },
     )
     bodies, info, joints = newton_structs(arrays)
-    bodies.q.from_numpy(per_env(ref["body_q"].numpy()))
-    bodies.q_prev.from_numpy(per_env(ref["body_q_start"].numpy()))
+    bodies.q.from_numpy(per_env(xyzw_to_wxyz_pose(ref["body_q"])))
+    bodies.q_prev.from_numpy(per_env(xyzw_to_wxyz_pose(ref["body_q_start"])))
     rigid = rigid_pass(arrays, distance_ke=float(ref["linear_ke"]), distance_kd=linear_kd)
     rigid.evaluate(bodies, info, joints, scalar(ref["dt"]), RigidForceTerms(inertia=False, joint=False))
     return rigid.force.to_numpy()[:, 0], rigid.torque.to_numpy()[:, 0]
@@ -545,12 +554,6 @@ def test_distance_joint_matches_the_training_recording():
     np.testing.assert_allclose(force[4], ref["force_undamped"][4].numpy(), atol=2.0e-2)
 
 
-def _quat_rotate(q: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """Rotate ``v`` by the xyzw quaternions ``q``, row by row, in float64."""
-    u, w = q[:, :3], q[:, 3:]
-    return v + 2.0 * w * np.cross(u, v) + 2.0 * np.cross(u, np.cross(u, v))
-
-
 def test_adaptive_start_matches_the_training_recording():
     """PR ``test_adaptive_body_start_parity`` (``tests/test_nedo.py`` 1226-1253): the start pose of a free body is the
     training code's, the free motion with the angular velocity, the gyroscopic torque, an external force and torque, and
@@ -569,19 +572,20 @@ def test_adaptive_start_matches_the_training_recording():
         },
     )
     bodies, info, joints = newton_structs(arrays)
-    q = ref["q"].numpy()
+    q = xyzw_to_wxyz_quat(ref["q"])
     bodies.q.from_numpy(per_env(np.concatenate([ref["com"].numpy(), q], axis=-1)))
     bodies.q_prev.from_numpy(per_env(np.concatenate([ref["com"].numpy(), q], axis=-1)))
-    omega_world = _quat_rotate(q, ref["omega_body"].numpy())
+    omega_world = transform_by_quat(ref["omega_body"].numpy().astype(np.float64), q.astype(np.float64))
     bodies.vel.from_numpy(per_env(np.concatenate([ref["velocity"].numpy(), omega_world], axis=-1)))
     bodies.f.from_numpy(per_env(ref["wrench"].numpy()))
     bodies.adaptive_scale.from_numpy(per_env(ref["gravity_weight"].numpy()))
     rigid = rigid_pass(arrays)
     rigid.start(bodies, info, joints, scalar(ref["dt"]), gravity_array(ref["gravity"].numpy()))
     start = bodies.q.to_numpy()[:, 0]
+    start_q_ref = xyzw_to_wxyz_quat(ref["start_q"])
     assert max_abs(start[:, :3], ref["start_com"].numpy()) <= 1.0e-6
-    sign = np.sign((start[:, 3:] * ref["start_q"].numpy()).sum(-1, keepdims=True))
-    assert max_abs(sign * start[:, 3:], ref["start_q"].numpy()) <= 1.0e-6
+    sign = np.sign((start[:, 3:] * start_q_ref).sum(-1, keepdims=True))
+    assert max_abs(sign * start[:, 3:], start_q_ref) <= 1.0e-6
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -601,7 +605,7 @@ def test_adaptive_scale():
     gets 0, and so do a body with no gravity and a kinematic body.
     """
     dt = 1.0 / 240.0
-    arrays = _free_bodies(1, **{"model/body_q": np.array([[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]])})
+    arrays = _free_bodies(1, **{"model/body_q": np.array([[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0]])})
     bodies, info, joints = newton_structs(arrays)
     pose = per_env(arrays["model/body_q"])
     bodies.q.from_numpy(pose)
@@ -639,11 +643,11 @@ def _hinge(angle: float, **dof) -> dict:
     """One body on a revolute joint about z to the world at the origin, turned by ``angle``; ``dof`` sets the drive
     and limit arrays of its DOF.
     """
-    turned = [0.0, 0.0, 0.0, 0.0, 0.0, math.sin(angle / 2), math.cos(angle / 2)]
+    turned = [0.0, 0.0, 0.0, math.cos(angle / 2), 0.0, 0.0, math.sin(angle / 2)]
     arrays = _free_bodies(
         1,
         **{
-            "model/body_q": np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]]),
+            "model/body_q": np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]]),
             "model/joint_type": np.array([JOINT_REVOLUTE]),
             "model/joint_q_start": np.array([0, 1]),
             "model/joint_qd_start": np.array([0, 1]),
@@ -854,7 +858,7 @@ def test_distance_joints_are_summed_after_the_other_joints():
     arrays = _free_bodies(
         2,
         **{
-            "model/body_q": np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.0, 0.0, -0.8, 0.0, 0.0, 0.0, 1.0]]),
+            "model/body_q": np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, -0.8, 1.0, 0.0, 0.0, 0.0]]),
             "model/joint_type": np.array([JOINT_REVOLUTE, JOINT_DISTANCE]),
             "model/joint_parent": np.array([-1, 0]),
             "model/joint_q_start": np.array([0, 1, 2]),
@@ -877,7 +881,7 @@ def test_distance_joints_are_summed_after_the_other_joints():
         },
     )
     bodies, info, joints = newton_structs(arrays)
-    pose = np.concatenate([hinge["pose"], per_env([[0.1, 0.0, -0.8, 0.0, 0.0, 0.0, 1.0]])], axis=0)
+    pose = np.concatenate([hinge["pose"], per_env([[0.1, 0.0, -0.8, 1.0, 0.0, 0.0, 0.0]])], axis=0)
     bodies.q.from_numpy(pose)
     bodies.q_prev.from_numpy(pose)
     rigid, step = rigid_pass(arrays, distance_ke=2.0e4), scalar(1.0 / 240.0)
@@ -926,7 +930,7 @@ def test_contact_buffers_are_folded_after_the_joints_and_masked_once():
         },
     )
     bodies, info, joints = newton_structs(arrays)
-    pose = np.concatenate([hinge["pose"], per_env([[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]])], axis=0)
+    pose = np.concatenate([hinge["pose"], per_env([[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]])], axis=0)
     bodies.q.from_numpy(pose)
     bodies.q_prev.from_numpy(pose)
     bodies.inertia_q.from_numpy(pose + np.array([0.0, 0.0, -1.0e-4, 0.0, 0.0, 0.0, 0.0], np.float32))

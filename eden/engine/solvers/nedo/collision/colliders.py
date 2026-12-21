@@ -45,15 +45,7 @@ import quadrants as qd
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
 from genesis.utils.geom import qd_inv_quat, qd_transform_by_quat_fast, qd_transform_by_trans_quat_fast
 
-from eden.engine.solvers.nedo.collision.rigid_pairs import (
-    func_cross,
-    func_tf_multiply,
-    func_tf_point,
-    func_tf_point_inv,
-    func_tf_pos,
-    func_tf_quat,
-)
-from eden.engine.solvers.nedo.collision.rigid_pairs import func_quat_rotate as func_quat_rotate_xyzw
+from eden.engine.solvers.nedo.collision.rigid_pairs import func_cross
 from eden.engine.solvers.nedo.data import (
     BODIES,
     PARTICLE_FLAG_ACTIVE,
@@ -71,6 +63,14 @@ from eden.engine.solvers.nedo.forces import (
     func_projected_isotropic_friction,
 )
 from eden.engine.solvers.nedo.options import NedoColliderContact
+from eden.engine.solvers.nedo.rigid_geom import (
+    func_quat_rotate,
+    func_tf_multiply,
+    func_tf_point,
+    func_tf_point_inv,
+    func_tf_pos,
+    func_tf_quat,
+)
 from eden.engine.solvers.nedo.rigid_model import GEO_BOX, GEO_CAPSULE, GEO_CYLINDER, GEO_PLANE, GEO_SPHERE
 
 #: The contact slots of one particle.
@@ -853,7 +853,7 @@ def func_nedo_detect_body_shape_contacts(
                             if count < cfg.slots:
                                 records.shape[i_p, count, i_b] = i_s
                                 records.body_pos[i_p, count, i_b] = func_tf_point(X_bs, x_local - n * d)
-                                records.normal[i_p, count, i_b] = func_quat_rotate_xyzw(func_tf_quat(X_ws), n)
+                                records.normal[i_p, count, i_b] = func_quat_rotate(func_tf_quat(X_ws), n)
                                 count += 1
                             else:
                                 qd.atomic_or(errno[i_b], overflow_code)

@@ -28,6 +28,7 @@ import torch
 from eden.engine.solvers.nedo import NedoCloth, NedoColliderContact, NedoElastic, NedoOptions, create_nedo_scene
 from eden.engine.solvers.nedo.materials import NedoRigid
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoSoftGrid
+from eden.utils.geom import axis_angle_to_quat, inv_quat, transform_by_quat, transform_quat_by_quat
 
 #: The recordings of the rigid examples (task S3.0). They do not ship with Eden: the tests that compare against them skip
 #: unless ``NEDO_RECORDINGS`` (or ``$NEDO_PROGRESS/recordings``) names them.
@@ -55,32 +56,35 @@ def load_rigid_recording(name: str) -> dict[str, torch.Tensor]:
     return torch.load(path, weights_only=True)
 
 
+def xyzw_to_wxyz_quat(q: np.ndarray | torch.Tensor) -> np.ndarray:
+    """Convert Newton/Warp ``(..., 4)`` xyzw quaternions to Eden's canonical wxyz order."""
+    arr = q.numpy() if isinstance(q, torch.Tensor) else np.asarray(q)
+    return np.ascontiguousarray(arr[..., [3, 0, 1, 2]])
+
+
+def xyzw_to_wxyz_pose(pose: np.ndarray | torch.Tensor) -> np.ndarray:
+    """Convert Newton/Warp ``(..., 7)`` poses ``(p, q_xyzw)`` to Eden's canonical ``(p, q_wxyz)`` order."""
+    arr = pose.numpy() if isinstance(pose, torch.Tensor) else np.asarray(pose)
+    return np.ascontiguousarray(arr[..., [0, 1, 2, 6, 3, 4, 5]])
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # MJCF
 # ---------------------------------------------------------------------------------------------------------------------
 
 
 def _quat_axis_angle(axis, angle: float) -> np.ndarray:
-    axis = np.asarray(axis, dtype=np.float64) / np.linalg.norm(axis)
-    return np.array([math.cos(0.5 * angle), *(math.sin(0.5 * angle) * axis)])
+    axis_arr = np.asarray(axis, dtype=np.float64)
+    axis_arr = axis_arr / np.linalg.norm(axis_arr)
+    return axis_angle_to_quat(np.asarray(angle, dtype=np.float64), axis_arr)
 
 
 def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    w1, x1, y1, z1 = a
-    w2, x2, y2, z2 = b
-    return np.array(
-        [
-            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
-            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
-            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
-        ]
-    )
+    return transform_quat_by_quat(np.asarray(b, dtype=np.float64), np.asarray(a, dtype=np.float64))
 
 
 def _rotate(quat: np.ndarray, v) -> np.ndarray:
-    conj = quat * np.array([1.0, -1.0, -1.0, -1.0])
-    return _quat_mul(_quat_mul(quat, np.array([0.0, *v])), conj)[1:]
+    return transform_by_quat(np.asarray(v, dtype=np.float64), np.asarray(quat, dtype=np.float64))
 
 
 def _fmt(values) -> str:
@@ -140,7 +144,7 @@ def chain_on_ground_mjcf() -> str:
             rel_pos, rel_rot, joint = pos, rot, "<freejoint/>"
         else:
             parent_pos, parent_rot = poses[i - 1]
-            inverse = parent_rot * np.array([1.0, -1.0, -1.0, -1.0])
+            inverse = inv_quat(parent_rot)
             rel_pos, rel_rot = _rotate(inverse, pos - parent_pos), _quat_mul(inverse, rot)
             joint = f'<joint name="ball{i}" type="ball" pos="{_fmt((-reach, 0.0, 0.0))}"/>'
         bodies.append(

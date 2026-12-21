@@ -35,6 +35,7 @@ from tests.engine.solvers.nedo.rigid_examples import (
     RIGID_EXAMPLES,
     build_rigid_example,
     write_mjcf,
+    xyzw_to_wxyz_pose,
 )
 from tests.engine.solvers.nedo.rigid_rollouts import (
     EXAMPLE_STEPS,
@@ -96,7 +97,7 @@ def test_step_one_matches_the_recording(name, tmp_path):
     scene, entities, _ = build_rigid_example(name, tmp_path)
     load_recorded_start(scene.nedo_solver, model, run)
     run_example(scene, entities, name, 1)
-    q, reference = body_poses(scene.nedo_solver), run["rollout/body_q"][0].numpy().astype(np.float64)
+    q, reference = body_poses(scene.nedo_solver), xyzw_to_wxyz_pose(run["rollout/body_q"][0]).astype(np.float64)
     position = float(np.linalg.norm(q[:, :3] - reference[:, :3], axis=-1).max())
     angle = float(rotation_angles(q, reference).max())
     assert position <= STEP_ONE_POSITION, f"{name}: a body origin is {position:.3e} m from the recording"
@@ -248,7 +249,7 @@ def test_distance_joint_holds_a_body(monkeypatch):
             parent, anchor, lower, upper = distance[body]
             j, joint = len(builder.joint["type"]) - 1, builder.joint
             joint["type"][j], joint["parent"][j] = rigid_model.JOINT_DISTANCE, parent
-            joint["X_p"][j] = np.array([*anchor, 0.0, 0.0, 0.0, 1.0])
+            joint["X_p"][j] = np.array([*anchor, 1.0, 0.0, 0.0, 0.0])
             if parent >= 0:
                 joint["articulation"][j] = joint["articulation"][parent]
             dof = joint["qd_start"][j]

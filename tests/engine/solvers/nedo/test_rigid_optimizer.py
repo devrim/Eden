@@ -30,7 +30,9 @@ import eden as en
 from eden.engine.solvers.nedo.checkpoint import RIGID_WEIGHTS, fetch_nedo_weights, load_nedo_checkpoint
 from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology
 from eden.engine.solvers.nedo.rigid_optimizer import NedoRigidOptimizer
+from eden.utils.geom import transform_by_quat, transform_quat_by_quat
 from tests.engine.solvers.nedo.recorded_scenes import PR8_ROOT, RECORDINGS
+from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose, xyzw_to_wxyz_quat
 
 RIGID_SCENES = ("box_stack", "rigid_chain", "chain_on_ground", "box_on_soft", "cloth_on_boxes", "grasp")
 RIGID_PARITY = PR8_ROOT / "newton_neural/tests/reference/nedo_rigid_parity.pt"
@@ -145,7 +147,7 @@ def detail_prefixes(run: dict) -> list[str]:
 def load_history(opt: NedoRigidOptimizer, run: dict, prefix: str) -> None:
     """The history as the recorded iteration found it, before the transport (``ropt/pre_*``)."""
     h = opt.history
-    h.rotation.from_numpy(per_env(run[prefix + "ropt/pre_rotation"]))
+    h.rotation.from_numpy(per_env(xyzw_to_wxyz_quat(run[prefix + "ropt/pre_rotation"])))
     h.last_gradient.from_numpy(per_env(run[prefix + "ropt/pre_last_gradient"]))
     h.last_update.from_numpy(per_env(run[prefix + "ropt/pre_last_update"]))
     h.older.from_numpy(run[prefix + "ropt/pre_older"].numpy()[:, :, None])
@@ -159,7 +161,7 @@ def iteration_errors(opt: NedoRigidOptimizer, model: dict, run: dict, prefix: st
     load_history(opt, run, prefix)
     if prefix.endswith("/it00/"):
         opt.start_step()
-    body_q = vectors(per_env(run[prefix + "forces/body_q"]), 7)
+    body_q = vectors(per_env(xyzw_to_wxyz_pose(run[prefix + "forces/body_q"])), 7)
     opt.evaluate_inputs(
         inv_mass,
         body_q,
@@ -168,7 +170,7 @@ def iteration_errors(opt: NedoRigidOptimizer, model: dict, run: dict, prefix: st
     )
     errors = {
         "log_scale": relative_error(s.log_scale.to_numpy()[:, 0], run[prefix + "ropt/log_scale"]),
-        "rotation": relative_error(h.rotation.to_numpy()[:, 0], run[prefix + "ropt/rotation"]),
+        "rotation": relative_error(h.rotation.to_numpy()[:, 0], xyzw_to_wxyz_quat(run[prefix + "ropt/rotation"])),
         "transported last_gradient": relative_error(
             h.last_gradient.to_numpy()[:, 0], run[prefix + "ropt/last_gradient"]
         ),
@@ -186,9 +188,11 @@ def iteration_errors(opt: NedoRigidOptimizer, model: dict, run: dict, prefix: st
     errors["direction"] = relative_error(s.direction.to_numpy()[:, 0], run[prefix + "ropt/direction"])
     errors["proposed"] = relative_error(s.proposed.to_numpy()[:, 0], run[prefix + "ropt/proposed"])
     errors["filtered_update"] = relative_error(s.update.to_numpy()[:, 0], run[prefix + "rapply/filtered_update"])
-    pose = vectors(per_env(run[prefix + "rapply/body_q_before"]), 7)
+    pose = vectors(per_env(xyzw_to_wxyz_pose(run[prefix + "rapply/body_q_before"])), 7)
     opt.apply_update(vectors(model["model/body_com"].numpy(), 3), pose)
-    errors["body_q after the update"] = relative_error(pose.to_numpy()[:, 0], run[prefix + "rapply/body_q"])
+    errors["body_q after the update"] = relative_error(
+        pose.to_numpy()[:, 0], xyzw_to_wxyz_pose(run[prefix + "rapply/body_q"])
+    )
     opt.commit(vectors(per_env(run[prefix + "rhistory/applied"]), 6))
     errors["stored direction"] = relative_error(s.direction.to_numpy()[:, 0], run[prefix + "rhistory/direction"])
     errors["group_flag"] = float(np.abs(s.flag.to_numpy()[:, 0] - run[prefix + "rhistory/group_flag"].numpy()).max())
@@ -228,9 +232,9 @@ def _parity_inv_mass(parity: dict) -> qd.Tensor:
 
 
 def _identity_poses(count: int, n_envs: int = 1) -> qd.Tensor:
-    """Body poses at the origin with the identity rotation: the frames of the parity file are the world frame."""
+    """Body poses at the origin with the identity wxyz rotation: the frames of the parity file are the world frame."""
     pose = np.zeros((count, n_envs, 7), dtype=np.float32)
-    pose[..., 6] = 1.0
+    pose[..., 3] = 1.0
     return vectors(pose, 7)
 
 
@@ -304,11 +308,12 @@ def test_history_transport_matches_the_training_recording(parity, rigid_checkpoi
     opt = _parity_optimizer(parity, rigid_checkpoint)
     count = len(parity["world"])
     h = opt.history
-    h.rotation.from_numpy(per_env(parity["old_q"].numpy()))
+    h.rotation.from_numpy(per_env(xyzw_to_wxyz_quat(parity["old_q"])))
     h.last_gradient.from_numpy(per_env(parity["last_gradient"].numpy()))
     h.last_update.from_numpy(per_env(parity["last_update"].numpy()))
     h.older.from_numpy(parity["older"].numpy().astype(np.float32)[:, :, None])
-    poses = np.concatenate((np.zeros((count, 3)), parity["new_q"].numpy()), -1)
+    new_q = xyzw_to_wxyz_quat(parity["new_q"])
+    poses = np.concatenate((np.zeros((count, 3)), new_q), -1)
     zeros = vectors(np.zeros((count, 1, 3)), 3)
     opt.evaluate_inputs(_parity_inv_mass(parity), vectors(per_env(poses), 7), zeros, zeros)
     for name, value in (
@@ -317,7 +322,7 @@ def test_history_transport_matches_the_training_recording(parity, rigid_checkpoi
         ("older", h.older.to_numpy()[:, :, 0]),
     ):
         assert relative_error(value, parity["moved_" + name]) <= 1.0e-5, name
-    assert np.array_equal(h.rotation.to_numpy()[:, 0], parity["new_q"].numpy().astype(np.float32))
+    assert np.array_equal(h.rotation.to_numpy()[:, 0], new_q.astype(np.float32))
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -417,10 +422,8 @@ def test_history_store():
 
 
 def _quat_rotate(q: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """``v`` rotated by unit quaternions ``q`` (x, y, z, w), in float64."""
-    u, w = q[:, :3], q[:, 3:]
-    t = 2.0 * np.cross(u, v)
-    return v + w * t + np.cross(u, t)
+    """``v`` rotated by unit wxyz quaternions ``q``, in float64."""
+    return transform_by_quat(np.asarray(v, dtype=np.float64), np.asarray(q, dtype=np.float64))
 
 
 def test_applied_direction():
@@ -480,7 +483,7 @@ def test_apply_update_moves_the_centre_of_mass_and_turns_about_it():
     small-angle form below 1e-7 rad; the origin follows from the moved centre of mass.
     """
     com = np.array([[0.1, -0.2, 0.05], [0.0, 0.3, 0.0], [0.0, 0.0, 0.0]], dtype=np.float32)
-    rotation = np.array([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, math.sin(0.3), math.cos(0.3)], [0.6, 0.0, 0.0, 0.8]])
+    rotation = np.array([[1.0, 0.0, 0.0, 0.0], [math.cos(0.3), 0.0, 0.0, math.sin(0.3)], [0.8, 0.6, 0.0, 0.0]])
     poses = np.concatenate((np.array([[1.0, 2.0, 3.0], [0.0, 0.0, 0.5], [0.0, 0.0, 0.0]]), rotation), -1)
     update = np.array(
         [[0.01, 0.0, -0.02, 0.0, 0.0, 0.2], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 5.0e-8, 0.0, 0.0]]
@@ -493,18 +496,11 @@ def test_apply_update_moves_the_centre_of_mass_and_turns_about_it():
     com_after = moved[:, :3] + _quat_rotate(moved[:, 3:], com.astype(np.float64))
     np.testing.assert_allclose(com_after, com_before + update[:, :3], atol=1.0e-6)
     half = 0.1  # body 0 turns 0.2 rad about z from the identity
-    np.testing.assert_allclose(moved[0, 3:], [0.0, 0.0, math.sin(half), math.cos(half)], atol=1.0e-7)
+    np.testing.assert_allclose(moved[0, 3:], [math.cos(half), 0.0, 0.0, math.sin(half)], atol=1.0e-7)
     assert np.array_equal(moved[1], poses[1].astype(np.float32))  # no update: the pose stays bit for bit
-    dq = np.array([2.5e-8, 0.0, 0.0, 1.0])  # normalize(quat(w / 2, 1))
-    expected = np.array(
-        [
-            dq[3] * rotation[2, 0] + rotation[2, 3] * dq[0],
-            0.0,
-            0.0,
-            dq[3] * rotation[2, 3] - dq[0] * rotation[2, 0],
-        ]
-    )
-    np.testing.assert_allclose(moved[2, 3:], expected / np.linalg.norm(expected), atol=1.0e-7)
+    dq = np.array([1.0, 2.5e-8, 0.0, 0.0])  # normalize(quat(1, w / 2))
+    expected = transform_quat_by_quat(rotation[2], dq / np.linalg.norm(dq))
+    np.testing.assert_allclose(moved[2, 3:], expected, atol=1.0e-7)
 
 
 def test_groups_and_objects():
@@ -612,7 +608,7 @@ def test_history_stores_the_direction(rigid_checkpoint):
         prefix = f"step0002/it{k:02d}/"
         opt.evaluate_inputs(
             inv_mass,
-            vectors(per_env(run[prefix + "forces/body_q"]), 7),
+            vectors(per_env(xyzw_to_wxyz_pose(run[prefix + "forces/body_q"])), 7),
             vectors(per_env(run[prefix + "forces/body_force_total"]), 3),
             vectors(per_env(run[prefix + "forces/body_torque_total"]), 3),
         )
@@ -705,12 +701,12 @@ def _batch_run(checkpoint, envs: list[int]) -> dict[str, np.ndarray]:
     count = int(model["rnedo/node_count"])
     noise = rng.standard_normal((4, 5, count, 6)).astype(np.float32)
     prefix = "step0002/it00/"
-    pose = np.stack([run[prefix + "forces/body_q"].numpy() for _ in envs], 1)
+    pose = np.stack([xyzw_to_wxyz_pose(run[prefix + "forces/body_q"]) for _ in envs], 1)
     pose[:, :, :3] += np.stack([1.0e-3 * noise[b, 0, :, :3] for b in envs], 1)
     force = np.stack([run[prefix + "forces/body_force_total"].numpy() * (1.0 + 0.1 * b) for b in envs], 1)
     torque = np.stack([run[prefix + "forces/body_torque_total"].numpy() + 0.01 * noise[b, 1, :, :3] for b in envs], 1)
     h = opt.history
-    h.rotation.from_numpy(np.stack([run[prefix + "ropt/pre_rotation"].numpy() for _ in envs], 1))
+    h.rotation.from_numpy(np.stack([xyzw_to_wxyz_quat(run[prefix + "ropt/pre_rotation"]) for _ in envs], 1))
     h.last_gradient.from_numpy(
         np.stack([run[prefix + "ropt/pre_last_gradient"].numpy() + noise[b, 2] for b in envs], 1)
     )

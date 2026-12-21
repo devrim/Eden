@@ -27,7 +27,13 @@ from eden.engine.solvers.nedo.rigid_model import (
     JOINT_ROWS_OF_TYPE,
 )
 from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
-from tests.engine.solvers.nedo.rigid_examples import RIGID_EXAMPLES, build_rigid_example, load_rigid_recording
+from tests.engine.solvers.nedo.rigid_examples import (
+    RIGID_EXAMPLES,
+    build_rigid_example,
+    load_rigid_recording,
+    xyzw_to_wxyz_pose,
+    xyzw_to_wxyz_quat,
+)
 
 #: Relative tolerance of the float arrays, against the largest magnitude of each recorded array.
 RTOL = 1.0e-6
@@ -114,10 +120,33 @@ def example(request, tmp_path_factory):
     scene.destroy()
 
 
+POSE_KEYS = {"model/body_q", "model/joint_X_p", "model/joint_X_c", "model/shape_transform"}
+
+
+def _recorded_float(recorded: dict, key: str) -> np.ndarray:
+    arr = recorded[key].numpy()
+    if key in POSE_KEYS:
+        return xyzw_to_wxyz_pose(arr)
+    if key == "model/joint_target_q":
+        out = arr.copy()
+        jtype = recorded["model/joint_type"].numpy()
+        q_start = recorded["model/joint_q_start"].numpy()
+        for j, t in enumerate(jtype):
+            s = int(q_start[j])
+            if int(t) == JOINT_FREE:
+                out[s : s + 7] = xyzw_to_wxyz_pose(out[s : s + 7])
+            elif int(t) == JOINT_BALL:
+                out[s : s + 4] = xyzw_to_wxyz_quat(out[s : s + 4])
+        return out
+    return arr
+
+
 def test_the_model_arrays_equal_newtons(example):
     _, scene, _, recorded = example
     model = scene.nedo_solver.rigid_model
-    errors = {key: _relative_error(getattr(model, key.split("/")[1]), recorded[key].numpy()) for key in FLOAT_ARRAYS}
+    errors = {
+        key: _relative_error(getattr(model, key.split("/")[1]), _recorded_float(recorded, key)) for key in FLOAT_ARRAYS
+    }
     assert max(errors.values()) <= RTOL, {key: error for key, error in errors.items() if error > RTOL}
     for key in INDEX_ARRAYS:
         np.testing.assert_array_equal(
@@ -172,7 +201,7 @@ def test_the_solver_arrays_hold_the_model(example):
     pos = np.concatenate([entity.get_links_pos().numpy() for entity in rigid])
     quat = np.concatenate([entity.get_links_quat().numpy() for entity in rigid])
     np.testing.assert_array_equal(pos, model.body_q[:, :3])
-    np.testing.assert_array_equal(quat, np.roll(model.body_q[:, 3:], 1, axis=-1))
+    np.testing.assert_array_equal(quat, model.body_q[:, 3:])
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -207,7 +236,7 @@ def test_a_free_body_keeps_the_frame_its_asset_authors_not_its_centre_of_mass(tm
     body = scene.add_entity(gs.morphs.MJCF(file=file), material=NedoRigid())
     scene.build()
     model = scene.nedo_solver.rigid_model
-    np.testing.assert_allclose(model.body_q[0], [0.1, 0.2, 0.5, 0.0, 0.0, 0.0, 1.0], atol=1e-7)
+    np.testing.assert_allclose(model.body_q[0], [0.1, 0.2, 0.5, 1.0, 0.0, 0.0, 0.0], atol=1e-7)
     np.testing.assert_allclose(model.body_com[0], [0.03, 0.0, 0.0], atol=1e-7)
     mass = 1000.0 * 0.2 * 0.1 * 0.04
     principal = mass / 12.0 * np.diag([0.1**2 + 0.04**2, 0.2**2 + 0.04**2, 0.2**2 + 0.1**2])
@@ -236,9 +265,9 @@ def test_hinges_slides_balls_and_welds_take_newtons_joint_layout(tmp_path):
     np.testing.assert_array_equal(model.joint_qd_start, [0, 1, 2, 5, 5])
     np.testing.assert_array_equal(model.joint_constraint_dim, [3, 3, 1, 2])
     np.testing.assert_allclose(model.joint_axis[:2], [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
-    np.testing.assert_array_equal(model.joint_target_q, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+    np.testing.assert_array_equal(model.joint_target_q, [0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
     # A welded child is still a body: the joint keeps it in place, and the world is the parent of the hinge
-    np.testing.assert_allclose(model.joint_X_p[0], [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], atol=1e-7)
+    np.testing.assert_allclose(model.joint_X_p[0], [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0], atol=1e-7)
     np.testing.assert_array_equal(model.body_joint_ptr, [0, 2, 4, 6, 7])
     np.testing.assert_array_equal(model.body_joint_entry, [0, 3, 2, 5, 4, 7, 6])
 

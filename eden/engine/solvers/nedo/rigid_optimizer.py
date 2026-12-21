@@ -78,6 +78,17 @@ from eden.engine.solvers.nedo.optimizer import (
     func_nedo_is_finite,
     func_nedo_soft_clip,
 )
+from eden.engine.solvers.nedo.rigid_geom import (
+    func_quat_inverse,
+    func_quat_mul,
+    func_quat_normalize,
+    func_quat_rotate,
+    func_quat_rotate_inv,
+    func_rotvec_to_quat,
+    func_tf_pos,
+    func_tf_pose,
+    func_tf_quat,
+)
 
 #: Objects of the RMS: an articulation, or a body in no articulation (``body_objects`` of the PR).
 RIGID_OBJECTS = Size("rigid_objects")
@@ -236,86 +247,15 @@ def func_nedo_rigid_cross(a, b):
 
 
 @qd.func
-def func_nedo_rigid_rotate(q, v):
-    """``v`` rotated by ``q`` with the formula of the training code; ``q`` need not have length 1 (``PR/OK:60-65``)."""
-    u = qd.Vector([q[0], q[1], q[2]], dt=qd.f32)
-    t = qd.f32(2.0) * func_nedo_rigid_cross(u, v)
-    return v + q[3] * t + func_nedo_rigid_cross(u, t)
-
-
-@qd.func
-def func_nedo_rigid_rotate_inverse(q, v):
-    """``v`` rotated by the inverse of ``q`` (``PR/OK:68-73``)."""
-    u = qd.Vector([q[0], q[1], q[2]], dt=qd.f32)
-    t = qd.f32(2.0) * func_nedo_rigid_cross(u, v)
-    return v - q[3] * t + func_nedo_rigid_cross(u, t)
-
-
-@qd.func
 def func_nedo_rigid_relative_rotation(a, b):
-    """``inverse(a) * b``, with ``b`` taken on the side of ``a``; its vector part is exactly zero for equal
-    orientations (``PR/OK:76-96``).
+    """``inverse(a) * b`` for wxyz quaternions, with ``b`` taken on the side of ``a``; its vector part is exactly zero
+    for equal orientations (``PR/OK:76-96``).
     """
     near = b
-    if a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < qd.f32(0.0):
+    if a.dot(b) < qd.f32(0.0):
         near = -b
-    ax = -a[0]
-    ay = -a[1]
-    az = -a[2]
-    aw = a[3]
-    dx = near[0] - a[0]
-    dy = near[1] - a[1]
-    dz = near[2] - a[2]
-    dw = near[3] - a[3]
-    return qd.Vector(
-        [
-            aw * dx + ax * dw + ay * dz - az * dy,
-            aw * dy - ax * dz + ay * dw + az * dx,
-            aw * dz + ax * dy - ay * dx + az * dw,
-            a[0] * near[0] + a[1] * near[1] + a[2] * near[2] + a[3] * near[3],
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_nedo_rigid_quat_rotate(q, x):
-    """``wp.quat_rotate(q, x)`` (``warp/native/quat.h:310-319``)."""
-    c = qd.f32(2.0) * q[3] * q[3] - qd.f32(1.0)
-    d = qd.f32(2.0) * (q[0] * x[0] + q[1] * x[1] + q[2] * x[2])
-    return qd.Vector(
-        [
-            x[0] * c + q[0] * d + (q[1] * x[2] - q[2] * x[1]) * q[3] * qd.f32(2.0),
-            x[1] * c + q[1] * d + (q[2] * x[0] - q[0] * x[2]) * q[3] * qd.f32(2.0),
-            x[2] * c + q[2] * d + (q[0] * x[1] - q[1] * x[0]) * q[3] * qd.f32(2.0),
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_nedo_rigid_quat_mul(a, b):
-    """``wp.mul(a, b)`` of two quaternions (``warp/native/quat.h:260-266``)."""
-    return qd.Vector(
-        [
-            a[3] * b[0] + b[3] * a[0] + a[1] * b[2] - b[1] * a[2],
-            a[3] * b[1] + b[3] * a[1] + a[2] * b[0] - b[2] * a[0],
-            a[3] * b[2] + b[3] * a[2] + a[0] * b[1] - b[0] * a[1],
-            a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_nedo_rigid_quat_normalize(q):
-    """``wp.normalize`` of a quaternion: ``q / |q|``, or the identity when ``|q|`` is not positive."""
-    result = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(0.0), qd.f32(1.0)], dt=qd.f32)
-    length = qd.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
-    if length > qd.f32(0.0):
-        inv_length = qd.f32(1.0) / length
-        result = q * inv_length
-    return result
+    v = func_quat_mul(func_quat_inverse(a), near - a)
+    return qd.Vector([a.dot(near), v[1], v[2], v[3]], dt=qd.f32)
 
 
 @qd.func
@@ -426,20 +366,20 @@ def func_nedo_rigid_evaluate_inputs(
         i_n = i // sizes.envs
         i_b = i % sizes.envs
         pose = body_q[i_n, i_b]
-        q = qd.Vector([pose[3], pose[4], pose[5], pose[6]], dt=qd.f32)
+        q = func_tf_quat(pose)
         relative = func_nedo_rigid_relative_rotation(q, history.rotation[i_n, i_b])
         last_gradient = history.last_gradient[i_n, i_b]
         last_update = history.last_update[i_n, i_b]
         history.last_gradient[i_n, i_b] = func_nedo_rigid_join(
-            func_nedo_rigid_rotate(relative, func_nedo_rigid_part(last_gradient, 0)),
-            func_nedo_rigid_rotate(relative, func_nedo_rigid_part(last_gradient, 1)),
+            func_quat_rotate(relative, func_nedo_rigid_part(last_gradient, 0)),
+            func_quat_rotate(relative, func_nedo_rigid_part(last_gradient, 1)),
         )
         history.last_update[i_n, i_b] = func_nedo_rigid_join(
-            func_nedo_rigid_rotate(relative, func_nedo_rigid_part(last_update, 0)),
-            func_nedo_rigid_rotate(relative, func_nedo_rigid_part(last_update, 1)),
+            func_quat_rotate(relative, func_nedo_rigid_part(last_update, 0)),
+            func_quat_rotate(relative, func_nedo_rigid_part(last_update, 1)),
         )
         for start in qd.static(range(0, sizes.older, 3)):
-            moved = func_nedo_rigid_rotate(
+            moved = func_quat_rotate(
                 relative,
                 qd.Vector(
                     [
@@ -456,8 +396,8 @@ def func_nedo_rigid_evaluate_inputs(
         gradient = qd.Vector.zero(qd.f32, VECTOR_SIZE)
         if func_nedo_rigid_is_free(inv_mass, i_n):
             gradient = func_nedo_rigid_join(
-                -func_nedo_rigid_rotate_inverse(q, body_force[i_n, i_b]),
-                -func_nedo_rigid_rotate_inverse(q, body_torque[i_n, i_b]),
+                -func_quat_rotate_inv(q, body_force[i_n, i_b]),
+                -func_quat_rotate_inv(q, body_torque[i_n, i_b]),
             )
         scratch.gradient[i_n, i_b] = gradient
     # 2. peak, scaled squares, free count, RMS per object
@@ -562,8 +502,8 @@ def func_nedo_rigid_evaluate_update(
         q = history.rotation[i_n, i_b]
         i_g = graph.group[i_n]
         proposed = func_nedo_rigid_join(
-            func_nedo_rigid_rotate(q, qd.exp(scratch.new_log_scale[i_g, i_b, 0]) * func_nedo_rigid_part(direction, 0)),
-            func_nedo_rigid_rotate(q, qd.exp(scratch.new_log_scale[i_g, i_b, 1]) * func_nedo_rigid_part(direction, 1)),
+            func_quat_rotate(q, qd.exp(scratch.new_log_scale[i_g, i_b, 0]) * func_nedo_rigid_part(direction, 0)),
+            func_quat_rotate(q, qd.exp(scratch.new_log_scale[i_g, i_b, 1]) * func_nedo_rigid_part(direction, 1)),
         )
         scratch.proposed[i_n, i_b] = proposed
         finite = True
@@ -601,28 +541,14 @@ def func_nedo_rigid_apply_update(
         u = update[i_n, i_b]
         pose = body_q[i_n, i_b]
         com_local = body_com[i_n]
-        pos = qd.Vector([pose[0], pose[1], pose[2]], dt=qd.f32)
-        rot = qd.Vector([pose[3], pose[4], pose[5], pose[6]], dt=qd.f32)
-        com = pos + func_nedo_rigid_quat_rotate(rot, com_local)
-        angle = qd.sqrt(u[3] * u[3] + u[4] * u[4] + u[5] * u[5])
-        dq = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(0.0), qd.f32(1.0)], dt=qd.f32)
-        if angle > qd.f32(SMALL_ANGLE):
-            half = angle * qd.f32(0.5)
-            s = qd.sin(half)
-            dq = qd.Vector([(u[3] / angle) * s, (u[4] / angle) * s, (u[5] / angle) * s, qd.cos(half)], dt=qd.f32)
-        else:
-            dq = func_nedo_rigid_quat_normalize(
-                qd.Vector(
-                    [qd.f32(0.5) * u[3], qd.f32(0.5) * u[4], qd.f32(0.5) * u[5], qd.f32(1.0)],
-                    dt=qd.f32,
-                )
-            )
-        rot_new = func_nedo_rigid_quat_normalize(func_nedo_rigid_quat_mul(dq, rot))
+        pos = func_tf_pos(pose)
+        rot = func_tf_quat(pose)
+        com = pos + func_quat_rotate(rot, com_local)
+        dq = func_rotvec_to_quat(qd.Vector([u[3], u[4], u[5]], dt=qd.f32))
+        rot_new = func_quat_normalize(func_quat_mul(dq, rot))
         com_new = com + qd.Vector([u[0], u[1], u[2]], dt=qd.f32)
-        origin = com_new - func_nedo_rigid_quat_rotate(rot_new, com_local)
-        body_q[i_n, i_b] = qd.Vector(
-            [origin[0], origin[1], origin[2], rot_new[0], rot_new[1], rot_new[2], rot_new[3]], dt=qd.f32
-        )
+        origin = com_new - func_quat_rotate(rot_new, com_local)
+        body_q[i_n, i_b] = func_tf_pose(origin, rot_new)
 
 
 @qd.kernel
@@ -667,7 +593,7 @@ def func_nedo_rigid_commit(
             i_g = graph.group[i_n]
             for part in qd.static(range(SCALE_SIZE)):
                 scale = func_nedo_at_least(qd.exp(scratch.new_log_scale[i_g, i_b, part]), qd.f32(TINY))
-                step = func_nedo_rigid_rotate_inverse(q, func_nedo_rigid_part(a, part))
+                step = func_quat_rotate_inv(q, func_nedo_rigid_part(a, part))
                 for c in qd.static(range(3)):
                     direction[3 * part + c] = step[c] / scale
             scratch.direction[i_n, i_b] = direction
@@ -751,11 +677,11 @@ def kernel_nedo_rigid_optimizer_reset(
 
 @qd.kernel
 def kernel_nedo_rigid_reset_rotation(sizes: qd.template(), history: NedoRigidOptimizerHistory):
-    """Set every ``history.rotation`` to the identity, the value the PR's ``bind`` gives it."""
+    """Set every ``history.rotation`` to the identity wxyz quaternion, the value the PR's ``bind`` gives it."""
     for i in range(qd.static(sizes.bodies * sizes.envs)):
         i_n = i // sizes.envs
         i_b = i % sizes.envs
-        history.rotation[i_n, i_b] = qd.Vector([qd.f32(0.0), qd.f32(0.0), qd.f32(0.0), qd.f32(1.0)], dt=qd.f32)
+        history.rotation[i_n, i_b] = qd.Vector([qd.f32(1.0), qd.f32(0.0), qd.f32(0.0), qd.f32(0.0)], dt=qd.f32)
 
 
 # ----------------------------------------------------------------------------------------------------------------

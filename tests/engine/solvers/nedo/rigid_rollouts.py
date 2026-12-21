@@ -12,6 +12,9 @@ forces of a few mN).
 import numpy as np
 import torch
 
+from eden.utils.geom import transform_by_quat
+from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
+
 #: The NeDO steps of one frame of each example: its ``substeps`` (``FRAME_DT / sim_dt``).
 EXAMPLE_SUBSTEPS = {
     "box_stack": 4,
@@ -63,12 +66,12 @@ def run_example(scene, entities, name: str, steps: int, on_step=None) -> None:
 
 
 def body_poses(solver, env: int = 0) -> np.ndarray:
-    """(N, 7) float64 Newton poses of the bodies of environment ``env``."""
+    """(N, 7) float64 wxyz poses of the bodies of environment ``env``."""
     return solver.nedo_bodies.q.to_numpy()[:, env].astype(np.float64)
 
 
 def rotation_angles(q: np.ndarray, reference: np.ndarray) -> np.ndarray:
-    """(N,) angle in rad of the rotation between the xyzw quaternions of two (N, 7) poses."""
+    """(N,) angle in rad of the rotation between the quaternions of two (N, 7) poses."""
     dot = np.abs((q[:, 3:] * reference[:, 3:]).sum(axis=-1)) / (
         np.linalg.norm(q[:, 3:], axis=-1) * np.linalg.norm(reference[:, 3:], axis=-1)
     )
@@ -76,10 +79,7 @@ def rotation_angles(q: np.ndarray, reference: np.ndarray) -> np.ndarray:
 
 
 def _anchor(pose: np.ndarray, local: np.ndarray) -> np.ndarray:
-    u, w = pose[3:6], pose[6]
-    v = np.asarray(local[:3], dtype=np.float64)
-    t = 2.0 * np.cross(u, v)
-    return pose[:3] + v + w * t + np.cross(u, t)
+    return pose[:3] + transform_by_quat(np.asarray(local[:3], dtype=np.float64), np.asarray(pose[3:], dtype=np.float64))
 
 
 def joint_openings(solver, env: int = 0) -> np.ndarray:
@@ -150,11 +150,12 @@ def load_recorded_start(solver, model: dict, run: dict, step: int = 1) -> None:
     n_envs = bodies.q.shape[1]
     pre = f"step{step:04d}/pre/"
 
-    def put(array, value: torch.Tensor) -> None:
-        array.from_numpy(np.ascontiguousarray(value.numpy()))
+    def put(array, value: torch.Tensor, *, pose: bool = False) -> None:
+        v = xyzw_to_wxyz_pose(value) if pose else np.ascontiguousarray(value.numpy())
+        array.from_numpy(v)
 
-    def per_env(value: torch.Tensor) -> np.ndarray:
-        v = value.numpy()
+    def per_env(value: torch.Tensor, *, pose: bool = False) -> np.ndarray:
+        v = xyzw_to_wxyz_pose(value) if pose else value.numpy()
         return np.ascontiguousarray(np.broadcast_to(v[:, None], (v.shape[0], n_envs, *v.shape[1:])))
 
     for field, key in (
@@ -167,13 +168,13 @@ def load_recorded_start(solver, model: dict, run: dict, step: int = 1) -> None:
         ("inv_inertia", "model/body_inv_inertia"),
         ("inv_inertia_effective", "solver/body_inv_inertia_effective"),
     ):
-        put(getattr(info.bodies, field), model[key])
+        put(getattr(info.bodies, field), model[key], pose=(field == "q_rest"))
     for field, key in (("X_p", "model/joint_X_p"), ("X_c", "model/joint_X_c"), ("axis", "model/joint_axis")):
-        put(getattr(info.joints, field), model[key])
+        put(getattr(info.joints, field), model[key], pose=(field in ("X_p", "X_c")))
     for field, key in (("transform", "model/shape_transform"), ("scale", "model/shape_scale")):
-        put(getattr(info.shapes, field), model[key])
-    bodies.q.from_numpy(per_env(run[pre + "body_q"]))
-    bodies.q_prev.from_numpy(per_env(run[pre + "body_q_prev"]))
+        put(getattr(info.shapes, field), model[key], pose=(field == "transform"))
+    bodies.q.from_numpy(per_env(run[pre + "body_q"], pose=True))
+    bodies.q_prev.from_numpy(per_env(run[pre + "body_q_prev"], pose=True))
     bodies.vel.from_numpy(per_env(run[pre + "body_qd"]))
     if solver.n_particles:
         particles = solver.nedo_state.particles

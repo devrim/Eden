@@ -91,6 +91,7 @@ from eden.engine.solvers.nedo.data import (
 from eden.engine.solvers.nedo.entity import NedoClothEntity, NedoEntity, NedoRigidEntity, NedoSolidEntity
 from eden.engine.solvers.nedo.model import NedoModel, build_model
 from eden.engine.solvers.nedo.options import NedoOptions
+from eden.engine.solvers.nedo.rigid_geom import func_tf_multiply, func_tf_pos, func_tf_quat
 from eden.engine.solvers.nedo.rigid_model import NedoRigidModel
 from eden.engine.solvers.nedo.specs import NedoClothSpec, NedoMesh, NedoRigidSpec, NedoSolidSpec
 
@@ -699,7 +700,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                         pos, quat = transform_pos_quat_by_trans_quat(pos, quat, link.world_pos, link.world_quat)
                     vgeoms.append((entity, vgeom))
                     bodies.append(body)
-                    local.append(np.concatenate((pos, np.roll(quat, -1))))
+                    local.append(np.concatenate((pos, quat)))
         self._render_vgeoms = vgeoms
         if not vgeoms:
             return
@@ -1125,7 +1126,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             No environment dimension in a scene without parallel environments.
         """
         q = self._read_bodies(self.nedo_bodies.q, bodies_idx, envs_idx)
-        return q[..., :3], torch.roll(q[..., 3:], 1, dims=-1)
+        return q[..., :3], q[..., 3:]
 
     def get_bodies_vel(self, bodies_idx=None, envs_idx=None) -> tuple[torch.Tensor, torch.Tensor]:
         """The linear velocity of the centre of mass (m/s) and the angular velocity (rad/s) of some NeDO bodies, world
@@ -1203,7 +1204,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                     gs.raise_exception("`quat` has a zero-norm quaternion; pass unit or non-zero wxyz quaternions.")
             quat_t = self._broadcast_body_field(quat, q[..., 3:], "quat")
             quat_t = quat_t / torch.linalg.norm(quat_t, dim=-1, keepdim=True)
-            q[..., 3:] = torch.roll(quat_t, -1, dims=-1)
+            q[..., 3:] = quat_t
         self._write_bodies(self.nedo_bodies.q, q, bodies_idx, envs_idx, 7)
         self._write_bodies(self.nedo_bodies.q_prev, q, bodies_idx, envs_idx, 7)
         self.clear_errno(envs_idx)
@@ -1455,58 +1456,6 @@ class NedoRigidSizes(Config):
     kinematic_flag: int = BODY_FLAG_KINEMATIC
 
 
-# Newton transforms and quaternions (x, y, z, w) in float32, for the hosting's body kernels. The contact and the
-# optimizer modules hold their own Warp-exact ones; the hosting kernels need only these few.
-
-
-@qd.func
-def func_nedo_quat_mul(a, b):
-    """The quaternion product ``a b``, (x, y, z, w)."""
-    return qd.Vector(
-        [
-            a[3] * b[0] + b[3] * a[0] + a[1] * b[2] - b[1] * a[2],
-            a[3] * b[1] + b[3] * a[1] + a[2] * b[0] - b[2] * a[0],
-            a[3] * b[2] + b[3] * a[2] + a[0] * b[1] - b[0] * a[1],
-            a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_nedo_quat_rotate(q, x, sign):
-    """``x`` rotated by the unit quaternion ``q`` (x, y, z, w), or by its inverse with `sign` -1."""
-    c = qd.f32(2.0) * q[3] * q[3] - qd.f32(1.0)
-    d = qd.f32(2.0) * (q[0] * x[0] + q[1] * x[1] + q[2] * x[2])
-    e = sign * qd.f32(2.0) * q[3]
-    return qd.Vector(
-        [
-            x[0] * c + q[0] * d + (q[1] * x[2] - q[2] * x[1]) * e,
-            x[1] * c + q[1] * d + (q[2] * x[0] - q[0] * x[2]) * e,
-            x[2] * c + q[2] * d + (q[0] * x[1] - q[1] * x[0]) * e,
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_nedo_tf_pos(X):
-    return qd.Vector([X[0], X[1], X[2]], dt=qd.f32)
-
-
-@qd.func
-def func_nedo_tf_quat(X):
-    return qd.Vector([X[3], X[4], X[5], X[6]], dt=qd.f32)
-
-
-@qd.func
-def func_nedo_tf_multiply(A, B):
-    """The transform ``A B``: ``(rot(qA, pB) + pA, qA qB)``, a 7-vector."""
-    p = func_nedo_quat_rotate(func_nedo_tf_quat(A), func_nedo_tf_pos(B), qd.f32(1.0)) + func_nedo_tf_pos(A)
-    q = func_nedo_quat_mul(func_nedo_tf_quat(A), func_nedo_tf_quat(B))
-    return qd.Vector([p[0], p[1], p[2], q[0], q[1], q[2], q[3]], dt=qd.f32)
-
-
 @qd.kernel(fastcache=True)
 def kernel_nedo_render_vgeoms(
     sizes: qd.template(),
@@ -1525,9 +1474,9 @@ def kernel_nedo_render_vgeoms(
         i_n = vgeoms_body[i_v]
         pose = local
         if i_n >= 0:
-            pose = func_nedo_tf_multiply(bodies_q[i_n, i_b], local)
-        pos_out[i_v, i_b] = qd.cast(func_nedo_tf_pos(pose), gs.qd_float)
-        quat_out[i_v, i_b] = qd.cast(qd.Vector([pose[6], pose[3], pose[4], pose[5]], dt=qd.f32), gs.qd_float)
+            pose = func_tf_multiply(bodies_q[i_n, i_b], local)
+        pos_out[i_v, i_b] = qd.cast(func_tf_pos(pose), gs.qd_float)
+        quat_out[i_v, i_b] = qd.cast(func_tf_quat(pose), gs.qd_float)
 
 
 @qd.kernel(fastcache=True)

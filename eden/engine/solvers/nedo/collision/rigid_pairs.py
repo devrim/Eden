@@ -50,29 +50,32 @@ import numpy as np
 import quadrants as qd
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
 
-# The Warp-order vector math lives with the box-box query; colliders.py and solver.py import it from here.
-from eden.engine.solvers.nedo.collision.box_box import (  # noqa: F401
+from eden.engine.solvers.nedo.collision.box_box import (
     func_box_box_contacts,
     func_cross,
     func_dot,
-    func_identity_tf,
     func_length,
     func_mat_t_vec,
     func_mat_vec,
     func_normalize,
+    func_rot_columns,
+    func_row3,
+)
+from eden.engine.solvers.nedo.data import BODIES
+from eden.engine.solvers.nedo.forces import func_projected_isotropic_friction
+from eden.engine.solvers.nedo.rigid_geom import (  # noqa: F401
+    func_identity_tf,
     func_quat_mul,
     func_quat_rotate,
     func_quat_rotate_inv,
-    func_rot_columns,
-    func_row3,
     func_tf_multiply,
     func_tf_point,
     func_tf_point_inv,
     func_tf_pos,
+    func_tf_pose,
     func_tf_quat,
 )
-from eden.engine.solvers.nedo.data import BODIES
-from eden.engine.solvers.nedo.forces import func_projected_isotropic_friction
+from eden.utils.geom import inv_transform_pos_quat_by_trans_quat
 
 #: Newton's ``GeoType`` codes of the shapes NeDO bodies collide with (``NW/geometry/types.py``).
 NEWTON_PLANE = 1
@@ -615,7 +618,7 @@ def func_shape_world(
         if collider >= 0:
             p = collider_pos[collider, i_b]
             q = collider_quat[collider, i_b]
-            X_geom = qd.Vector([p[0], p[1], p[2], q[1], q[2], q[3], q[0]], dt=qd.f32)
+            X_geom = func_tf_pose(p, q)
             X_ws = func_tf_multiply(X_geom, shape_collider_offset[s])
     return X_ws, X_wb, has_body
 
@@ -1198,42 +1201,30 @@ def collider_shape_offsets(
 
     Args:
         shape_collider: (S,) collider index of each shape, -1 for shapes that are not colliders.
-        shape_transform: (S, 7) Newton transforms (xyzw); a static shape's is its world pose at the build.
+        shape_transform: (S, 7) wxyz poses; a static shape's is its world pose at the build.
         collider_pos: (C, 3) collider geom positions at the build, in the environment `shape_transform` was taken from.
         collider_quat: (C, 4) collider geom quaternions at the build (wxyz).
 
     An offset within 1e-6 of the identity is snapped to it exactly, so that a box or sphere collider's world pose is
-    the collider pose itself, bit for bit, as Newton's static `shape_transform` would be.
+    the collider pose itself, bit for bit, as a static `shape_transform` would be.
     """
     shape_collider = np.asarray(shape_collider)
-    offsets = np.tile(np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], dtype=np.float32), (len(shape_collider), 1))
+    identity = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    offsets = np.tile(identity.astype(np.float32), (len(shape_collider), 1))
     for s, c in enumerate(shape_collider):
         if c < 0:
             continue
-        w, x, y, z = np.asarray(collider_quat[c], dtype=np.float64)
-        q_geom = np.array([x, y, z, w]) / np.linalg.norm([x, y, z, w])
         p_geom = np.asarray(collider_pos[c], dtype=np.float64)
+        q_geom = np.asarray(collider_quat[c], dtype=np.float64)
+        q_geom = q_geom / np.linalg.norm(q_geom)
         p_shape = np.asarray(shape_transform[s][:3], dtype=np.float64)
         q_shape = np.asarray(shape_transform[s][3:], dtype=np.float64)
-        q_inv = np.array([-q_geom[0], -q_geom[1], -q_geom[2], q_geom[3]])
-        offset = np.concatenate([_np_quat_rotate(q_inv, p_shape - p_geom), _np_quat_mul(q_inv, q_shape)])
-        if offset[6] < 0:
-            offset[3:] = -offset[3:]
-        identity = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+        off_p, off_q = inv_transform_pos_quat_by_trans_quat(p_shape, q_shape, p_geom, q_geom)
+        if off_q[0] < 0:
+            off_q = -off_q
+        offset = np.concatenate([off_p, off_q])
         offsets[s] = identity if np.abs(offset - identity).max() < 1e-6 else offset
     return offsets
-
-
-def _np_quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Hamilton product of xyzw quaternions."""
-    av, bv = a[:3], b[:3]
-    return np.concatenate([a[3] * bv + b[3] * av + np.cross(av, bv), [a[3] * b[3] - av @ bv]])
-
-
-def _np_quat_rotate(q: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """``v`` rotated by the xyzw quaternion ``q``."""
-    t = 2.0 * np.cross(q[:3], v)
-    return v + q[3] * t + np.cross(q[:3], t)
 
 
 def _placeholder(dtype, shape) -> qd.Tensor:

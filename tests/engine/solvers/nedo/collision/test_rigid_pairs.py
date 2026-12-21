@@ -36,6 +36,8 @@ from eden.engine.solvers.nedo.collision.rigid_pairs import (
     collider_shape_offsets,
     rigid_pair_table,
 )
+from eden.utils.geom import transform_by_quat, transform_quat_by_quat
+from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
 
 PROGRESS = Path(os.environ.get("NEDO_PROGRESS", "<NEDO_PROGRESS unset>"))
 RECORDINGS = PROGRESS / "recordings"
@@ -207,7 +209,7 @@ def _recorded_arrays(model: dict) -> dict[str, np.ndarray]:
     return {
         "shape_type": get("model/shape_type"),
         "shape_body": get("model/shape_body"),
-        "shape_transform": get("model/shape_transform"),
+        "shape_transform": xyzw_to_wxyz_pose(get("model/shape_transform")),
         "shape_scale": get("model/shape_scale"),
         "shape_margin": get("model/shape_margin"),
         "shape_gap": get("model/shape_gap"),
@@ -239,7 +241,7 @@ def _box_arrays(height: float, ground: bool = True, mu: float = 0.6) -> dict[str
     return {
         "shape_type": np.array([s[0] for s in shapes]),
         "shape_body": np.array([s[1] for s in shapes]),
-        "shape_transform": np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], (n, 1)),
+        "shape_transform": np.tile([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], (n, 1)),
         "shape_scale": np.array([s[2] for s in shapes]),
         "shape_margin": np.full(n, 0.0025),
         "shape_gap": np.full(n, 0.1),
@@ -248,7 +250,7 @@ def _box_arrays(height: float, ground: bool = True, mu: float = 0.6) -> dict[str
         "shape_mu": np.full(n, mu),
         "body_com": np.zeros((1, 3)),
         "contact_pairs": np.array([[0, 1]]) if ground else np.zeros((0, 2)),
-        "body_q": np.array([[0.0, 0.0, height, 0.0, 0.0, 0.0, 1.0]]),
+        "body_q": np.array([[0.0, 0.0, height, 1.0, 0.0, 0.0, 0.0]]),
     }
 
 
@@ -273,7 +275,7 @@ def test_records_match_newton_at_recorded_poses(example):
     model_pt, run, _dt = _recording(example)
     model = Model(_recorded_arrays(model_pt))
     for detection in _detections(run):
-        model.detect(run[f"{detection}/body_q"].numpy())
+        model.detect(xyzw_to_wxyz_pose(run[f"{detection}/body_q"]))
         port = model.records()
         reference = _recorded_records(run, detection)
         np.testing.assert_array_equal(port["shape0"], reference["shape0"], err_msg=detection)
@@ -295,11 +297,11 @@ def test_force_of_recorded_records_matches_pr(example):
     for detection in _detections(run):
         step = detection.split("/")[0]
         model.load_records(_recorded_records(run, detection))
-        body_q_prev = run[f"{step}/init/body_q_prev"].numpy()
+        body_q_prev = xyzw_to_wxyz_pose(run[f"{step}/init/body_q_prev"])
         iterations = sorted({key.split("/")[1] for key in run if key.startswith(f"{step}/it")})
         for it in iterations:
             prefix = f"{step}/{it}/forces"
-            force, torque = model.evaluate(run[f"{prefix}/body_q"].numpy(), body_q_prev, dt)
+            force, torque = model.evaluate(xyzw_to_wxyz_pose(run[f"{prefix}/body_q"]), body_q_prev, dt)
             _assert_term_close(force[:, 0], run[f"{prefix}/body_body_contact_body_force"].numpy(), f"{prefix} force")
             _assert_term_close(torque[:, 0], run[f"{prefix}/body_body_contact_body_torque"].numpy(), f"{prefix} torque")
 
@@ -315,7 +317,9 @@ def test_export_of_recorded_records_matches_pr(example):
         step = detection.split("/")[0]
         model.load_records(_recorded_records(run, detection))
         rows = model.export(
-            run[f"{step}/final/body_q_iterate"].numpy(), run[f"{step}/final/body_q_prev_before"].numpy(), dt
+            xyzw_to_wxyz_pose(run[f"{step}/final/body_q_iterate"]),
+            xyzw_to_wxyz_pose(run[f"{step}/final/body_q_prev_before"]),
+            dt,
         )
         count = int(run[f"{detection}/rigidc/count"])
         order = run[f"{detection}/rigidc/canonical_order"].numpy()
@@ -358,16 +362,16 @@ def _two_body_arrays() -> dict[str, np.ndarray]:
     """A free sphere (body 0) resting into a free tilted box (body 1), and a free capsule (body 2) crossing a fourth
     free capsule (body 3), all within each other's margins, the bodies off their centres of mass.
     """
-    tilt = np.array([np.sin(0.2), 0.0, 0.0, np.cos(0.2)])
+    tilt = np.array([np.cos(0.2), np.sin(0.2), 0.0, 0.0])
     return {
         "shape_type": np.array([NEWTON_SPHERE, NEWTON_BOX, NEWTON_CAPSULE, NEWTON_CAPSULE]),
         "shape_body": np.array([0, 1, 2, 3]),
         "shape_transform": np.array(
             [
-                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
                 [0.01, 0.0, 0.0, *tilt],
-                [0.0, 0.0, 0.0, 0.0, np.sin(np.pi / 4), 0.0, np.cos(np.pi / 4)],
-                [0.0, 0.0, 0.0, np.sin(np.pi / 4), 0.0, 0.0, np.cos(np.pi / 4)],
+                [0.0, 0.0, 0.0, np.cos(np.pi / 4), 0.0, np.sin(np.pi / 4), 0.0],
+                [0.0, 0.0, 0.0, np.cos(np.pi / 4), np.sin(np.pi / 4), 0.0, 0.0],
             ]
         ),
         "shape_scale": np.array([[0.05, 0.0, 0.0], [0.1, 0.08, 0.06], [0.03, 0.1, 0.0], [0.03, 0.1, 0.0]]),
@@ -384,10 +388,10 @@ def _two_body_arrays() -> dict[str, np.ndarray]:
 def _two_body_poses() -> tuple[np.ndarray, np.ndarray]:
     body_q = np.array(
         [
-            [0.0, 0.0, 0.11, 0.0, 0.0, 0.0, 1.0],
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-            [1.0, 0.02, 0.058, 0.0, 0.0, np.sin(0.15), np.cos(0.15)],
+            [0.0, 0.0, 0.11, 1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.02, 0.058, np.cos(0.15), 0.0, 0.0, np.sin(0.15)],
         ]
     )
     # every body moved its own way since the step start, so damping and friction act
@@ -414,7 +418,7 @@ def test_contact_forces_are_equal_and_opposite(friction):
     dt = 1.0 / 240.0
     force32, torque32 = model.evaluate(body_q, body_q_prev, dt)
     force, torque = force32[:, 0].astype(np.float64), torque32[:, 0].astype(np.float64)
-    com_world = body_q[:, :3] + np.array([_rotate(q, c) for q, c in zip(body_q[:, 3:], arrays["body_com"])])
+    com_world = body_q[:, :3] + transform_by_quat(arrays["body_com"], body_q[:, 3:])
     for b0, b1 in ((0, 1), (2, 3)):
         scale = np.linalg.norm(force[b0])
         assert scale > 1.0
@@ -427,12 +431,6 @@ def test_contact_forces_are_equal_and_opposite(friction):
     np.testing.assert_allclose(rows[:2, 0, 3:], torque32[[0, 2], 0], rtol=1.0e-6)
 
 
-def _rotate(q: np.ndarray, v: np.ndarray) -> np.ndarray:
-    u, w = q[:3], q[3]
-    t = 2.0 * np.cross(u, v)
-    return v + w * t + np.cross(u, t)
-
-
 def _box_on_fixed_box(collider: bool) -> dict[str, np.ndarray]:
     """A free 0.1 m cube (body 0) on a fixed 0.4 x 0.4 x 0.1 m box (static, at the world origin), and a free sphere
     (body 1) on the ground plane (static), as fixed RigidSolver geoms are: collider 0 the box, collider 1 the plane.
@@ -440,7 +438,7 @@ def _box_on_fixed_box(collider: bool) -> dict[str, np.ndarray]:
     arrays = {
         "shape_type": np.array([NEWTON_PLANE, NEWTON_BOX, NEWTON_BOX, NEWTON_SPHERE]),
         "shape_body": np.array([-1, -1, 0, 1]),
-        "shape_transform": np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], (4, 1)),
+        "shape_transform": np.tile([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], (4, 1)),
         "shape_scale": np.array([[0.0, 0.0, 0.0], [0.2, 0.2, 0.05], [0.05, 0.05, 0.05], [0.04, 0.0, 0.0]]),
         "shape_margin": np.full(4, 0.0025),
         "shape_gap": np.full(4, 0.1),
@@ -463,7 +461,7 @@ def test_fixed_geoms_follow_their_collider_pose_in_each_environment():
     box by 1 cm and tilting the ground in environment 1 only moves environment 1's records, which then equal those of
     a model whose static transforms hold the moved poses; environments 0 and 2 keep the records at the built poses.
     """
-    body_q = np.array([[0.03, 0.0, 0.1, 0.0, 0.0, 0.0, 1.0], [0.6, 0.0, 0.04, 0.0, 0.0, 0.0, 1.0]])
+    body_q = np.array([[0.03, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0], [0.6, 0.0, 0.04, 1.0, 0.0, 0.0, 0.0]])
     collider_pos = np.zeros((2, 3, 3))
     collider_quat = np.tile([1.0, 0.0, 0.0, 0.0], (2, 3, 1))
     collider_pos[0, 1, 2] = 0.01
@@ -475,7 +473,7 @@ def test_fixed_geoms_follow_their_collider_pose_in_each_environment():
     built.detect(body_q)
     moved_arrays = _box_on_fixed_box(collider=False)
     moved_arrays["shape_transform"][1, 2] = 0.01
-    moved_arrays["shape_transform"][0, 3:] = [np.sin(tilt / 2), 0.0, 0.0, np.cos(tilt / 2)]
+    moved_arrays["shape_transform"][0, 3:] = [np.cos(tilt / 2), np.sin(tilt / 2), 0.0, 0.0]
     moved = Model(moved_arrays)
     moved.detect(body_q)
     for b, reference in ((0, built), (1, moved), (2, built)):
@@ -490,38 +488,26 @@ def test_collider_offsets_recover_the_built_shape_pose():
     """A box collider's offset is the exact identity; a plane whose normal is the geom's +y gets the rotation that
     turns +z onto it, so that the geom pose times the offset gives back the built shape transform.
     """
-    turn = np.array([-np.sin(np.pi / 4), 0.0, 0.0, np.cos(np.pi / 4)])  # +z onto +y, xyzw
+    turn = np.array([np.cos(np.pi / 4), -np.sin(np.pi / 4), 0.0, 0.0])  # +z onto +y, wxyz
     geom_quat = np.array([np.cos(0.15), 0.0, 0.0, np.sin(0.15)])  # wxyz, 0.3 rad about z
     geom_pos = np.array([0.5, -0.2, 0.1])
-    q_geom = np.array([0.0, 0.0, np.sin(0.15), np.cos(0.15)])
     shape_transform = np.array(
         [
-            [*geom_pos, *_np_quat_mul(q_geom, turn)],
-            [*geom_pos, *q_geom],
-            [0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 1.0],
+            [*geom_pos, *transform_quat_by_quat(turn, geom_quat)],
+            [*geom_pos, *geom_quat],
+            [0.0, 0.0, 0.3, 1.0, 0.0, 0.0, 0.0],
         ]
     ).astype(np.float32)
     offsets = collider_shape_offsets(
         np.array([0, 1, -1]), shape_transform, np.stack([geom_pos, geom_pos]), np.stack([geom_quat, geom_quat])
     )
     np.testing.assert_allclose(offsets[0], [0.0, 0.0, 0.0, *turn], atol=1e-6)
-    np.testing.assert_array_equal(offsets[1:], np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], (2, 1)))
-
-
-def _np_quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    return np.array(
-        [
-            a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-            a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-            a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-            a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-        ]
-    )
+    np.testing.assert_array_equal(offsets[1:], np.tile([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], (2, 1)))
 
 
 def test_detect_without_collider_poses_names_what_is_missing():
     model = Model(_box_on_fixed_box(collider=True))
-    model.set_poses(np.array([[0.03, 0.0, 0.1, 0.0, 0.0, 0.0, 1.0], [0.6, 0.0, 0.04, 0.0, 0.0, 0.0, 1.0]]))
+    model.set_poses(np.array([[0.03, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0], [0.6, 0.0, 0.04, 1.0, 0.0, 0.0, 0.0]]))
     with pytest.raises(ValueError, match=r"colliders=True.*missing: collider_pos, collider_quat.*pos_prev / quat_prev"):
         model.pairs.detect(model.body_q, model.shapes)
 
@@ -545,9 +531,9 @@ def test_detection_and_force_are_repeatable_and_batch_independent():
     model_pt, run, dt = _recording("chain_on_ground")
     arrays = _recorded_arrays(model_pt)
     steps = [detection.split("/")[0] for detection in _detections(run)][-4:]
-    poses = np.stack([run[f"{step}/detect/00_pre_init/body_q"].numpy() for step in steps], axis=1)
-    iterates = np.stack([run[f"{step}/it05/forces/body_q"].numpy() for step in steps], axis=1)
-    prev = np.stack([run[f"{step}/init/body_q_prev"].numpy() for step in steps], axis=1)
+    poses = np.stack([xyzw_to_wxyz_pose(run[f"{step}/detect/00_pre_init/body_q"]) for step in steps], axis=1)
+    iterates = np.stack([xyzw_to_wxyz_pose(run[f"{step}/it05/forces/body_q"]) for step in steps], axis=1)
+    prev = np.stack([xyzw_to_wxyz_pose(run[f"{step}/init/body_q_prev"]) for step in steps], axis=1)
 
     def outputs(model: Model, q, iterate, q_prev):
         model.detect(q)
@@ -582,7 +568,7 @@ def test_parallel_and_degenerate_capsule_capsule_contacts():
         arrays = {
             "shape_type": np.array([NEWTON_CAPSULE, NEWTON_CAPSULE], dtype=np.int32),
             "shape_body": np.array([0, 1], dtype=np.int32),
-            "shape_transform": np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], (2, 1)).astype(np.float32),
+            "shape_transform": np.tile([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], (2, 1)).astype(np.float32),
             "shape_scale": np.array([[r1, half1, 0.0], [r2, half2, 0.0]], dtype=np.float32),
             "shape_margin": np.array([0.0025, 0.0025], dtype=np.float32),
             "shape_gap": np.array([0.01, 0.01], dtype=np.float32),
@@ -596,21 +582,21 @@ def test_parallel_and_degenerate_capsule_capsule_contacts():
 
     # 1. Unequal-length penetrating parallel capsules
     m1 = _pair_model(1.0, 0.1)
-    m1.detect(np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.15, 0.0, 0.1, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32))
+    m1.detect(np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.15, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
     r1 = m1.records()
     assert len(r1["normal"]) >= 1
     np.testing.assert_allclose(r1["normal"], np.broadcast_to([1.0, 0.0, 0.0], r1["normal"].shape), atol=1e-5)
 
     # 2. Staggered parallel capsules: both endpoints on the overlapping z in [0, 0.1] have lateral normal (1, 0, 0)
     m2 = _pair_model(0.5, 0.55)
-    m2.detect(np.array([[0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0], [0.15, 0.0, -0.45, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32))
+    m2.detect(np.array([[0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0], [0.15, 0.0, -0.45, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
     r2 = m2.records()
     assert len(r2["normal"]) >= 1
     np.testing.assert_allclose(r2["normal"], np.broadcast_to([1.0, 0.0, 0.0], r2["normal"].shape), atol=1e-5)
 
     # 3. Zero-length capsule (half2 == 0): no 0/0 NaN
     m3 = _pair_model(0.5, 0.0)
-    m3.detect(np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.15, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32))
+    m3.detect(np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.15, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
     r3 = m3.records()
     assert len(r3["normal"]) == 1
     assert np.isfinite(r3["normal"]).all()

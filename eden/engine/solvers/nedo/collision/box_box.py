@@ -17,13 +17,21 @@ clipping buffer whose last five entries alias shape ``a``'s polygon, the sampled
 indexed at run time, the aliasing kept. Newton's shape-type branches reduce to the box ones: a box has its own center
 at the origin, a verified hull, a planar contact feature and the closed-form depth certificate.
 
-Poses are Newton's: positions and quaternions ``(x, y, z, w)``. A box is given by its half extents.
+Poses are 7-vectors ``(px, py, pz, qw, qx, qy, qz)`` using Eden's canonical ``(w, x, y, z)`` quaternion order. A box is
+given by its half extents.
 """
 
 import quadrants as qd
 
+from eden.engine.solvers.nedo.rigid_geom import (
+    func_quat_inverse,
+    func_quat_mul,
+    func_quat_rotate,
+    func_quat_rotate_inv,
+)
+
 # ----------------------------------------------------------------------------------------------------------------
-# Warp's vector and transform operations, in Warp's order (transforms are 7 floats: x, y, z, qx, qy, qz, qw)
+# Vector math (transforms are 7 floats: x, y, z, qw, qx, qy, qz, handled by eden.engine.solvers.nedo.rigid_geom)
 #
 # Every float literal is wrapped in qd.f32: a bare literal takes Genesis' precision, and at precision 64 it would
 # promote the arithmetic around it to float64.
@@ -38,94 +46,6 @@ def func_v3(x, y, z):
 @qd.func
 def func_v2(x, y):
     return qd.Vector([x, y], dt=qd.f32)
-
-
-@qd.func
-def func_quat_rotate(q, x):
-    """``x`` rotated by the unit quaternion ``q`` (x, y, z, w): Warp's ``quat_rotate``."""
-    c = qd.f32(2.0) * q[3] * q[3] - qd.f32(1.0)
-    d = qd.f32(2.0) * (q[0] * x[0] + q[1] * x[1] + q[2] * x[2])
-    return qd.Vector(
-        [
-            x[0] * c + q[0] * d + (q[1] * x[2] - q[2] * x[1]) * q[3] * qd.f32(2.0),
-            x[1] * c + q[1] * d + (q[2] * x[0] - q[0] * x[2]) * q[3] * qd.f32(2.0),
-            x[2] * c + q[2] * d + (q[0] * x[1] - q[1] * x[0]) * q[3] * qd.f32(2.0),
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_quat_rotate_inv(q, x):
-    """``x`` rotated by the inverse of ``q``: Warp's ``quat_rotate_inv``, bit for bit ``quat_rotate(quat_inverse(q),
-    x)``.
-    """
-    c = qd.f32(2.0) * q[3] * q[3] - qd.f32(1.0)
-    d = qd.f32(2.0) * (q[0] * x[0] + q[1] * x[1] + q[2] * x[2])
-    return qd.Vector(
-        [
-            x[0] * c + q[0] * d - (q[1] * x[2] - q[2] * x[1]) * q[3] * qd.f32(2.0),
-            x[1] * c + q[1] * d - (q[2] * x[0] - q[0] * x[2]) * q[3] * qd.f32(2.0),
-            x[2] * c + q[2] * d - (q[0] * x[1] - q[1] * x[0]) * q[3] * qd.f32(2.0),
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_quat_mul(a, b):
-    """Warp's quaternion product ``a b``, (x, y, z, w)."""
-    return qd.Vector(
-        [
-            a[3] * b[0] + b[3] * a[0] + a[1] * b[2] - b[1] * a[2],
-            a[3] * b[1] + b[3] * a[1] + a[2] * b[0] - b[2] * a[0],
-            a[3] * b[2] + b[3] * a[2] + a[0] * b[1] - b[0] * a[1],
-            a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_quat_inverse(q):
-    """Warp's ``quat_inverse`` of a unit quaternion: the conjugate."""
-    return qd.Vector([-q[0], -q[1], -q[2], q[3]], dt=qd.f32)
-
-
-@qd.func
-def func_tf_pos(X):
-    return qd.Vector([X[0], X[1], X[2]], dt=qd.f32)
-
-
-@qd.func
-def func_tf_quat(X):
-    return qd.Vector([X[3], X[4], X[5], X[6]], dt=qd.f32)
-
-
-@qd.func
-def func_tf_multiply(A, B):
-    """Warp's ``transform_multiply(A, B)``: ``(rot(qA, pB) + pA, qA qB)``, as a 7-vector."""
-    p = func_quat_rotate(func_tf_quat(A), func_tf_pos(B)) + func_tf_pos(A)
-    q = func_quat_mul(func_tf_quat(A), func_tf_quat(B))
-    return qd.Vector([p[0], p[1], p[2], q[0], q[1], q[2], q[3]], dt=qd.f32)
-
-
-@qd.func
-def func_tf_point(X, x):
-    """Warp's ``transform_point(X, x)``: ``pX + rot(qX, x)``."""
-    return func_tf_pos(X) + func_quat_rotate(func_tf_quat(X), x)
-
-
-@qd.func
-def func_tf_point_inv(X, x):
-    """Warp's ``transform_point(transform_inverse(X), x)``: ``-rot(qX^-1, pX) + rot(qX^-1, x)``."""
-    q = func_tf_quat(X)
-    return -func_quat_rotate_inv(q, func_tf_pos(X)) + func_quat_rotate_inv(q, x)
-
-
-@qd.func
-def func_identity_tf():
-    return qd.Vector([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], dt=qd.f32)
 
 
 @qd.func

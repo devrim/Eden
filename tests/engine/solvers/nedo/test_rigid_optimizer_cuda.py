@@ -21,6 +21,7 @@ from eden.engine.solvers.nedo.rigid_optimizer import (
     kernel_nedo_rigid_commit,
     kernel_nedo_rigid_evaluate_inputs,
 )
+from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
 from tests.engine.solvers.nedo.test_rigid_optimizer import (
     RIGID_SCENES,
     _batch_run,
@@ -112,7 +113,7 @@ def test_graph_kernels_equal_their_loops_run_as_plain_kernels(scene, rigid_check
     for prefix in detail_prefixes(run)[:12]:
         inputs = (
             inv_mass,
-            vectors(per_env(run[prefix + "forces/body_q"]), 7),
+            vectors(per_env(xyzw_to_wxyz_pose(run[prefix + "forces/body_q"])), 7),
             vectors(per_env(run[prefix + "forces/body_force_total"]), 3),
             vectors(per_env(run[prefix + "forces/body_torque_total"]), 3),
         )

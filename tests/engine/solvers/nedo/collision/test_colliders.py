@@ -33,8 +33,9 @@ from eden.engine.solvers.nedo import (
 from eden.engine.solvers.nedo.collision.colliders import NedoBodyContacts, NedoBodyShapeContacts
 from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoRigidShapesInfo
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoSoftGrid
-from eden.utils.geom import quat_to_R, transform_pos_quat_by_trans_quat
+from eden.utils.geom import axis_angle_to_quat, quat_to_R, transform_pos_quat_by_trans_quat
 from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
+from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
 
 PROGRESS = Path(os.environ.get("NEDO_PROGRESS", "<NEDO_PROGRESS unset>"))
 RECORDINGS = Path(os.environ.get("NEDO_RUN_RECORDINGS", PROGRESS / "recordings"))
@@ -900,6 +901,7 @@ def _two_way_example(example: str, model: dict):
     assert shape_body[0] == -1 and (shape_body[1:] >= 0).all() and solver.n_colliders == 1
 
     arrays = {key: model["model/" + key].numpy() for key in SHAPE_FIELDS.values()}
+    arrays["shape_transform"] = xyzw_to_wxyz_pose(arrays["shape_transform"])
     n_bodies = int(model["model/body_count"])
     bodies, bodies_info = _bodies(n_bodies, 1, model["model/body_com"].numpy())
     colliders = NedoBodyContacts(solver)
@@ -933,15 +935,10 @@ def _soft_record_steps(run: dict) -> list[str]:
     return [step for step in steps if int(run[f"{step}/detect/00_pre_init/soft/count"]) > 0]
 
 
-def _xyzw_rotation(quat) -> np.ndarray:
-    x, y, z, w = np.asarray(quat, dtype=np.float64)
-    return _rotation((w, x, y, z))
-
-
 def _transform_point(pose, point) -> np.ndarray:
-    """A Newton transform (7 numbers, quaternion xyzw) applied to ``point``, in float64."""
+    """A wxyz pose (7 numbers) applied to ``point``, in float64."""
     pose = np.asarray(pose, dtype=np.float64)
-    return _xyzw_rotation(pose[3:]) @ np.asarray(point, dtype=np.float64) + pose[:3]
+    return _rotation(pose[3:]) @ np.asarray(point, dtype=np.float64) + pose[:3]
 
 
 def _place_recorded_records(env, run: dict, step: str) -> None:
@@ -1009,7 +1006,7 @@ def test_body_shape_detection_at_the_recorded_positions_gives_newtons_records(ex
     for step in steps:
         detect = f"{step}/detect/00_pre_init/"
         q = run[detect + "particle_q"].numpy()
-        body_q = run[detect + "body_q"].numpy()
+        body_q = xyzw_to_wxyz_pose(run[detect + "body_q"])
         pos = _vec3_array(n_particles, 1, q[:, None])
         _set_poses(env["bodies"].q, body_q)
         env["colliders"].detect(pos)
@@ -1064,7 +1061,7 @@ def test_body_shape_forces_of_the_recorded_records_match_the_pr_at_every_iterate
     for step in _soft_record_steps(run):
         detect = f"{step}/detect/00_pre_init/"
         pos = _vec3_array(n_particles, 1, run[detect + "particle_q"].numpy()[:, None])
-        _set_poses(bodies.q, run[detect + "body_q"].numpy())
+        _set_poses(bodies.q, xyzw_to_wxyz_pose(run[detect + "body_q"]))
         env["colliders"].detect(pos)
         env["two_way"].detect(pos, solver.nedo_info.particles, bodies.q, env["shapes"], solver.nedo_state.errno, 0.01)
         detected = {
@@ -1081,12 +1078,12 @@ def test_body_shape_forces_of_the_recorded_records_match_the_pr_at_every_iterate
         }
 
         pos_prev = _vec3_array(n_particles, 1, run[f"{step}/init/particle_q_prev"].numpy()[:, None])
-        _set_poses(bodies.q_prev, run[f"{step}/init/body_q_prev"].numpy())
+        _set_poses(bodies.q_prev, xyzw_to_wxyz_pose(run[f"{step}/init/body_q_prev"]))
         out, out_force, out_torque = _vec3_array(n_particles, 1), _array(n_bodies, 1, 3), _array(n_bodies, 1, 3)
         for iteration in range(int(model["solver/iterations"])):
             prefix = f"{step}/it{iteration:02d}/forces/"
             pos.from_numpy(run[prefix + "particle_q"].numpy()[:, None].copy())
-            _set_poses(bodies.q, run[prefix + "body_q"].numpy())
+            _set_poses(bodies.q, xyzw_to_wxyz_pose(run[prefix + "body_q"]))
             for module, arrays in recorded.items():
                 for name, values in arrays.items():
                     getattr(module.records, name).from_numpy(values)
@@ -1120,8 +1117,8 @@ def test_the_reaction_on_each_body_balances_the_force_of_its_records_on_the_part
     _place_recorded_records(env, run, step)
     pos = _vec3_array(n_particles, 1, run[f"{step}/it00/forces/particle_q"].numpy()[:, None])
     pos_prev = _vec3_array(n_particles, 1, run[f"{step}/init/particle_q_prev"].numpy()[:, None])
-    _set_poses(bodies.q, run[f"{step}/it00/forces/body_q"].numpy())
-    _set_poses(bodies.q_prev, run[f"{step}/init/body_q_prev"].numpy())
+    _set_poses(bodies.q, xyzw_to_wxyz_pose(run[f"{step}/it00/forces/body_q"]))
+    _set_poses(bodies.q_prev, xyzw_to_wxyz_pose(run[f"{step}/init/body_q_prev"]))
     out, out_force, out_torque = _vec3_array(n_particles, 1), _array(n_bodies, 1, 3), _array(n_bodies, 1, 3)
     _evaluate_both(env, pos, pos_prev, out, out_force, out_torque)
 
@@ -1147,11 +1144,11 @@ SYNTHETIC_SHAPES = {
     "shape_body": np.array([-1, 0, 1, 2, 3], np.int32),
     "shape_transform": np.array(
         [
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-            [0.01, -0.02, 0.005, np.sin(0.175), 0.0, 0.0, np.cos(0.175)],
-            [0.0, 0.0, 0.0, 0.0, np.sin(0.4), 0.0, np.cos(0.4)],
-            [0.0, 0.01, 0.0, 0.0, 0.0, 0.0, 1.0],
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [0.01, -0.02, 0.005, np.cos(0.175), np.sin(0.175), 0.0, 0.0],
+            [0.0, 0.0, 0.0, np.cos(0.4), 0.0, np.sin(0.4), 0.0],
+            [0.0, 0.01, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
         ],
         np.float32,
     ),
@@ -1165,7 +1162,7 @@ SYNTHETIC_SHAPES = {
     "shape_material_kd": np.array([0.0, 1.0, 0.5, 2.0, 0.0], np.float32),
     "shape_material_mu": np.array([0.6, 0.4, 0.8, 0.5, 0.3], np.float32),
 }
-#: The bodies' centres of mass, off their origins, and their poses at the step start and at the iterate (xyzw).
+#: The bodies' centres of mass, off their origins, and their poses at the step start and at the iterate (wxyz).
 SYNTHETIC_COM = np.array([[0.003, -0.002, 0.004], [0.0, 0.0, 0.01], [-0.005, 0.0, 0.0], [0.0, 0.0, 0.0]], np.float32)
 
 
@@ -1173,7 +1170,7 @@ def _synthetic_poses(turn: float, shift: float) -> np.ndarray:
     """Poses of the four bodies, apart from each other, turned by ``turn`` about an oblique axis and shifted."""
     axis = np.array([0.3, -0.5, 0.8]) / np.linalg.norm([0.3, -0.5, 0.8])
     centres = np.array([[0.0, 0.0, 0.3], [0.3, 0.0, 0.3], [0.0, 0.3, 0.3], [0.3, 0.3, 0.3]])
-    quats = [np.concatenate((np.sin(0.5 * (turn + k)) * axis, [np.cos(0.5 * (turn + k))])) for k in range(4)]
+    quats = [axis_angle_to_quat(np.asarray(turn + k, dtype=np.float64), axis) for k in range(4)]
     return np.array([np.concatenate((c + shift * np.array([1.0, -0.5, 0.25]), q)) for c, q in zip(centres, quats)])
 
 
@@ -1310,13 +1307,13 @@ def test_body_shapes_that_move_and_turn_give_newtons_records_and_the_float64_for
             body_pose = start[SYNTHETIC_SHAPES["shape_body"][s]].astype(np.float64)
             shape_pose = SYNTHETIC_SHAPES["shape_transform"][s].astype(np.float64)
             # The point in the shape's frame: through the body frame, then the shape frame
-            in_body = _xyzw_rotation(body_pose[3:]).T @ (start_points[p] - body_pose[:3])
-            local = _xyzw_rotation(shape_pose[3:]).T @ (in_body - shape_pose[:3])
+            in_body = _rotation(body_pose[3:]).T @ (start_points[p] - body_pose[:3])
+            local = _rotation(shape_pose[3:]).T @ (in_body - shape_pose[:3])
             d, n = _local_sdf(int(SYNTHETIC_SHAPES["shape_type"][s]), SYNTHETIC_SHAPES["shape_scale"][s], local)
             if abs(d - (reach[s] + radius[p])) < 1e-6:
                 pytest.fail(f"particle {p} sits on the edge of the reach of shape {s}; change the seed")
             if d < reach[s] + radius[p]:
-                world_normal = _xyzw_rotation(body_pose[3:]) @ _xyzw_rotation(shape_pose[3:]) @ n
+                world_normal = _rotation(body_pose[3:]) @ _rotation(shape_pose[3:]) @ n
                 expected_set[(p, s)] = (d, world_normal)
     records = contacts.records
     count = records.count.to_numpy()[:, 0]
@@ -1358,8 +1355,7 @@ def test_body_shapes_that_move_and_turn_give_newtons_records_and_the_float64_for
             margin=float(SYNTHETIC_SHAPES["shape_margin"][s]),
         )
         pose, pose_prev = (
-            (array[b, :3].astype(np.float64), _wxyz(array[b, 3:].astype(np.float64)))
-            for array in (iterate_poses, start)
+            (array[b, :3].astype(np.float64), array[b, 3:].astype(np.float64)) for array in (iterate_poses, start)
         )
         f = _reference_force(
             iterate[p],
@@ -1452,7 +1448,7 @@ def test_a_particle_past_its_body_shape_slots_flags_the_overflow():
     poses = _synthetic_poses(0.0, 0.0)
     # The sphere's body next to the box's, so that one point is within reach of both
     poses[3, :3] = poses[0, :3] + np.array([0.0, 0.0, 0.075])
-    poses[0, 3:] = (0.0, 0.0, 0.0, 1.0)
+    poses[0, 3:] = (1.0, 0.0, 0.0, 0.0)
     _set_poses(bodies.q, poses)
     points = np.full((solver.n_particles, 3), 5.0)
     points[0] = poses[0, :3] + np.array([0.01, -0.02, 0.005 + 0.03 + 0.004])

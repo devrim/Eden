@@ -1,0 +1,107 @@
+"""Float32 wxyz quaternion and 7-vector pose helpers for Rigid NeDO, backed by ``genesis.utils.geom``.
+
+Every pose in Rigid NeDO is a 7-vector ``(px, py, pz, qw, qx, qy, qz)`` using Eden's canonical ``(w, x, y, z)``
+quaternion order. Each helper delegates to ``genesis.utils.geom`` and casts to ``qd.f32`` so NeDO kernels stay in
+single precision even under ``gs.init(precision="64")``.
+"""
+
+import quadrants as qd
+from genesis.utils.geom import (
+    qd_inv_quat,
+    qd_quat_mul,
+    qd_quat_to_R,
+    qd_rotvec_to_quat,
+    qd_transform_by_quat_fast,
+    qd_transform_by_trans_quat_fast,
+)
+
+
+@qd.func
+def func_quat_rotate(q, x):
+    """Rotate 3-vector ``x`` by unit wxyz quaternion ``q``."""
+    return qd.cast(qd_transform_by_quat_fast(x, q), qd.f32)
+
+
+@qd.func
+def func_quat_rotate_inv(q, x):
+    """Rotate 3-vector ``x`` by the inverse of unit wxyz quaternion ``q``."""
+    return qd.cast(qd_transform_by_quat_fast(x, qd_inv_quat(q)), qd.f32)
+
+
+@qd.func
+def func_quat_mul(a, b):
+    """Hamilton product ``a b`` of two wxyz quaternions."""
+    return qd.cast(qd_quat_mul(a, b), qd.f32)
+
+
+@qd.func
+def func_quat_inverse(q):
+    """Conjugate (inverse for unit) of wxyz quaternion ``q``."""
+    return qd.cast(qd_inv_quat(q), qd.f32)
+
+
+@qd.func
+def func_quat_normalize(q):
+    """Normalize wxyz quaternion ``q``, returning identity ``(1, 0, 0, 0)`` if zero."""
+    length = qd.sqrt(q.dot(q))
+    out = qd.Vector([qd.f32(1.0), qd.f32(0.0), qd.f32(0.0), qd.f32(0.0)], dt=qd.f32)
+    if length > qd.f32(0.0):
+        out = q * (qd.f32(1.0) / length)
+    return out
+
+
+@qd.func
+def func_quat_to_matrix(q):
+    """3x3 rotation matrix of wxyz quaternion ``q``."""
+    return qd.cast(qd_quat_to_R(q, qd.f32(0.0)), qd.f32)
+
+
+@qd.func
+def func_rotvec_to_quat(rotvec):
+    """Unit wxyz quaternion for rotation vector ``rotvec``."""
+    return qd.cast(qd_rotvec_to_quat(rotvec), qd.f32)
+
+
+@qd.func
+def func_tf_pos(X):
+    """Translation 3-vector of a 7-vector pose ``(p, q_wxyz)``."""
+    return qd.Vector([X[0], X[1], X[2]], dt=qd.f32)
+
+
+@qd.func
+def func_tf_quat(X):
+    """Orientation wxyz quaternion of a 7-vector pose ``(p, q_wxyz)``."""
+    return qd.Vector([X[3], X[4], X[5], X[6]], dt=qd.f32)
+
+
+@qd.func
+def func_tf_pose(p, q):
+    """7-vector pose ``(p, q_wxyz)`` from translation ``p`` and wxyz quaternion ``q``."""
+    return qd.Vector([p[0], p[1], p[2], q[0], q[1], q[2], q[3]], dt=qd.f32)
+
+
+@qd.func
+def func_identity_tf():
+    """Identity 7-vector pose ``(0, 0, 0, 1, 0, 0, 0)``."""
+    return qd.Vector([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], dt=qd.f32)
+
+
+@qd.func
+def func_tf_multiply(A, B):
+    """Compose two 7-vector poses ``A B = (rot(qA, pB) + pA, qA qB)``."""
+    qa = func_tf_quat(A)
+    p = func_quat_rotate(qa, func_tf_pos(B)) + func_tf_pos(A)
+    q = func_quat_mul(qa, func_tf_quat(B))
+    return func_tf_pose(p, q)
+
+
+@qd.func
+def func_tf_point(X, x):
+    """Transform point ``x`` by 7-vector pose ``X``: ``pX + rot(qX, x)``."""
+    return qd.cast(qd_transform_by_trans_quat_fast(x, func_tf_pos(X), func_tf_quat(X)), qd.f32)
+
+
+@qd.func
+def func_tf_point_inv(X, x):
+    """Transform point ``x`` by ``inverse(X)``: ``rot(qX^-1, x - pX)``."""
+    return func_quat_rotate_inv(func_tf_quat(X), x - func_tf_pos(X))

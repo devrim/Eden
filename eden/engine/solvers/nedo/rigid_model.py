@@ -26,8 +26,8 @@ REVOLUTE, PRISMATIC and SPHERICAL to REVOLUTE, PRISMATIC and BALL; a link with n
 Genesis re-expresses an aligned free root in its centre of mass and principal axes (``_align_free_roots``); the model
 undoes it, so that a body's frame is the frame the morph authored (spec 12.6).
 
-Numbers are computed in float64 and stored in float32, as the GPU arrays hold them. Quaternions are Newton's xyzw in
-every array here (``roll(wxyz, -1)``), and poses Newton transforms ``(px, py, pz, qx, qy, qz, qw)``.
+Numbers are computed in float64 and stored in float32, as the GPU arrays hold them. Quaternions are Eden's canonical
+wxyz in every array here, and poses are 7-vectors ``(px, py, pz, qw, qx, qy, qz)``.
 """
 
 import dataclasses
@@ -421,24 +421,13 @@ class StaticShapeSource:
 
 
 def _transform(pos, quat_wxyz) -> np.ndarray:
-    """A Newton transform ``(p, q_xyzw)`` from a position and a wxyz quaternion."""
-    return np.concatenate((_f64(pos), np.roll(_f64(quat_wxyz), -1)))
+    """A 7-vector pose ``(p, q_wxyz)`` from a position and a wxyz quaternion."""
+    return np.concatenate((_f64(pos), _f64(quat_wxyz)))
 
 
 def _is_identity_quat(quat, tol: float = 1e-9) -> bool:
     quat = _f64(quat)
     return abs(abs(quat[0]) - 1.0) <= tol and np.abs(quat[1:]).max() <= tol
-
-
-def _quat_z_to(normal: np.ndarray) -> np.ndarray:
-    """The shortest rotation (wxyz) taking +z onto the unit vector `normal`."""
-    cos = float(normal[2])
-    if cos > 1.0 - 1e-12:
-        return _IDENTITY_QUAT.copy()
-    if cos < -1.0 + 1e-12:
-        return np.array([0.0, 1.0, 0.0, 0.0])
-    quat = np.array([1.0 + cos, *np.cross((0.0, 0.0, 1.0), normal)])
-    return quat / np.linalg.norm(quat)
 
 
 def _shape_of_geom(owner: str, geom_type: int, data) -> tuple[int, np.ndarray, np.ndarray]:
@@ -465,7 +454,7 @@ def _shape_of_geom(owner: str, geom_type: int, data) -> tuple[int, np.ndarray, n
         scale = np.array([data[0], 0.5 * data[1], 0.0])
     else:
         scale = np.zeros(3)
-        rotation = _quat_z_to(data[:3] / np.linalg.norm(data[:3]))
+        rotation = gu.z_to_quat(data[:3] / np.linalg.norm(data[:3]))
     return _GEO_OF_GEOM[geom_type], scale, rotation
 
 
@@ -665,7 +654,7 @@ class _Builder:
         if joint_type == JOINT_FREE:
             dof_dim, axes = (3, 3), np.concatenate((np.eye(3), np.eye(3)))
             dof_values = [(0.0, 0.0, *unlimited, 0.0, 0.0, 0.0)] * 6
-            target_q = [0.0] * 6 + [1.0]
+            target_q = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
         elif joint_type == JOINT_BALL:
             if not _is_identity_quat(joint.init_qpos):
                 raise ValueError(
@@ -674,7 +663,7 @@ class _Builder:
                 )
             dof_dim, axes = (0, 3), np.eye(3)
             dof_values = [(0.0, 0.0, *unlimited, *limit_gains, 0.0)] * 3
-            target_q = [0.0, 0.0, 0.0, 1.0]
+            target_q = [1.0, 0.0, 0.0, 0.0]
         elif joint_type in (JOINT_REVOLUTE, JOINT_PRISMATIC):
             linear = joint_type == JOINT_PRISMATIC
             # The link authors the pose at the joint's reference coordinate (MJCF `ref`, Genesis' qpos0). A hinge

@@ -108,6 +108,18 @@ from genesis.utils.data import ENVS, Config, Data, DataKind, field
 
 from eden.engine.solvers.nedo.data import BODIES, JOINTS, NedoBodies, NedoBodiesInfo, NedoJointsInfo
 from eden.engine.solvers.nedo.optimizer import INITIALIZATIONS
+from eden.engine.solvers.nedo.rigid_geom import func_identity_tf
+from eden.engine.solvers.nedo.rigid_geom import func_quat_inverse as func_rb_quat_inverse
+from eden.engine.solvers.nedo.rigid_geom import func_quat_mul as func_rb_quat_mul
+from eden.engine.solvers.nedo.rigid_geom import func_quat_normalize as func_rb_quat_normalize
+from eden.engine.solvers.nedo.rigid_geom import func_quat_rotate as func_rb_quat_rotate
+from eden.engine.solvers.nedo.rigid_geom import func_quat_rotate_inv as func_rb_quat_rotate_inv
+from eden.engine.solvers.nedo.rigid_geom import func_quat_to_matrix as func_rb_quat_to_matrix
+from eden.engine.solvers.nedo.rigid_geom import func_tf_multiply as func_rb_tf_mul
+from eden.engine.solvers.nedo.rigid_geom import func_tf_point as func_rb_tf_point
+from eden.engine.solvers.nedo.rigid_geom import func_tf_pos as func_rb_pos
+from eden.engine.solvers.nedo.rigid_geom import func_tf_pose as func_rb_pose
+from eden.engine.solvers.nedo.rigid_geom import func_tf_quat as func_rb_quat
 from eden.engine.solvers.nedo.rigid_model import (
     JOINT_BALL,
     JOINT_DISTANCE,
@@ -198,8 +210,8 @@ class RigidForceTerms(Config):
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# Warp's vector, quaternion and transform operations, in Warp's operation order (``warp/native/{vec,quat,mat,
-# spatial}.h``). Quaternions are xyzw. Every float literal is wrapped in qd.f32: a bare literal takes Genesis'
+# Vector, quaternion and transform operations (quaternions are wxyz, backed by eden.engine.solvers.nedo.rigid_geom).
+# Every float literal is wrapped in qd.f32: a bare literal takes Genesis' precision, and at precision 64 it would
 # precision, and at precision 64 it would promote the arithmetic around it to float64.
 # ----------------------------------------------------------------------------------------------------------------
 
@@ -275,119 +287,19 @@ def func_rb_skew(v):
 
 
 @qd.func
-def func_rb_quat(pose):
-    """The rotation of a Newton transform, xyzw."""
-    return qd.Vector([pose[3], pose[4], pose[5], pose[6]], dt=qd.f32)
-
-
-@qd.func
-def func_rb_pos(pose):
-    """The translation of a Newton transform."""
-    return qd.Vector([pose[0], pose[1], pose[2]], dt=qd.f32)
-
-
-@qd.func
-def func_rb_pose(p, q):
-    """A Newton transform from a translation and an xyzw rotation."""
-    return qd.Vector([p[0], p[1], p[2], q[0], q[1], q[2], q[3]], dt=qd.f32)
-
-
-@qd.func
-def func_rb_quat_rotate(q, x):
-    """Warp's ``quat_rotate``."""
-    c = qd.f32(2.0) * q[3] * q[3] - qd.f32(1.0)
-    d = qd.f32(2.0) * (q[0] * x[0] + q[1] * x[1] + q[2] * x[2])
-    return qd.Vector(
-        [
-            x[0] * c + q[0] * d + (q[1] * x[2] - q[2] * x[1]) * q[3] * qd.f32(2.0),
-            x[1] * c + q[1] * d + (q[2] * x[0] - q[0] * x[2]) * q[3] * qd.f32(2.0),
-            x[2] * c + q[2] * d + (q[0] * x[1] - q[1] * x[0]) * q[3] * qd.f32(2.0),
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_rb_quat_rotate_inv(q, x):
-    """Warp's ``quat_rotate_inv``."""
-    c = qd.f32(2.0) * q[3] * q[3] - qd.f32(1.0)
-    d = qd.f32(2.0) * (q[0] * x[0] + q[1] * x[1] + q[2] * x[2])
-    return qd.Vector(
-        [
-            x[0] * c + q[0] * d - (q[1] * x[2] - q[2] * x[1]) * q[3] * qd.f32(2.0),
-            x[1] * c + q[1] * d - (q[2] * x[0] - q[0] * x[2]) * q[3] * qd.f32(2.0),
-            x[2] * c + q[2] * d - (q[0] * x[1] - q[1] * x[0]) * q[3] * qd.f32(2.0),
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_rb_quat_mul(a, b):
-    """Warp's quaternion product ``a b``."""
-    return qd.Vector(
-        [
-            a[3] * b[0] + b[3] * a[0] + a[1] * b[2] - b[1] * a[2],
-            a[3] * b[1] + b[3] * a[1] + a[2] * b[0] - b[2] * a[0],
-            a[3] * b[2] + b[3] * a[2] + a[0] * b[1] - b[0] * a[1],
-            a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-        ],
-        dt=qd.f32,
-    )
-
-
-@qd.func
-def func_rb_quat_inverse(q):
-    return qd.Vector([-q[0], -q[1], -q[2], q[3]], dt=qd.f32)
-
-
-@qd.func
 def func_rb_quat_dot(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
 
 
 @qd.func
-def func_rb_quat_normalize(q):
-    """Warp's quaternion ``normalize``: ``q * (1 / |q|)``, the identity for a zero quaternion."""
-    length = qd.sqrt(func_rb_quat_dot(q, q))
-    out = qd.Vector([0.0, 0.0, 0.0, 1.0], dt=qd.f32)
-    if length > 0.0:
-        inv_length = qd.f32(1.0) / length
-        out = q * inv_length
-    return out
-
-
-@qd.func
 def func_rb_axis_angle(q):
-    """Warp's ``quat_to_axis_angle``: the unit axis (negated for ``w < 0``) and ``2 atan2(|v|, |w|)``."""
-    v = qd.Vector([q[0], q[1], q[2]], dt=qd.f32)
+    """Axis-angle of a wxyz quaternion: the unit axis (negated for ``w < 0``) and ``2 atan2(|v|, |w|)``."""
+    v = qd.Vector([q[1], q[2], q[3]], dt=qd.f32)
     axis = func_rb_normalize(v)
-    if q[3] < 0.0:
+    if q[0] < qd.f32(0.0):
         axis = -axis
-    angle = qd.f32(2.0) * qd.atan2(func_rb_length(v), qd.abs(q[3]))
+    angle = qd.f32(2.0) * qd.atan2(func_rb_length(v), qd.abs(q[0]))
     return axis, angle
-
-
-@qd.func
-def func_rb_tf_mul(a, b):
-    """Warp's ``transform_multiply``: ``(R_a p_b + p_a, q_a q_b)``."""
-    qa = func_rb_quat(a)
-    return func_rb_pose(func_rb_quat_rotate(qa, func_rb_pos(b)) + func_rb_pos(a), func_rb_quat_mul(qa, func_rb_quat(b)))
-
-
-@qd.func
-def func_rb_tf_point(pose, x):
-    """Warp's ``transform_point``: ``p + R x``."""
-    return func_rb_pos(pose) + func_rb_quat_rotate(func_rb_quat(pose), x)
-
-
-@qd.func
-def func_rb_quat_to_matrix(q):
-    """Warp's ``quat_to_matrix``: the rotated unit vectors as columns."""
-    c0 = func_rb_quat_rotate(q, qd.Vector([1.0, 0.0, 0.0], dt=qd.f32))
-    c1 = func_rb_quat_rotate(q, qd.Vector([0.0, 1.0, 0.0], dt=qd.f32))
-    c2 = func_rb_quat_rotate(q, qd.Vector([0.0, 0.0, 1.0], dt=qd.f32))
-    return qd.Matrix([[c0[0], c1[0], c2[0]], [c0[1], c1[1], c2[1]], [c0[2], c1[2], c2[2]]], dt=qd.f32)
 
 
 @qd.func
@@ -412,7 +324,7 @@ def func_rb_kappa(q_wp, q_wc, q_wp_rest, q_wc_rest):
     q_rel = func_rb_quat_mul(func_rb_quat_inverse(q_wp), q_wc)
     q_rel_rest = func_rb_quat_mul(func_rb_quat_inverse(q_wp_rest), q_wc_rest)
     q_align = func_rb_quat_mul(q_rel, func_rb_quat_inverse(q_rel_rest))
-    if q_align[3] < 0.0:
+    if q_align[0] < qd.f32(0.0):
         q_align = -q_align
     axis, angle = func_rb_axis_angle(q_align)
     return axis * angle, q_align
@@ -458,7 +370,7 @@ def func_rb_integrate(pose, vel, wrench, com, inertia, inv_mass, inv_inertia, gr
     wb = func_rb_quat_rotate_inv(r0, w0)
     tb = func_rb_quat_rotate_inv(r0, t0) - func_rb_cross(wb, func_rb_mat_vec(inertia, wb))
     w1 = func_rb_quat_rotate(r0, wb + func_rb_mat_vec(inv_inertia, tb) * dt)
-    w1_quat = qd.Vector([w1[0], w1[1], w1[2], 0.0], dt=qd.f32)
+    w1_quat = qd.Vector([qd.f32(0.0), w1[0], w1[1], w1[2]], dt=qd.f32)
     r1 = func_rb_quat_normalize(r0 + func_rb_quat_mul(w1_quat, r0) * qd.f32(0.5) * dt)
     w1 = w1 * (qd.f32(1.0) - qd.f32(0.0) * dt)
 
@@ -622,7 +534,7 @@ def func_rb_joint_wrenches(
 
     if joints.enabled[j] != 0 and evaluate:
         inv_dt = qd.f32(1.0) / dt
-        identity = qd.Vector([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], dt=qd.f32)
+        identity = func_identity_tf()
         x_pj = joints.X_p[j]
         x_cj = joints.X_c[j]
         parent_pose = identity
@@ -780,7 +692,7 @@ def func_rb_inertia_wrench(i_body, i_b, dt, bodies: NedoBodies, bodies_info: Ned
     com_star = func_rb_pos(target) + func_rb_quat_rotate(rot_star, com_local)
     force = (com_star - com) * (bodies_info.mass[i_body] * inv_dt2)
     q_delta = func_rb_quat_mul(func_rb_quat_inverse(rot), rot_star)
-    if q_delta[3] < 0.0:
+    if q_delta[0] < qd.f32(0.0):
         q_delta = -q_delta
     axis, angle = func_rb_axis_angle(q_delta)
     tau_body = func_rb_mat_vec(bodies_info.inertia[i_body], axis * angle * inv_dt2)

@@ -20,6 +20,7 @@ from eden.engine.solvers.nedo.rigid_forces import (
     func_nedo_rigid_forces,
     func_nedo_rigid_start,
 )
+from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
 from tests.engine.solvers.nedo.test_rigid_forces import (
     RIGID_SCENES,
     _batch_run,
@@ -108,13 +109,18 @@ def test_graph_kernels_equal_their_plain_loops(scene):
                 (bodies.adaptive_scale, "init/body_adaptive_scale"),
                 (bodies.joint_target_q, "pre/joint_target_q"),
             ):
-                array.from_numpy(per_env(run[prefix + key].numpy(), 2))
+                v = (
+                    xyzw_to_wxyz_pose(run[prefix + key])
+                    if key in ("init/body_q_in", "init/body_q_prev_in")
+                    else run[prefix + key].numpy()
+                )
+                array.from_numpy(per_env(v, 2))
             if mode == "graph":
                 rigid.start(bodies, info, joints, step, gravity)
             else:
                 initialization = INITIALIZATIONS[rigid.initialization]
                 _plain_start(rigid.sizes, initialization, step, gravity, bodies, info, joints)
-            bodies.q.from_numpy(per_env(run[prefix + "it00/forces/body_q"].numpy(), 2))
+            bodies.q.from_numpy(per_env(xyzw_to_wxyz_pose(run[prefix + "it00/forces/body_q"]), 2))
             if mode == "graph":
                 rigid.evaluate(bodies, info, joints, step)
             else:
