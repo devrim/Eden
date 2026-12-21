@@ -1581,6 +1581,56 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#persistent-flow-maps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Persistent flow maps
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Persistent flow maps">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#material-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Material history
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#flow-map-accuracy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Flow-map accuracy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#coupled-results-on-babel" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coupled results on Babel
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -5208,6 +5258,56 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#persistent-flow-maps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Persistent flow maps
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Persistent flow maps">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#material-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Material history
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#flow-map-accuracy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Flow-map accuracy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#coupled-results-on-babel" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coupled results on Babel
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -5627,6 +5727,93 @@ moving paper edge.</p>
 </table>
 <p>The airplane reached 52.5° peak pitch against STRING’s 53°. Triangle sampling reduced the absolute glide-ratio error by 93% relative to the vertex control.</p>
 <p>Triangle sampling cut the square release error by 76%. Both cards were transient at 0.5 s and fluttered by 0.8 s with triangle sampling. The square still did not tumble. The wide card’s initial acceleration improved slightly while its pitch moved farther from the reference. Both landing runs used the same 20 mm spacing. Triangle sampling gave 0.113 mm minimum clearance but landed 61 ms early. Eden detects the first force and STRING reports the first contact pair.</p>
+<h2 id="persistent-flow-maps">Persistent flow maps<a class="headerlink" href="#persistent-flow-maps" title="Permanent link">&para;</a></h2>
+<p>Run the four cases with the same triangle constraints and grid spacings
+as the particle comparison. This option is independent of the moving outer patch.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>examples/recipes/physics/aero_benchmarks.py<span class="w"> </span>--case<span class="w"> </span>all<span class="w"> </span>--transport<span class="w"> </span>flowmap<span class="w"> </span>--sampling<span class="w"> </span>centroid<span class="w"> </span>--video
+</span></code></pre></div>
+<h3 id="material-history">Material history<a class="headerlink" href="#material-history" title="Permanent link">&para;</a></h3>
+<p><code>AeroOptions(transport="flowmap")</code> tracks the forward displacement of
+each staggered seed and its carried momentum. A midpoint trace uses the
+current velocity at the particle location. The difference between the
+accepted grid velocity and the previous deposit contains the pressure,
+viscous, actuator and shell corrections. Sampling that difference at
+the particle updates its reference momentum. The solver averages the
+mapped deposit and a fresh particle deposit to limit distortion and
+fill gaps. The map restarts after <code>map_steps</code> CFL substeps (default 3,
+range 2–4). This bounds displacements within the interpolation halo.</p>
+<p>The predicted maps remain separate from accepted history until the
+coupling solve succeeds. Direct users of <code>MACGrid</code> should call
+<code>grid.commit(grid.advance(dt))</code> to advance both velocity and history.
+Mochi checkpoints include displacement, reference momentum, the last
+deposit and the clock for each environment. A moving window shifts
+the histories with their reference lattice and clears newly exposed cells.</p>
+<h3 id="flow-map-accuracy">Flow-map accuracy<a class="headerlink" href="#flow-map-accuracy" title="Permanent link">&para;</a></h3>
+<p>On Babel, the same translating vortex with three-step maps gave 1.006%
+relative velocity error and 100.009% energy retention after 32 steps.
+At 512 steps it retained 99.74% of the energy but had 14.33% velocity
+error, above the remeshed particles' 4.43%. Energy alone misses this
+drift. In a local CUDA sensitivity check, rebasing every two steps
+reduced the 512-step error to 7.46%. Four steps gave 14.03% error and
+103.04% energy retention. The coupled comparisons keep the default
+three-step window throughout.</p>
+<h3 id="coupled-results-on-babel">Coupled results on Babel<a class="headerlink" href="#coupled-results-on-babel" title="Permanent link">&para;</a></h3>
+<p>Each configuration uses triangle sampling and FP64 with the original
+interface and strong coupling tolerances.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th style="text-align: right;">#109 particles</th>
+<th style="text-align: right;">Uniform flow maps</th>
+<th style="text-align: right;">STRING</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Airplane glide ratio</td>
+<td style="text-align: right;">0.862</td>
+<td style="text-align: right;">0.870</td>
+<td style="text-align: right;">0.809</td>
+</tr>
+<tr>
+<td>Airplane peak pitch</td>
+<td style="text-align: right;">52.5°</td>
+<td style="text-align: right;">52.3°</td>
+<td style="text-align: right;">53°</td>
+</tr>
+<tr>
+<td>Square release ratio</td>
+<td style="text-align: right;">0.8792</td>
+<td style="text-align: right;">0.8792</td>
+<td style="text-align: right;">0.8827</td>
+</tr>
+<tr>
+<td>Square pitch at 0.5 s</td>
+<td style="text-align: right;">−19.9°</td>
+<td style="text-align: right;">−21.1°</td>
+<td style="text-align: right;">+276°</td>
+</tr>
+<tr>
+<td>Wide release ratio</td>
+<td style="text-align: right;">0.8671</td>
+<td style="text-align: right;">0.8671</td>
+<td style="text-align: right;">0.8388</td>
+</tr>
+<tr>
+<td>Wide pitch at 0.5 s</td>
+<td style="text-align: right;">−10.3°</td>
+<td style="text-align: right;">−10.3°</td>
+<td style="text-align: right;">+17.4°</td>
+</tr>
+<tr>
+<td>Landing time</td>
+<td style="text-align: right;">0.5025 s</td>
+<td style="text-align: right;">0.5075 s</td>
+<td style="text-align: right;">0.56372 s</td>
+</tr>
+</tbody>
+</table>
 
 
 
