@@ -44,6 +44,7 @@ import numpy as np
 import quadrants as qd
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
 from genesis.utils.geom import qd_inv_quat, qd_transform_by_quat_fast, qd_transform_by_trans_quat_fast
+from genesis.utils.sdf import func_box_sdf_and_grad
 
 from eden.engine.solvers.nedo.data import (
     BODIES,
@@ -65,7 +66,6 @@ from eden.engine.solvers.nedo.options import NedoColliderContact
 from eden.engine.solvers.nedo.rigid_geom import (
     func_cross,
     func_length,
-    func_normalize,
     func_quat_rotate,
     func_tf_multiply,
     func_tf_point,
@@ -236,25 +236,8 @@ def func_sdf_sphere(p, radius):
 
 @qd.func
 def func_sdf_box(p, hx, hy, hz):
-    qx = qd.abs(p[0]) - hx
-    qy = qd.abs(p[1]) - hy
-    qz = qd.abs(p[2]) - hz
-    zero = qd.f32(0.0)
-    e = qd.Vector([qd.max(qx, zero), qd.max(qy, zero), qd.max(qz, zero)], dt=qd.f32)
-    d = func_length(e) + qd.min(qd.max(qx, qd.max(qy, qz)), zero)
-    n = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
-    if qx > zero or qy > zero or qz > zero:
-        clamped = qd.Vector(
-            [qd.math.clamp(p[0], -hx, hx), qd.math.clamp(p[1], -hy, hy), qd.math.clamp(p[2], -hz, hz)], dt=qd.f32
-        )
-        n = func_normalize(p - clamped)
-    elif (qx > qy and qx > qz) or (qx == zero and (qy < zero or qz < zero)):
-        n = qd.Vector([func_sign(p[0]), 0.0, 0.0], dt=qd.f32)
-    elif (qy > qx and qy > qz) or (qy == zero and (qx < zero or qz < zero)):
-        n = qd.Vector([0.0, func_sign(p[1]), 0.0], dt=qd.f32)
-    else:
-        n = qd.Vector([0.0, 0.0, func_sign(p[2])], dt=qd.f32)
-    return d, n
+    d, n = func_box_sdf_and_grad(p, qd.Vector([hx, hy, hz], dt=qd.f32), qd.f32(0.0), True)
+    return qd.cast(d, qd.f32), qd.cast(n, qd.f32)
 
 
 @qd.func
