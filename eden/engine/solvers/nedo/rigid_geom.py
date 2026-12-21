@@ -10,6 +10,7 @@ from genesis.utils.geom import (
     qd_inv_quat,
     qd_quat_mul,
     qd_quat_to_R,
+    qd_quat_to_rotvec,
     qd_rotvec_to_quat,
     qd_transform_by_quat_fast,
     qd_transform_by_trans_quat_fast,
@@ -101,6 +102,12 @@ def func_quat_to_matrix(q):
 def func_rotvec_to_quat(rotvec):
     """Unit wxyz quaternion for rotation vector ``rotvec``."""
     return qd.cast(qd_rotvec_to_quat(rotvec), qd.f32)
+
+
+@qd.func
+def func_quat_to_rotvec(q):
+    """Rotation vector ``axis * angle`` of wxyz quaternion ``q`` (shortest arc, Taylor series near identity)."""
+    return qd.cast(qd_quat_to_rotvec(q), qd.f32)
 
 
 @qd.func

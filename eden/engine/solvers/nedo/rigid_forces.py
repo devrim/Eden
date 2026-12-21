@@ -111,7 +111,6 @@ from eden.engine.solvers.nedo.optimizer import INITIALIZATIONS
 from eden.engine.solvers.nedo.rigid_geom import func_cross as func_rb_cross
 from eden.engine.solvers.nedo.rigid_geom import func_dot as func_rb_dot
 from eden.engine.solvers.nedo.rigid_geom import func_identity_tf
-from eden.engine.solvers.nedo.rigid_geom import func_length as func_rb_length
 from eden.engine.solvers.nedo.rigid_geom import func_normalize as func_rb_normalize
 from eden.engine.solvers.nedo.rigid_geom import func_quat_inverse as func_rb_quat_inverse
 from eden.engine.solvers.nedo.rigid_geom import func_quat_mul as func_rb_quat_mul
@@ -119,6 +118,7 @@ from eden.engine.solvers.nedo.rigid_geom import func_quat_normalize as func_rb_q
 from eden.engine.solvers.nedo.rigid_geom import func_quat_rotate as func_rb_quat_rotate
 from eden.engine.solvers.nedo.rigid_geom import func_quat_rotate_inv as func_rb_quat_rotate_inv
 from eden.engine.solvers.nedo.rigid_geom import func_quat_to_matrix as func_rb_quat_to_matrix
+from eden.engine.solvers.nedo.rigid_geom import func_quat_to_rotvec as func_rb_quat_to_rotvec
 from eden.engine.solvers.nedo.rigid_geom import func_tf_multiply as func_rb_tf_mul
 from eden.engine.solvers.nedo.rigid_geom import func_tf_point as func_rb_tf_point
 from eden.engine.solvers.nedo.rigid_geom import func_tf_pos as func_rb_pos
@@ -262,17 +262,6 @@ def func_rb_identity_minus_outer(a):
 
 
 @qd.func
-def func_rb_axis_angle(q):
-    """Axis-angle of a wxyz quaternion: the unit axis (negated for ``w < 0``) and ``2 atan2(|v|, |w|)``."""
-    v = qd.Vector([q[1], q[2], q[3]], dt=qd.f32)
-    axis = func_rb_normalize(v)
-    if q[0] < qd.f32(0.0):
-        axis = -axis
-    angle = qd.f32(2.0) * qd.atan2(func_rb_length(v), qd.abs(q[0]))
-    return axis, angle
-
-
-@qd.func
 def func_rb_quat_velocity(q_now, q_prev, dt):
     """Newton's ``quat_velocity`` (``NW/math/spatial.py:179-207``): the angular velocity [rad/s] of the normalized
     shortest arc from ``q_prev`` to ``q_now`` over ``dt``, world frame.
@@ -282,8 +271,7 @@ def func_rb_quat_velocity(q_now, q_prev, dt):
     if q1.dot(q0) < qd.f32(0.0):
         q0 = -q0
     dq = func_rb_quat_normalize(func_rb_quat_mul(q1, func_rb_quat_inverse(q0)))
-    axis, angle = func_rb_axis_angle(dq)
-    return axis * (angle / dt)
+    return func_rb_quat_to_rotvec(dq) / dt
 
 
 @qd.func
@@ -296,8 +284,7 @@ def func_rb_kappa(q_wp, q_wc, q_wp_rest, q_wc_rest):
     q_align = func_rb_quat_mul(q_rel, func_rb_quat_inverse(q_rel_rest))
     if q_align[0] < qd.f32(0.0):
         q_align = -q_align
-    axis, angle = func_rb_axis_angle(q_align)
-    return axis * angle, q_align
+    return func_rb_quat_to_rotvec(q_align), q_align
 
 
 @qd.func
@@ -664,8 +651,7 @@ def func_rb_inertia_wrench(i_body, i_b, dt, bodies: NedoBodies, bodies_info: Ned
     q_delta = func_rb_quat_mul(func_rb_quat_inverse(rot), rot_star)
     if q_delta[0] < qd.f32(0.0):
         q_delta = -q_delta
-    axis, angle = func_rb_axis_angle(q_delta)
-    tau_body = func_rb_mat_vec(bodies_info.inertia[i_body], axis * angle * inv_dt2)
+    tau_body = func_rb_mat_vec(bodies_info.inertia[i_body], func_rb_quat_to_rotvec(q_delta) * inv_dt2)
     return force, func_rb_quat_rotate(rot, tau_body)
 
 
