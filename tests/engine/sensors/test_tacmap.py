@@ -617,6 +617,159 @@ def test_blur_deform_map_validates_inputs_and_missing_files_raise():
         Tacmap(points_path="/nonexistent/p.npy", normals_path="/nonexistent/n.npy").load_map()
 
 
+def test_env_last_gpu_layout_matches_env_first_and_resets():
+    """The coalesced env-last GPU depth layout matches CPU env-first bit-for-bit and supports partial reset."""
+    pts, nrm = _flat_pad_grid(h=8, w=8, half_extent=0.01, z=0.0, normal=(0.0, 0.0, 1.0))
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=3, sim_dt=0.01, decimation=1),
+            scene_options=SceneOptions(
+                slab=BoxOptions(
+                    size=(0.1, 0.1, 0.02),
+                    default_root_pos=(0.0, 0.0, 0.508),
+                    fixed=True,
+                    batch_fixed_verts=True,
+                ),
+            ),
+            sensors_options=SensorsOptions(
+                pad=SensorOptions(sensor=Tacmap(points=pts, normals=nrm, pos_offset=(0.0, 0.0, 0.500), blur=True)),
+            ),
+        )
+    )
+    try:
+        env.entities["slab"].set_pos(
+            torch.tensor([[0.0, 0.0, 0.600], [0.0, 0.0, 0.508], [0.0, 0.0, 0.507]], device=env.device)
+        )
+        env.step()
+        d_env_first = env.sensors["pad"].sensor.read_depth()
+        q_env_first = env.sensors["pad"].read()
+
+        arr = env.sensors["pad"].sensor._array
+        arr._is_env_first = False
+        arr._depth_raw = torch.zeros((arr._depth_buf.shape[1], arr.n_envs_), dtype=gs.tc_float, device=gs.device)
+        arr._depth_buf = arr._depth_raw.transpose(0, 1)
+        env.step()
+
+        torch.testing.assert_close(env.sensors["pad"].sensor.read_depth(), d_env_first)
+        assert torch.equal(env.sensors["pad"].read(), q_env_first)
+
+        # Partial reset through the transposed view zeroes only env 1.
+        arr.reset(envs_idx=[1])
+        d_after_reset = env.sensors["pad"].sensor.read_depth()
+        assert float(d_after_reset[1].max()) == 0.0
+        torch.testing.assert_close(d_after_reset[2], d_env_first[2])
+    finally:
+        env.destroy()
+
+
+def test_link_specific_filter_link_names_on_articulated_entity():
+    """filter_link_names=['entity/link'] masks only the named link while keeping sibling links sensed."""
+    pts, nrm = _flat_pad_grid(h=8, w=8, half_extent=0.002, z=0.0, normal=(0.0, 0.0, -1.0))
+    hand_opt = SharpaWave_R.with_elastomer_links(is_fixed_base=True, default_root_pos=(0.0, 0.0, 0.25))
+
+    # Build once to read the index elastomer dome apex (which extends above `right_index_DP`), then place two static
+    # pads inside that tip with normal=-Z (inward ray +Z exits only `right_index_elastomer`, missing `right_index_DP`):
+    # one filtering `hand/right_index_elastomer`, one filtering a different finger (`hand/right_thumb_elastomer`).
+    probe = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=1, sim_dt=0.01, decimation=1),
+            scene_options=SceneOptions(hand=hand_opt),
+        )
+    )
+    try:
+        el_aabb = probe.entities["hand"].get_link("right_index_elastomer").geoms[0].get_AABB()[0].cpu().numpy()
+        center_xy = 0.5 * (el_aabb[0, :2] + el_aabb[1, :2])
+        pad_pos = (float(center_xy[0]), float(center_xy[1]), float(el_aabb[1, 2]) - 0.0004)
+    finally:
+        probe.destroy()
+
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=1, sim_dt=0.01, decimation=1),
+            scene_options=SceneOptions(hand=hand_opt),
+            sensors_options=SensorsOptions(
+                filter_index=SensorOptions(
+                    sensor=Tacmap(points=pts, normals=nrm, pos_offset=pad_pos, blur=False),
+                    filter_link_names=["hand/right_index_elastomer"],
+                ),
+                filter_thumb=SensorOptions(
+                    sensor=Tacmap(points=pts, normals=nrm, pos_offset=pad_pos, blur=False),
+                    filter_link_names=["hand/right_thumb_elastomer"],
+                ),
+            ),
+        )
+    )
+    try:
+        env.step()
+        assert float(env.sensors["filter_index"].sensor.read_depth().max()) == 0.0
+        assert float(env.sensors["filter_thumb"].sensor.read_depth().max()) > 0.0
+    finally:
+        env.destroy()
+
+
+def test_depth_noise_is_deterministic_under_rng_state():
+    """Noisy Tacmap readings depend deterministically on (_rng_seed, _rng_step) rather than global torch RNG."""
+    pts, nrm = _flat_pad_grid(h=8, w=8, half_extent=0.01, z=0.0, normal=(0.0, 0.0, 1.0))
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=2, sim_dt=0.01, decimation=1),
+            scene_options=SceneOptions(
+                slab=BoxOptions(size=(0.1, 0.1, 0.02), default_root_pos=(0.0, 0.0, 0.508), fixed=True),
+            ),
+            sensors_options=SensorsOptions(
+                pad=SensorOptions(
+                    sensor=Tacmap(points=pts, normals=nrm, pos_offset=(0.0, 0.0, 0.500), blur=False, depth_noise=5e-4),
+                ),
+            ),
+        )
+    )
+    try:
+        env.step()
+        arr = env.sensors["pad"].sensor._array
+        saved_step = arr._rng_step
+        first = env.sensors["pad"].read().clone()
+
+        # Replaying the same (_rng_seed, _rng_step) via env.step() after perturbing global torch RNG reproduces the
+        # exact noisy reading (SensorArray.step() increments _rng_step before _update_cache()).
+        torch.manual_seed(9999)
+        _ = torch.randn(128)
+        arr._rng_step = saved_step - 1
+        env.step()
+        replayed = env.sensors["pad"].read().clone()
+        assert torch.equal(first, replayed)
+
+        # Advancing to the next step produces a different noisy draw.
+        env.step()
+        next_step = env.sensors["pad"].read().clone()
+        assert not torch.equal(first, next_step)
+    finally:
+        env.destroy()
+
+
+def test_unbatched_scene_and_destroy_releases_buffers():
+    """Unbatched (n_envs=0) Genesis scenes return 2-D (H, W) tensors and destroy() clears array buffers."""
+    pts, nrm = _flat_pad_grid(h=6, w=8, half_extent=0.01, z=0.0, normal=(0.0, 0.0, 1.0))
+    scene = gs.Scene(show_viewer=False)
+    scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.02), pos=(0.0, 0.0, 0.508), fixed=True))
+    sensor = scene.add_sensor(
+        None, Tacmap(points=pts, normals=nrm, pos_offset=(0.0, 0.0, 0.500), blur=False, draw_debug=True)
+    )
+    scene.build(n_envs=0)
+    try:
+        scene.step()
+        assert sensor.read().shape == (6, 8)
+        assert sensor.read_depth().shape == (6, 8)
+        assert float(sensor.read_depth().max()) == pytest.approx(0.002, abs=1e-4)
+        markers = sensor._array._update_markers((), None)
+        assert len(markers) == 1
+        assert markers[0].pos.shape == (1, 1, 3)
+        arr = sensor._array
+    finally:
+        scene.destroy()
+    assert arr._depth_buf.numel() == 0
+    assert arr._entries == []
+
+
 def test_sharpa_tacmap_sensors_validates_arguments():
     with pytest.raises(ValueError, match="preset"):
         sharpa_tacmap_sensors(preset="4F")

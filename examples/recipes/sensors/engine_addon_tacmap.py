@@ -134,20 +134,24 @@ def main() -> None:
     en.init(backend=gs.gpu if args.gpu else gs.cpu)
     steps = 5 if en.is_smoke() else args.steps
 
+    hand = None
+    q0 = None
     if args.map_dir is not None:
         env = build_sharpa_env(args.map_dir, show_viewer=args.vis)
         sensor_name = "tacmap_index"
-        el_link = env.entities["hand"].get_link("right_index_elastomer")
-        el_pos = el_link.get_pos()[0].cpu().numpy()
-        el_rot = quat_to_R(el_link.get_quat()[0]).cpu().numpy()
+        hand = env.entities["hand"]
+        q0 = hand.get_dofs_pos().clone()
+        s_pos = env.sensors[sensor_name].get_pos()[0].cpu().numpy()
+        s_rot = quat_to_R(env.sensors[sensor_name].get_quat()[0]).cpu().numpy()
         pts_m, nrm_u, valid = env.sensors[sensor_name].sensor.options.load_map()
         valid_pts = pts_m[valid]
-        normal_local = nrm_u[valid].mean(axis=0)
+        valid_nrm = nrm_u[valid]
+        normal_local = valid_nrm.mean(axis=0)
         normal_local /= np.linalg.norm(normal_local)
-        # Anchor the sweep at the dome apex (farthest surface point along the outward normal) so step 0 starts clear.
+        # Anchor the sweep at the dome apex in the sensor's solver frame so step 0 starts clear.
         apex_idx = int(np.argmax(valid_pts @ normal_local))
-        surface_origin = el_pos + el_rot @ valid_pts[apex_idx]
-        surface_normal = el_rot @ normal_local
+        surface_origin = s_pos + s_rot @ valid_pts[apex_idx]
+        surface_normal = s_rot @ normal_local
     else:
         env = build_flat_pad_env(show_viewer=args.vis)
         sensor_name = "pad"
@@ -158,8 +162,10 @@ def main() -> None:
     peak_map = None
     peak_level = -1
 
-    # Sweep indenter from +3 mm clearance down to 3 mm penetration and back out.
+    # Sweep indenter from +1 mm clearance down to 3 mm penetration and back out.
     for step in range(steps):
+        if hand is not None and q0 is not None:
+            hand.set_dofs_pos(q0)
         phase = step / max(steps - 1, 1)
         penetration = 0.003 * np.sin(np.pi * phase) - 0.001 * (1.0 - np.sin(np.pi * phase))
         center = surface_origin + (INDENTER_RADIUS - penetration) * surface_normal

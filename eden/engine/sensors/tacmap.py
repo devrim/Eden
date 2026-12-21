@@ -847,6 +847,7 @@ class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorAr
                 setattr(self, attr, torch.empty((0,), device=gs.device))
         if hasattr(self, "_entries"):
             self._entries.clear()
+        _GAUSSIAN_KERNEL_CACHE.clear()
         super().destroy()
 
     def _update_cache(self) -> None:
@@ -910,8 +911,13 @@ class TacmapSensorArray(ContactFilterArrayMixin, RigidSensorArrayMixin, SensorAr
 
             if has_noise:
                 entry = self._entries[i_start]
-                noisy = depth_grp + torch.randn_like(depth_grp) * entry.depth_noise
-                noisy = noisy.clamp(min=0.0) * entry.valid_mask.view(1, 1, h, w)
+                gen = torch.Generator(device=depth_grp.device)
+                gen.manual_seed((self._rng_seed * 1000003 + self._rng_step * 65537 + i_start) & 0x7FFFFFFF)
+                noise = (
+                    torch.randn(depth_grp.shape, dtype=depth_grp.dtype, device=depth_grp.device, generator=gen)
+                    * entry.depth_noise
+                )
+                noisy = (depth_grp + noise).clamp(min=0.0) * entry.valid_mask.view(1, 1, h, w)
                 meas_u8 = deform_quantize(noisy)
                 if do_blur:
                     meas_u8 = blur_deform_map(meas_u8, kernel_size=ks, sigma=sigma)
