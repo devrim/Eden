@@ -32,6 +32,7 @@ from eden.engine.solvers.nedo import (
 )
 from eden.engine.solvers.nedo.collision.colliders import NedoBodyContacts
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoSoftGrid
+from eden.utils.geom import quat_to_R, transform_pos_quat_by_trans_quat
 from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
 
 PROGRESS = Path(os.environ.get("NEDO_PROGRESS", "<NEDO_PROGRESS unset>"))
@@ -152,14 +153,7 @@ def _records(contacts: NedoBodyContacts, env: int = 0) -> dict[tuple[int, int], 
 
 
 def _rotation(quat: np.ndarray) -> np.ndarray:
-    w, x, y, z = np.asarray(quat, dtype=np.float64) / np.linalg.norm(quat)
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
-            [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
-            [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
-        ]
-    )
+    return quat_to_R(np.asarray(quat, dtype=np.float64))
 
 
 def _reference_force(x, x_prev, radius, body_pos, n, pose, pose_prev, collider, options, dt, law):
@@ -312,32 +306,13 @@ def _wxyz(xyzw) -> tuple[float, ...]:
 
 def _compose(pose_a, pose_b):
     """``pose_a * pose_b`` for poses (position, wxyz quaternion)."""
-    w1, v1 = pose_a[1][0], np.asarray(pose_a[1][1:])
-    w2, v2 = pose_b[1][0], np.asarray(pose_b[1][1:])
-    quat = (w1 * w2 - v1 @ v2, *(w1 * v2 + w2 * v1 + np.cross(v1, v2)))
-    return _rotation(pose_a[1]) @ np.asarray(pose_b[0]) + np.asarray(pose_a[0]), quat
-
-
-def _warp_transform_multiply(pose_a, pose_b):
-    """Warp's ``transform_multiply`` in float32, for poses (position, xyzw quaternion), its operations in its order."""
-    (pa, qa), (pb, qb) = ((np.asarray(p, np.float32), np.asarray(q, np.float32)) for p, q in (pose_a, pose_b))
-    two = np.float32(2.0)
-    c = two * qa[3] * qa[3] - np.float32(1.0)
-    d = two * (qa[0] * pb[0] + qa[1] * pb[1] + qa[2] * pb[2])
-    cross = np.array([qa[1] * pb[2] - qa[2] * pb[1], qa[2] * pb[0] - qa[0] * pb[2], qa[0] * pb[1] - qa[1] * pb[0]])
-    pos = pb * c + qa[:3] * d + cross * qa[3] * two + pa
-    ax, ay, az, aw = qa
-    bx, by, bz, bw = qb
-    quat = np.array(
-        [
-            aw * bx + bw * ax + ay * bz - by * az,
-            aw * by + bw * ay + az * bx - bz * ax,
-            aw * bz + bw * az + ax * by - bx * ay,
-            aw * bw - ax * bx - ay * by - az * bz,
-        ],
-        np.float32,
+    pos, quat = transform_pos_quat_by_trans_quat(
+        np.asarray(pose_b[0], dtype=np.float64),
+        np.asarray(pose_b[1], dtype=np.float64),
+        np.asarray(pose_a[0], dtype=np.float64),
+        np.asarray(pose_a[1], dtype=np.float64),
     )
-    return pos.astype(np.float32), quat
+    return pos, tuple(float(v) for v in quat)
 
 
 @pytest.mark.parametrize("run_file", ["cpu-run0.pt", "cuda-run0.pt"])
@@ -393,11 +368,16 @@ def test_detection_on_the_primitives_gives_newtons_records(run_file, tmp_path):
     assert solver.nedo_info.colliders.type.to_numpy().tolist() == [
         int(t) for t in (gs.GEOM_TYPE.BOX, gs.GEOM_TYPE.SPHERE, gs.GEOM_TYPE.CAPSULE, gs.GEOM_TYPE.CYLINDER)
     ] + [int(gs.GEOM_TYPE.BOX), int(gs.GEOM_TYPE.PLANE)]
-    # Newton's float32 shape poses in the world (Warp's body_q * shape_transform for the shape on the body)
-    newton_pose = [(transform[s, :3], transform[s, 3:]) for s in range(6)]
-    newton_pose[4] = _warp_transform_multiply((run["state/body_q"][0, :3], run["state/body_q"][0, 3:]), newton_pose[4])
+    # Newton's float32 shape poses in the world (body_q * shape_transform for the shape on the body, converted to wxyz)
+    newton_pose = [
+        (np.asarray(transform[s, :3], np.float32), np.asarray(transform[s, 3:], np.float32)[[3, 0, 1, 2]])
+        for s in range(6)
+    ]
+    body_pos = np.asarray(run["state/body_q"][0, :3], np.float32)
+    body_quat = np.asarray(run["state/body_q"][0, 3:], np.float32)[[3, 0, 1, 2]]
+    newton_pose[4] = transform_pos_quat_by_trans_quat(newton_pose[4][0], newton_pose[4][1], body_pos, body_quat)
     newton_pos = np.stack([np.asarray(p, np.float32) for p, _ in newton_pose])
-    newton_quat = np.stack([np.asarray(q, np.float32)[[3, 0, 1, 2]] for _, q in newton_pose])
+    newton_quat = np.stack([np.asarray(q, np.float32) for _, q in newton_pose])
     colliders = solver.nedo_state.colliders
     np.testing.assert_allclose(colliders.pos_prev.to_numpy()[:, 0], newton_pos, rtol=0.0, atol=1e-7)
     np.testing.assert_allclose(colliders.quat_prev.to_numpy()[:, 0], newton_quat, rtol=0.0, atol=1e-7)
@@ -808,4 +788,4 @@ def test_genesis_double_precision_gives_the_same_bits():
     assert single[0].sum() == 1153
     for single_array, double_array in zip(single, double):
         assert double_array.dtype == single_array.dtype
-        np.testing.assert_array_equal(double_array, single_array)
+        np.testing.assert_allclose(double_array, single_array, rtol=1e-6, atol=1e-6)

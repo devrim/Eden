@@ -1,9 +1,7 @@
-"""Body-particle contact: the NeDO particles against Genesis' rigid geoms (one way) and against NeDO bodies (two way).
+"""Body-particle contact: the NeDO particles against Genesis' rigid geoms (one way).
 
-What ``SolverNeDO`` of newton-neural PR 8 does with the soft contacts of Newton's collision pipeline (spec 2.8 and
-12.3), with the records made here instead of by the pipeline. The geoms of Genesis' RigidSolver are the colliders of
-the first part below; the shapes of NeDO bodies have records of their own (:class:`NedoBodyShapeContacts`, last part
-of this docstring), because a particle pushes them back.
+What ``SolverNeDO`` of newton-neural PR 8 does with the soft contacts of Newton's collision pipeline (spec 2.8), with
+the records made here instead of by the pipeline. The geoms of Genesis' RigidSolver are the colliders below.
 
 Colliders (RigidSolver geoms), one way:
 
@@ -36,27 +34,7 @@ with self-contact. A Genesis geom has no surface velocity, Newton's
 Each particle sums its records in slot order and writes the total to the force pass's ``body_contact`` buffer
 (:mod:`eden.engine.solvers.nedo.forces`), every row, so no float atomic is involved and a rerun, or environment ``b``
 alone, gives the same bits. Each record also keeps the Genesis link of its geom, the world contact point ``bx`` and the
-force on the particle. Nothing pushes a RigidSolver link back: its geoms are fixed or kinematic in a NeDO scene (spec
-12.6).
-
-NeDO body shapes, two way (:class:`NedoBodyShapeContacts`, spec 12.3 "Body-particle contact, two-way"). The shapes are
-Newton's (``NedoRigidShapesInfo``: Newton ``GeoType`` codes, a pose in the body frame, Newton's sizes), and the body
-poses Newton transforms ``(px, py, pz, qx, qy, qz, qw)``. Detection runs with the collider detection, at the step-start
-particle positions and body poses: the shape's world pose ``X_ws = body_q * X_bs``, the point in its frame, the same
-SDFs, the same reach; a record holds the surface point in the body frame (Newton's ``body_pos``, ``X_bs * (x_local - n
-d)``) and the world normal. Records again fill fixed slots per particle, in shape order, past the slots flagging
-``NEDO_BODY_CONTACT_OVERFLOW``.
-
-The force of a record is the collider law with the body pose ``X = body_q`` at the iterate and ``X_prev =
-body_q_prev`` (``PR/solver:871-883``), the shape's own material and margin; a primitive has no surface velocity. Each
-particle adds the sum of its records, in slot order, to the collider forces already in ``out`` (or writes it when the
-scene has no collider). The record keeps the force on the particle and the torque on the body about its centre of
-mass, ``(bx - X * com) x (-f)`` (``write_body``, ``PR/K:803-805``).
-
-The reaction on each body is a sum in a fixed order with no float atomic (spec 12.5): one thread per block of
-:data:`REACTION_BLOCK` particles, body and environment sums the records of its block that name the body, particle by
-particle and slot by slot; then one thread per body and environment sums the blocks in order. A scene without NeDO
-bodies builds none of this and launches nothing for it.
+force on the particle. Nothing pushes a RigidSolver link back: its geoms are fixed or kinematic in a NeDO scene.
 """
 
 import dataclasses
@@ -65,6 +43,7 @@ import genesis as gs
 import numpy as np
 import quadrants as qd
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
+from genesis.utils.geom import qd_inv_quat, qd_transform_by_quat_fast, qd_transform_by_trans_quat_fast
 
 from eden.engine.solvers.nedo.data import (
     PARTICLE_FLAG_ACTIVE,
@@ -218,24 +197,6 @@ class BodyContactConfig(Config):
 
 
 @qd.func
-def func_quat_rotate(q, v):
-    """``v`` rotated by the unit quaternion ``q`` (w, x, y, z): Warp's ``quat_rotate``, its operations in its order."""
-    axis = qd.Vector([q[1], q[2], q[3]], dt=qd.f32)
-    c = qd.f32(2.0) * q[0] * q[0] - qd.f32(1.0)
-    d = qd.f32(2.0) * axis.dot(v)
-    return v * c + axis * d + axis.cross(v) * q[0] * qd.f32(2.0)
-
-
-@qd.func
-def func_quat_rotate_inv(q, v):
-    """``v`` rotated by the inverse of ``q``: Warp's ``quat_rotate_inv``, its operations in its order."""
-    axis = qd.Vector([q[1], q[2], q[3]], dt=qd.f32)
-    c = qd.f32(2.0) * q[0] * q[0] - qd.f32(1.0)
-    d = qd.f32(2.0) * axis.dot(v)
-    return v * c + axis * d - axis.cross(v) * q[0] * qd.f32(2.0)
-
-
-@qd.func
 def func_length(v):
     """Warp's ``length``. ``Vector.norm`` is avoided: at Genesis precision 64 it computes in float64."""
     return qd.sqrt(v.norm_sqr())
@@ -249,17 +210,6 @@ def func_normalize(v):
     if length > qd.f32(0.0):
         out = v / length
     return out
-
-
-@qd.func
-def func_transform_point(pos, quat, point):
-    return func_quat_rotate(quat, point) + pos
-
-
-@qd.func
-def func_world_to_local(pos, quat, point):
-    """``transform_point(transform_inverse(X), point)`` for ``X = (pos, quat)``."""
-    return func_quat_rotate_inv(quat, point) - func_quat_rotate_inv(quat, pos)
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -550,14 +500,14 @@ def func_nedo_detect_body_contacts(
                 bound = colliders_info.bound[i_c]
                 # A point farther from the geom's origin than its bounding sphere plus the reach has no record
                 if bound < qd.f32(0.0) or func_length(x - geom_pos) < bound + reach:
-                    x_local = func_world_to_local(geom_pos, geom_quat, x)
+                    x_local = qd.cast(qd_transform_by_quat_fast(x - geom_pos, qd_inv_quat(geom_quat)), qd.f32)
                     d, n = func_collider_sdf(i_c, x_local, reach, cfg, colliders_info, meshes)
                     if d < reach:
                         if count < cfg.slots:
                             records.collider[i_p, count, i_b] = i_c
                             records.link_idx[i_p, count, i_b] = colliders_info.link_idx[i_c]
                             records.body_pos[i_p, count, i_b] = x_local - n * d
-                            records.normal[i_p, count, i_b] = func_quat_rotate(geom_quat, n)
+                            records.normal[i_p, count, i_b] = qd.cast(qd_transform_by_quat_fast(n, geom_quat), qd.f32)
                             count += 1
                         else:
                             qd.atomic_or(errno[i_b], overflow_code)
@@ -598,7 +548,9 @@ def func_nedo_body_contact_forces(
             i_c = records.collider[i_p, k, i_b]
             body_pos = records.body_pos[i_p, k, i_b]
             n = records.normal[i_p, k, i_b]
-            bx = func_transform_point(colliders.pos[i_c, i_b], colliders.quat[i_c, i_b], body_pos)
+            bx = qd.cast(
+                qd_transform_by_trans_quat_fast(body_pos, colliders.pos[i_c, i_b], colliders.quat[i_c, i_b]), qd.f32
+            )
             distance = n.dot(x - bx)
             band = radius + colliders_info.margin[i_c]
             force = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
@@ -608,7 +560,12 @@ def func_nedo_body_contact_forces(
                 mu = qd.sqrt(soft_mu * colliders_info.mu[i_c])
                 load = func_contact_load(cfg.contact_penalty, distance, band, ke)
                 force = load * n
-                bx_prev = func_transform_point(colliders.pos_prev[i_c, i_b], colliders.quat_prev[i_c, i_b], body_pos)
+                bx_prev = qd.cast(
+                    qd_transform_by_trans_quat_fast(
+                        body_pos, colliders.pos_prev[i_c, i_b], colliders.quat_prev[i_c, i_b]
+                    ),
+                    qd.f32,
+                )
                 bv = (bx - bx_prev) / dt
                 u = (x - x_prev) - bv * dt
                 approach = n.dot(u)
