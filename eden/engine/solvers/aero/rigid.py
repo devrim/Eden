@@ -215,6 +215,10 @@ class RigidBoundaries:
             blocks.append((torch.cat(jacobians, dim=1), mass, v))
         return torch.cat(points, dim=1), torch.cat(normals, dim=1), blocks
 
+    def surface_groups(self, points: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        """Slice gathered world points by registered link so each link gets its own octree AABB."""
+        return tuple(points[:, span] for span in self.sample_slices.values())
+
     def apply(self, projected, impulse, slip):
         for entity, velocity in zip(self.groups, projected):
             entity.set_dofs_velocity((velocity if self.scene.n_envs else velocity[0]).contiguous())
@@ -271,7 +275,7 @@ class SharedRigidAero(RigidBoundaries):
 
     def _project_air(self):
         points, normals, blocks = self.gather()
-        predicted, finite, cfl_ok = self.grid._advance(self.scene.dt)
+        predicted, finite, cfl_ok = self.grid._advance(self.scene.dt, self.surface_groups(points))
         air, projected, impulse, slip, in_bounds = _project_bodies(
             self.grid, predicted, points, normals, blocks, check_bounds=False
         )

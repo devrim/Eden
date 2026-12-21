@@ -6,7 +6,7 @@ velocities after the predictor. Strong mode iterates on the same backward Euler 
 """
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
@@ -201,8 +201,10 @@ class AeroSolver:
     def step(self, dt: float, position: torch.Tensor, velocity: torch.Tensor, fixed: torch.Tensor) -> torch.Tensor:
         normals, normals_ok = self._compute_normals(position)
         inv_mass = (~fixed).to(velocity.dtype) / self.mass
-        predicted, finite, cfl_ok = self.grid._advance(dt)
         rigid = (*self.rigid.gather(), None) if self.rigid is not None else None
+        shell_surfaces = position.split([s.n_vertices for s in self.shells], dim=1)
+        surfaces = shell_surfaces if rigid is None else (*shell_surfaces, *self.rigid.surface_groups(rigid[0]))
+        predicted, finite, cfl_ok = self.grid._advance(dt, surfaces)
         air, projected, impulse, slip, velocities, ok, max_slip, in_bounds, sample_points = self._project_unchecked(
             predicted, position, velocity, normals, inv_mass, rigid, normals_ok=normals_ok, finite=finite, cfl_ok=cfl_ok
         )
@@ -217,6 +219,7 @@ class AeroSolver:
         dt: float,
         fixed: torch.Tensor,
         solve_shell: Callable[[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]],
+        surfaces: Sequence[torch.Tensor] = (),
     ) -> None:
         """Partitioned implicit solve with per-environment Aitken or Anderson mixing.
 
@@ -226,13 +229,14 @@ class AeroSolver:
         The Newton solve itself always uses Mochi's consistent mass.
         """
         options = self.grid.options
-        predicted, finite, cfl_ok = self.grid._advance(dt)
         rigid = None
         if self.rigid is not None:
             from eden.engine.solvers.aero.rigid import _prepare_bodies
 
             points, directions, blocks = self.rigid.gather()
             rigid = (points, directions, blocks, _prepare_bodies(blocks))
+        all_surfaces = surfaces if rigid is None else (*surfaces, *self.rigid.surface_groups(rigid[0]))
+        predicted, finite, cfl_ok = self.grid._advance(dt, all_surfaces)
         free_mask = (~fixed).to(predicted.dtype)
         free_vec = free_mask.unsqueeze(-1)
         mobility = free_mask / self.mass

@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 from eden.engine.solvers.aero.boundaries import OpenBox, limited_slope
+from eden.engine.solvers.aero.octree import Octree
 from eden.engine.solvers.aero.options import AeroOptions, AirSource
 from eden.engine.solvers.aero.particles import FaceParticles
 from eden.engine.solvers.aero.sources import source_fields
@@ -41,6 +42,7 @@ class MACGrid:
         self.velocity = self._wind.unsqueeze(0).expand(batch, 3, *shape).contiguous()
         self.box = OpenBox(options, self.velocity) if options.boundaries is not None else None
         self.particles = FaceParticles(self) if options.transport == "particles" else None
+        self.tree: Octree | None = Octree(self) if options.octree_depth else None
         self.rate: torch.Tensor | None = None
         self.drive: torch.Tensor | None = None
         self.target_divergence: torch.Tensor | float = 0.0
@@ -61,6 +63,8 @@ class MACGrid:
     def set_sources(self, sources: Iterable[AirSource]) -> None:
         """Replace actuators for subsequent advances, including moving nozzles."""
         sources_tuple = tuple(sources)
+        if sources_tuple and self.tree is not None:
+            raise ValueError("Octree projection does not support sources.")
         if sources_tuple:
             self.rate, self.drive, self.target_divergence = source_fields(self.options, sources_tuple, self.velocity)
         else:
@@ -151,7 +155,9 @@ class MACGrid:
         gradient = torch.stack([potential - torch.roll(potential, 1, i + 1) for i in range(3)], 1)
         return velocity - gradient / self.dx
 
-    def _advance(self, dt: float) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    def _advance(
+        self, dt: float, surfaces: Iterable[torch.Tensor] = ()
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         """Advance velocity and return ``(u, finite, cfl_ok)``.
 
         When ``max_subcycles == 1``, no host sync is performed and ``(finite, cfl_ok)`` are device
@@ -161,6 +167,8 @@ class MACGrid:
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError(f"Expected positive finite air timestep, got {dt}")
         u = torch.where(self.box.mask, self.velocity, 0) if self.box is not None else self.velocity
+        if self.tree is not None:
+            self.tree.protect(self._origin, surfaces)
         nu = self.options.viscosity
         # Each environment owns its CFL clock. Completed rows must also skip
         # subsequent projections so their roundoff is independent of the batch.
@@ -202,11 +210,13 @@ class MACGrid:
             # Project the combination. Moving a jet can change the prescribed
             # divergence between steps, so the old velocity may violate it.
             trial = 0.5 * (initial + trial)
+        if self.tree is not None:
+            trial = self.tree.project(trial)
         return self.box.project(trial, self.target_divergence) if self.box is not None else self.project(trial)
 
-    def advance(self, dt: float) -> torch.Tensor:
+    def advance(self, dt: float, surfaces: Iterable[torch.Tensor] = ()) -> torch.Tensor:
         """Momentum transport and explicit diffusion with bounded CFL substeps."""
-        u, finite, cfl_ok = self._advance(dt)
+        u, finite, cfl_ok = self._advance(dt, surfaces)
         if finite is not None and cfl_ok is not None:
             status = int(((~cfl_ok).to(torch.int8) | ((~finite).to(torch.int8) << 1)).item())
             if status & 2:

@@ -278,3 +278,36 @@ One FP64 Babel run per configuration, with the single-level grid and the referen
 The airplane reached 52.5° peak pitch against STRING’s 53°. Triangle sampling reduced the absolute glide-ratio error by 93% relative to the vertex control.
 
 Triangle sampling cut the square release error by 76%. Both cards were transient at 0.5 s and fluttered by 0.8 s with triangle sampling. The square still did not tumble. The wide card’s initial acceleration improved slightly while its pitch moved farther from the reference. Both landing runs used the same 20 mm spacing. Triangle sampling gave 0.113 mm minimum clearance but landed 61 ms early. Eden detects the first force and STRING reports the first contact pair.
+
+## Adaptive octree pressure
+
+```bash
+uv run python examples/recipes/physics/aero_benchmarks.py --case all --transport particles --sampling centroid --octree-depth 3 --video
+```
+
+A positive `octree_depth` enables a forest of dyadic cubes in a finite
+box with open or wall faces and no sources. Each step starts with the
+finest MAC cells. Eight siblings can merge if the range of each velocity
+component over their faces is below `octree_threshold` (default 0.03 m/s)
+and the merge preserves 2:1 balance. Partial groups at box boundaries
+remain subdivided. The octree also retains fine cells inside the bounding
+boxes of each shell and rigid link plus a four-cell margin. This protects
+pressure transfer even at release, when the air is nearly still.
+
+Depth 3 permits widths of 1, 2, 4 and 8 fine cells.
+Depth is capped by the shortest axis. The tree is rebuilt on every air
+stage, so a returning wake can split previously merged regions.
+
+The finite-volume solve uses one pressure unknown per leaf. An interface
+uses the smaller face area and the normal distance between cell centers.
+Both sides see the same integrated flux with opposite signs. The solver
+reconstructs internal normal velocities from opposite face averages
+and preserves individual hanging faces. A final MAC projection removes
+remaining subcell divergence before the shell solve. The NPZ records
+`octree_leaves` at the end of each physics step.
+
+This implementation retains dense arrays for particle transfer, the
+finest-grid correction and shell coupling. It does not reduce the
+finest spacing below the benchmark grid or implement STRING's sparse
+particle storage, wall-crossing logic or multigrid pressure solver.
+The additional pressure solve costs time even when the tree has few leaves.
