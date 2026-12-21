@@ -10,8 +10,8 @@ import quadrants as qd
 import torch
 from scipy import sparse
 
-from eden.engine.solvers.nedo.collision.colliders import func_ray_hits_triangle
-from eden.engine.solvers.nedo.collision.self_contact import _array, func_triangle_closest_point
+from eden.engine.solvers.nedo.collision.colliders import func_ray_hits_triangle, func_triangle_closest_point
+from eden.engine.solvers.nedo.collision.self_contact import _array
 from eden.engine.solvers.nedo.forces import func_contact_load, func_standalone_friction
 
 
@@ -106,6 +106,23 @@ _eager_refit = qd.kernel(graph=False)(_refit)
 
 
 @qd.func
+def _aabb_dist_sq(p, lo, hi) -> qd.f32:
+    d = p - qd.max(lo, qd.min(hi, p))
+    return d.dot(d)
+
+
+@qd.func
+def _ray_hits_aabb(p, inv_dir, lo, hi) -> qd.i32:
+    t0 = (lo - p) * inv_dir
+    t1 = (hi - p) * inv_dir
+    tmin = qd.min(t0, t1)
+    tmax = qd.max(t0, t1)
+    t_enter = qd.max(qd.f32(0.0), qd.max(tmin[0], qd.max(tmin[1], tmin[2])))
+    t_exit = qd.min(tmax[0], qd.min(tmax[1], tmax[2]))
+    return 1 if t_exit >= t_enter else 0
+
+
+@qd.func
 def _inside(
     p, root, nodes: qd.template(), faces: qd.template(), body: qd.template(), lo: qd.template(), hi: qd.template()
 ):
@@ -116,13 +133,12 @@ def _inside(
             direction = qd.Vector([-0.3511, 0.8619, 0.3658], dt=qd.f32)
         if ray == 2:
             direction = qd.Vector([0.2672, -0.5345, 0.8018], dt=qd.f32)
+        inv_dir = qd.f32(1.0) / direction
         hits = 0
         i = root
         while i < nodes[root, 0]:
-            a = (_row(lo, i) - p) / direction
-            b = (_row(hi, i) - p) / direction
             nxt = nodes[i, 0]
-            if qd.max(a, b).min() >= qd.max(qd.f32(0.0), qd.min(a, b).max()):
+            if _ray_hits_aabb(p, inv_dir, _row(lo, i), _row(hi, i)) != 0:
                 first, count = nodes[i, 1], nodes[i, 2]
                 for f in range(first, first + count):
                     if func_ray_hits_triangle(
@@ -170,9 +186,8 @@ def _query(
         if hint >= 0:
             best = (body[hint, 0] - p).norm_sqr() * 1.001 + 1.0e-8
         while i < nodes[root, 0]:
-            delta = p - qd.max(_row(lo, i), qd.min(_row(hi, i), p))
             nxt = nodes[i, 0]
-            if delta.norm_sqr() <= best:
+            if _aabb_dist_sq(p, _row(lo, i), _row(hi, i)) <= best:
                 first, count = nodes[i, 1], nodes[i, 2]
                 for f in range(first, first + count):
                     a, b, d = faces[f, 0], faces[f, 1], faces[f, 2]

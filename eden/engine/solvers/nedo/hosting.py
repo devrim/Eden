@@ -2,7 +2,7 @@
 
 Upstream Genesis has no seam for a solver it does not ship (see ``docs/guides/engine-addons.md``, "Hosting a solver").
 This module makes the edits a Genesis fork would make, one scene at a time and never on a class, so a scene without a
-NeDO entity runs exactly the upstream code. It follows the MochiSolver's hosting (:mod:`eden.engine.solvers.mochi.hosting`):
+NeDO entity runs exactly the upstream code. It shares the scene-hosting plumbing of :mod:`eden.engine.solvers.hosting`:
 
 * :func:`install_nedo_solver` builds the solver, puts it in the simulator's solvers ahead of the RigidSolver, and maps
   the NeDO entity specs (:mod:`~eden.engine.solvers.nedo.specs`) to it in the simulator's dispatch. From then on the
@@ -28,56 +28,38 @@ The SAP and IPC couplers move the rigid bodies in their own phases, and MuJoCo c
 the start of the substep, so a scene under any of them is refused at installation.
 """
 
-import types
 from typing import TYPE_CHECKING
 
 import genesis as gs
 from genesis.engine.scene import Scene
-from genesis.engine.simulator import Simulator
 from genesis.options.solvers import LegacyCouplerOptions
-from genesis.utils.warnings import warn_once
-from genesis.vis.visualizer import Visualizer
 
-from eden.engine._surface import require_members
+from eden.engine.solvers.hosting import (
+    bind_hosted_add_entity,
+    bind_hosted_scene_files,
+    check_hosted_install_preconditions,
+    find_hosted_solver,
+    refuse_debug_vis_mode,
+    register_hosted_solver,
+    resolve_hosted_surface,
+)
 from eden.engine.solvers.nedo import materials as nedo_materials
 from eden.engine.solvers.nedo import specs as nedo_specs
 from eden.engine.solvers.nedo.options import NedoOptions
 from eden.engine.solvers.nedo.solver import NedoSolver
 
-# The instance attributes this module writes or reads (`Simulator._solvers`, `Simulator._solvers_by_spec_cls`,
-# `Simulator.rigid_solver`, `Scene.options`) are not class members; tests/engine/solvers/nedo/test_hosting.py pins what they do.
-require_members(
-    __name__,
-    {
-        Scene: (
-            "__reduce__",
-            "add_entity",
-            "export",
-            "is_built",
-            "save_checkpoint",
-            "sim",
-            "start_recording",
-            "visualizer",
-        ),
-        Simulator: ("add_entity", "solvers"),
-        Visualizer: ("batch_renderer", "raytracer"),
-    },
-)
-
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import Entity
     from genesis.options.morphs import Morph
     from genesis.options.surfaces import Surface
 
     from eden.engine.solvers.nedo.entity import NedoEntity
 
+_SOLVER_NAME = "NeDO solver"
+
 
 def find_nedo_solver(scene: Scene) -> NedoSolver | None:
     """The NeDO solver installed in ``scene``, or None if :func:`install_nedo_solver` was never called on it."""
-    for solver in scene.sim.solvers:
-        if isinstance(solver, NedoSolver):
-            return solver
-    return None
+    return find_hosted_solver(scene, NedoSolver)
 
 
 def install_nedo_solver(scene: Scene, options: NedoOptions | None = None) -> NedoSolver:
@@ -98,10 +80,13 @@ def install_nedo_solver(scene: Scene, options: NedoOptions | None = None) -> Ned
     NedoSolver
         The installed solver, also reachable as ``scene.nedo_solver``.
     """
-    if scene.is_built:
-        gs.raise_exception("The NeDO solver must be installed before the scene is built.")
-    if find_nedo_solver(scene) is not None:
-        gs.raise_exception("This scene already has a NeDO solver: install it once, then add every NeDO entity to it.")
+    check_hosted_install_preconditions(
+        scene,
+        NedoSolver,
+        solver_name=_SOLVER_NAME,
+        entity_label="NeDO",
+        render_context="NedoScopedRenderContext",
+    )
     coupler_options = scene.options.coupler
     if not isinstance(coupler_options, LegacyCouplerOptions):
         gs.raise_exception(
@@ -115,27 +100,31 @@ def install_nedo_solver(scene: Scene, options: NedoOptions | None = None) -> Ned
             "the geom poses then stay at the start of the substep, so the particles would collide with the bodies "
             "where they were. Leave `enable_mujoco_compatibility` False."
         )
-    renderer = scene.visualizer.raytracer or scene.visualizer.batch_renderer
-    if renderer is not None:
-        gs.raise_exception(
-            f"The NeDO solver cannot be drawn by {type(renderer).__name__}: Eden draws its bodies with the rasterizer "
-            "only (its render context, `NedoScopedRenderContext`, is checked against no other renderer). Pass "
-            "`renderer=gs.renderers.Rasterizer()`."
-        )
 
     sim = scene.sim
     # SceneOptions fills the values a solver's options leave unset (dt, gravity) from SimOptions, for the solvers it
     # declares only.
     options = (options or NedoOptions()).model_copy_from(scene.options.sim)
     solver = NedoSolver(sim, options)
-    # Ahead of the RigidSolver, so that its hooks run before and after the rigid substep (see the module docstring)
-    sim._solvers.insert(sim._solvers.index(sim.rigid_solver), solver)
-    # `Simulator.add_entity` hands a spec to the solver its class maps to, the nearest along the MRO of the class
-    for spec_cls in nedo_specs.NEDO_SPEC_CLASSES:
-        sim._solvers_by_spec_cls[spec_cls] = solver
-    scene.nedo_solver = solver
-    _bind_add_entity(scene)
-    _bind_scene_files(scene)
+    # Ahead of the RigidSolver, so that its hooks run before and after the rigid substep (see the module docstring).
+    register_hosted_solver(
+        scene,
+        solver,
+        attr_name="nedo_solver",
+        spec_classes=nedo_specs.NEDO_SPEC_CLASSES,
+        before_solver=sim.rigid_solver,
+    )
+    bind_hosted_add_entity(
+        scene,
+        route_fn=add_nedo_entity,
+        spec_classes=nedo_specs.NEDO_SPEC_CLASSES,
+        material_base=nedo_materials.NedoMaterial,
+    )
+    bind_hosted_scene_files(
+        scene,
+        solver_name=_SOLVER_NAME,
+        stock_genesis_impact="which has no NeDO solver to take its cloth and solids",
+    )
     return solver
 
 
@@ -163,8 +152,7 @@ def add_nedo_entity(
     surface defaults of a deformable body from a closed chain of ``isinstance`` checks on the spec. An installed
     scene's ``add_entity`` routes them here.
     """
-    solver = find_nedo_solver(scene)
-    if solver is None:
+    if find_nedo_solver(scene) is None:
         gs.raise_exception("No NeDO solver in this scene: call `install_nedo_solver(scene, options)` first.")
     if scene.is_built:
         gs.raise_exception("Entities can be added only before the scene is built.")
@@ -175,7 +163,7 @@ def add_nedo_entity(
                 f"`add_nedo_entity` takes a NeDO material ({', '.join(names)}), got {type(material).__name__}."
             )
         if vis_mode is not None:
-            _refuse_debug_vis_mode(vis_mode, material)
+            refuse_debug_vis_mode(vis_mode, material, solver_name=_SOLVER_NAME)
         spec = nedo_specs.nedo_spec(morph, material, surface, visualize_contact, name)
     elif any(value is not None for value in (morph, material, surface, visualize_contact, vis_mode, name)):
         gs.raise_exception("Pass either an entity spec or individual entity arguments, never both.")
@@ -187,75 +175,10 @@ def add_nedo_entity(
     if spec.morph is None:
         gs.raise_exception("Entity construction requires a morph.")
 
-    # The surface resolves on a copy, since other entities may share it, as upstream's `Scene.add_entity` does
-    surface = gs.surfaces.Default() if spec.surface is None else spec.surface.model_copy()
-    if isinstance(spec.morph, (gs.morphs.Box, gs.morphs.Cylinder)):
-        surface.smooth = False
-    if surface.double_sided is None:
-        surface.double_sided = isinstance(spec.material, nedo_materials.NedoCloth)
-    if surface.vis_mode is not None:
-        _refuse_debug_vis_mode(surface.vis_mode, spec.material)
-        warn_once(
-            scene,
-            "'vis_mode=\"visual\"' is deprecated. Leave it unset, since the material decides how an entity is drawn.",
-        )
-        surface.vis_mode = None
-    vis = gs.options.EntityVisOptions() if spec.vis is None else spec.vis.model_copy()
-    spec = spec._held_copy(update={"vis": vis})
-    return scene.sim.add_entity(surface, spec)
-
-
-def _refuse_debug_vis_mode(vis_mode: str, material) -> None:
-    """Raise for a `vis_mode` other than "visual": the NeDO solver draws no debug representation of its bodies."""
-    if vis_mode != "visual":
-        gs.raise_exception(
-            f"`vis_mode='{vis_mode}'` on a {type(material).__name__} body: the NeDO solver draws its bodies as they look "
-            "only, so this body would be drawn by nothing. Leave `vis_mode` unset."
-        )
-
-
-def _bind_add_entity(scene: Scene) -> None:
-    """Route the NeDO materials and specs ``scene.add_entity`` is given to :func:`add_nedo_entity`, the others
-    upstream.
-    """
-    add_entity = scene.add_entity
-
-    def add_entity_with_nedo(
-        morph=None, material=None, surface=None, visualize_contact=None, vis_mode=None, name=None, *, spec=None
-    ) -> "Entity":
-        args = (morph, material, surface, visualize_contact, vis_mode, name)
-        if isinstance(spec, nedo_specs.NEDO_SPEC_CLASSES) or (
-            spec is None and isinstance(material, nedo_materials.NedoMaterial)
-        ):
-            return add_nedo_entity(scene, *args, spec=spec)
-        # A Genesis spec refuses a NeDO material as it is constructed ("No entity spec class admits material ...")
-        return add_entity(*args, spec=spec)
-
-    scene.add_entity = add_entity_with_nedo
-
-
-def _bind_scene_files(scene: Scene) -> None:
-    """Refuse to write ``scene`` to a file or a pickle, which Genesis would rebuild without its NeDO solver.
-
-    ``gs.Scene.load``, ``gs.Scene.load_checkpoint``, ``load_trajectory`` and unpickling create the scene from its
-    description on stock Genesis, which has no NeDO solver to take its entities. The state itself is checkpointable:
-    ``scene.get_state()`` / ``scene.reset(state)`` and the simulator's ``__getstate__`` / ``__setstate__`` restore it
-    within the process.
-    """
-
-    def refuse(action):
-        gs.raise_exception(
-            f"Cannot {action}: this scene hosts Eden's NeDO solver, and Genesis rebuilds a scene from a file or a pickle "
-            "on stock Genesis, which has no NeDO solver to take its cloth and solids. Rebuild the scene from the code or "
-            "the Eden config that made it instead; within this process, `state = scene.get_state()` and "
-            "`scene.reset(state)` save and restore it."
-        )
-
-    scene.export = types.MethodType(lambda self, path: refuse(f"export {path!s}"), scene)
-    scene.save_checkpoint = types.MethodType(lambda self, path: refuse(f"save a checkpoint to {path!s}"), scene)
-    scene.start_recording = types.MethodType(
-        lambda self, rec_options: refuse(f"record a trajectory to {getattr(rec_options, 'filename', rec_options)!s}"),
+    surface, spec = resolve_hosted_surface(
         scene,
+        spec,
+        double_sided=isinstance(spec.material, nedo_materials.NedoCloth),
+        solver_name=_SOLVER_NAME,
     )
-    # `pickle` looks `__reduce__` up on the instance once the class defines its own, as Scene does
-    scene.__reduce__ = types.MethodType(lambda self: refuse("pickle it"), scene)
+    return scene.sim.add_entity(surface, spec)

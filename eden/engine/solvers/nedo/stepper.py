@@ -147,7 +147,6 @@ from eden.engine.solvers.nedo.optimizer import (
     func_nedo_group_rms,
     func_nedo_history_at_step_start,
     func_nedo_initialize,
-    func_nedo_is_finite,
     func_nedo_is_free,
     func_nedo_soft_clip,
     func_nedo_update_adaptive_scale,
@@ -784,7 +783,7 @@ def func_small_world_commit(
                 if func_nedo_is_free(info, i):
                     for k in qd.static(range(3)):
                         step[k] = qd.exp(scratch.new_log_scale[0, b, k]) * scratch.direction[i, b, k]
-                        if not func_nedo_is_finite(step[k]):
+                        if not qd_isfinite(step[k]):
                             valid = 0
                 scratch.proposed[i, b] = step
                 if valid == 0:
@@ -796,12 +795,11 @@ def func_small_world_commit(
                 scratch.update[i, b] = step
                 state.displacement[i, b] = after - state.ref_pos[i, b]
                 applied[i, b] = after - before
-                for k in qd.static(range(3)):
-                    if not func_nedo_is_finite(scratch.gradient[i, b][k]) or not func_nedo_is_finite(applied[i, b][k]):
-                        bad = 1
+                if not (qd_isfinite(scratch.gradient[i, b]) and qd_isfinite(applied[i, b])):
+                    bad = 1
         bad = func_nedo_block_reduce(bad, t, os, qd.i32, "max")
         for k in qd.static(range(3)):
-            if not func_nedo_is_finite(scratch.new_log_scale[0, b, k]):
+            if not qd_isfinite(scratch.new_log_scale[0, b, k]):
                 bad = 1
         for r in qd.static(range(2)):
             i = r * os.threads + t

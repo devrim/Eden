@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 import torch
 
-import eden as en
 from eden.engine.solvers.nedo import NedoCloth, NedoOptions, create_nedo_scene
 from eden.engine.solvers.nedo.checkpoint import DEFORMABLE_WEIGHTS, fetch_nedo_weights
 from eden.engine.solvers.nedo.specs import NedoClothGrid
@@ -41,16 +40,7 @@ DT = 1.0 / 60.0
 PR_DEFORMABLE_SHA256 = "11fa281bfa2ab8ab1f95cc37f8f547c54a741297f90e9ccb58b104c077806005"
 
 
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cpu():
-    """Initialize Genesis on the CPU in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cpu, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_cpu")
 
 
 def _cloths_on_box(n_envs: int = 0, **options):

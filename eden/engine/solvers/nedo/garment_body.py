@@ -6,10 +6,15 @@ import numpy as np
 import quadrants as qd
 import torch
 
-from eden.engine.solvers.nedo.collision.animated import _forest
-from eden.engine.solvers.nedo.collision.colliders import func_ray_hits_triangle
+from eden.engine.solvers.nedo.collision.animated import (
+    _aabb_dist_sq,
+    _forest,
+    _ray_hits_aabb,
+    _RefitLevels,
+    body_components,
+)
+from eden.engine.solvers.nedo.collision.colliders import func_ray_hits_triangle, func_triangle_closest_point
 from eden.engine.solvers.nedo.garment_compat import launch_qd
-from eden.engine.solvers.nedo.garment_contact import _tri_closest
 
 V = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=1)
 Planes = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=2)
@@ -18,30 +23,6 @@ Int2D = qd.types.ndarray(dtype=qd.i32, ndim=2)
 F = qd.types.ndarray(dtype=qd.f32, ndim=1)
 F2D = qd.types.ndarray(dtype=qd.f32, ndim=2)
 V2D = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=2)
-
-
-class _Levels:
-    """Compile-time level offsets into the bottom-up BVH refit order."""
-
-    def __init__(self, levels):
-        self.offsets = tuple(map(int, np.cumsum([0, *map(len, levels)])))
-
-
-@qd.func
-def _aabb_dist_sq(p, lo, hi) -> qd.f32:
-    d = p - qd.max(lo, qd.min(hi, p))
-    return d.dot(d)
-
-
-@qd.func
-def _ray_hits_aabb(p, inv_dir, lo, hi) -> qd.i32:
-    t0 = (lo - p) * inv_dir
-    t1 = (hi - p) * inv_dir
-    tmin = qd.min(t0, t1)
-    tmax = qd.max(t0, t1)
-    t_enter = qd.max(0.0, qd.max(tmin[0], qd.max(tmin[1], tmin[2])))
-    t_exit = qd.min(tmax[0], qd.min(tmax[1], tmax[2]))
-    return 1 if t_exit >= t_enter else 0
 
 
 @qd.func
@@ -205,7 +186,7 @@ def body_query_planes(
                     pa = nxt[faces[pf, 0]]
                     pb = nxt[faces[pf, 1]]
                     pc = nxt[faces[pf, 2]]
-                    cl, bw = _tri_closest(pa, pb, pc, pt)
+                    cl, bw = func_triangle_closest_point(pa, pb, pc, pt)
                     d_sq = (pt - cl).norm_sqr()
                     if d_sq <= best_sq:
                         best_sq = d_sq * 1.002 + 1.0e-8
@@ -227,7 +208,7 @@ def body_query_planes(
                         if count > 0:
                             for f in range(first, first + count):
                                 a, b, c = faces[f, 0], faces[f, 1], faces[f, 2]
-                                cl, bw = _tri_closest(nxt[a], nxt[b], nxt[c], pt)
+                                cl, bw = func_triangle_closest_point(nxt[a], nxt[b], nxt[c], pt)
                                 d_sq = (pt - cl).norm_sqr()
                                 if d_sq < best_sq:
                                     best_sq = d_sq
@@ -308,8 +289,6 @@ class GarmentBodyQuery:
     """Drop-in Quadrants BVH replacement for recorded-body closest-plane contact queries."""
 
     def __init__(self, body_faces: torch.Tensor, initial_vertices: torch.Tensor | None = None):
-        from eden.engine.solvers.nedo.collision.animated import body_components
-
         self._device = body_faces.device
         self._faces_np = body_faces.detach().cpu().numpy().astype(np.int32)
         n_verts = int(self._faces_np.max()) + 1 if len(self._faces_np) else 0
@@ -332,7 +311,7 @@ class GarmentBodyQuery:
         nodes, roots, ordered_faces, levels = _forest(verts_np, self._faces_np)
         self.n_comps = len(roots)
         self.components = list(range(self.n_comps))
-        self.levels = _Levels(levels)
+        self.levels = _RefitLevels(levels)
         self.order = torch.as_tensor(np.concatenate(levels), dtype=torch.int32, device=dev)
         self.nodes = torch.as_tensor(np.asarray(nodes, dtype=np.int32), device=dev)
         self.roots = torch.as_tensor(np.asarray(roots, dtype=np.int32), device=dev)

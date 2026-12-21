@@ -22,7 +22,6 @@ import quadrants as qd
 import torch
 import trimesh
 
-import eden as en
 from eden.engine.solvers.nedo import (
     NedoCloth,
     NedoColliderContact,
@@ -43,20 +42,10 @@ RECORDED = (("cloth_sphere", "step077"), ("tet_drop", "step065"))
 DT = 1.0 / 300.0
 
 
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cpu():
-    """Initialize Genesis on the CPU in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-
-    Debug mode turns fast math off, as the recordings are judged (BRIEF, force tolerance). With fast math the moving
-    box's forces differ from the PR's by up to 3e-5 of their largest row: the friction direction of a slip of a few
-    eps_u amplifies the reassociated rounding of ``(bx - bx_prev) / dt * dt``.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cpu, precision="32", seed=0, debug=True, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+# Debug mode turns fast math off, as the recordings are judged (BRIEF, force tolerance). With fast math the moving
+# box's forces differ from the PR's by up to 3e-5 of their largest row: the friction direction of a slip of a few
+# eps_u amplifies the reassociated rounding of ``(bx - bx_prev) / dt * dt``.
+pytestmark = pytest.mark.usefixtures("genesis_on_cpu_debug")
 
 
 # ----------------------------------------------------------------------------------------------------------------

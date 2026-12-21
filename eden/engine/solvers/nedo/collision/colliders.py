@@ -303,45 +303,73 @@ def func_sdf_cylinder(p, radius, half_height):
 
 @qd.func
 def func_triangle_closest_point(a, b, c, p):
-    """The point of triangle ``abc`` closest to ``p`` (the regions of Ericson's ``ClosestPtPointTriangle``, as Newton's
-    ``triangle_closest_point_barycentric``).
+    """Closest point of triangle ``(a, b, c)`` to ``p`` and its barycentric weights (register-only Ericson/Warp
+    ``ClosestPtPointTriangle``, with zero-denominator guards for degenerate triangles).
     """
     zero = qd.f32(0.0)
+    one = qd.f32(1.0)
     ab = b - a
     ac = c - a
     ap = p - a
     d1 = ab.dot(ap)
     d2 = ac.dot(ap)
+    d3 = zero
+    d4 = zero
+    d5 = zero
+    d6 = zero
+    va = zero
+    vb = zero
+    vc = zero
     closest = a
-    if not (d1 <= zero and d2 <= zero):
+    bary = qd.Vector([one, zero, zero], dt=qd.f32)
+    done = 0
+    if d1 <= zero and d2 <= zero:
+        done = 1
+    if done == 0:
         bp = p - b
         d3 = ab.dot(bp)
         d4 = ac.dot(bp)
         if d3 >= zero and d4 <= d3:
             closest = b
-        else:
-            vc = d1 * d4 - d3 * d2
-            if vc <= zero and d1 >= zero and d3 <= zero and d1 - d3 > zero:
-                closest = a + ab * (d1 / (d1 - d3))
-            else:
-                cp = p - c
-                d5 = ab.dot(cp)
-                d6 = ac.dot(cp)
-                if d6 >= zero and d5 <= d6:
-                    closest = c
-                else:
-                    vb = d5 * d2 - d1 * d6
-                    if vb <= zero and d2 >= zero and d6 <= zero and d2 - d6 > zero:
-                        closest = a + ac * (d2 / (d2 - d6))
-                    else:
-                        va = d3 * d6 - d5 * d4
-                        edge_denom = (d4 - d3) + (d5 - d6)
-                        if va <= zero and (d4 - d3) >= zero and (d5 - d6) >= zero and edge_denom > zero:
-                            closest = b + (c - b) * ((d4 - d3) / edge_denom)
-                        elif va + vb + vc > zero:
-                            denom = qd.f32(1.0) / (va + vb + vc)
-                            closest = a + ab * (vb * denom) + ac * (vc * denom)
-    return closest
+            bary = qd.Vector([zero, one, zero], dt=qd.f32)
+            done = 1
+    if done == 0:
+        vc = d1 * d4 - d3 * d2
+        if vc <= zero and d1 >= zero and d3 <= zero and d1 - d3 > zero:
+            v = d1 / (d1 - d3)
+            closest = a + v * ab
+            bary = qd.Vector([one - v, v, zero], dt=qd.f32)
+            done = 1
+    if done == 0:
+        cp = p - c
+        d5 = ab.dot(cp)
+        d6 = ac.dot(cp)
+        if d6 >= zero and d5 <= d6:
+            closest = c
+            bary = qd.Vector([zero, zero, one], dt=qd.f32)
+            done = 1
+    if done == 0:
+        vb = d5 * d2 - d1 * d6
+        if vb <= zero and d2 >= zero and d6 <= zero and d2 - d6 > zero:
+            w = d2 / (d2 - d6)
+            closest = a + w * ac
+            bary = qd.Vector([one - w, zero, w], dt=qd.f32)
+            done = 1
+    if done == 0:
+        va = d3 * d6 - d5 * d4
+        edge_denom = (d4 - d3) + (d5 - d6)
+        if va <= zero and (d4 - d3) >= zero and (d5 - d6) >= zero and edge_denom > zero:
+            w = (d4 - d3) / edge_denom
+            closest = b + w * (c - b)
+            bary = qd.Vector([zero, one - w, w], dt=qd.f32)
+            done = 1
+    if done == 0 and va + vb + vc > zero:
+        denom = one / (va + vb + vc)
+        v = vb * denom
+        w = vc * denom
+        closest = a + ab * v + ac * w
+        bary = qd.Vector([one - v - w, v, w], dt=qd.f32)
+    return closest, bary
 
 
 @qd.func
@@ -384,7 +412,7 @@ def func_sdf_mesh(p, face_start, face_end, max_dist, meshes: NedoColliderMeshes)
         vc = meshes.verts[face[2]]
         aabb_min = qd.min(aabb_min, qd.min(va, qd.min(vb, vc)))
         aabb_max = qd.max(aabb_max, qd.max(va, qd.max(vb, vc)))
-        candidate = func_triangle_closest_point(va, vb, vc, p)
+        candidate, _ = func_triangle_closest_point(va, vb, vc, p)
         dist2 = (p - candidate).dot(p - candidate)
         if dist2 < best:
             best = dist2
