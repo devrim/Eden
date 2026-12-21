@@ -14,7 +14,6 @@ import pytest
 import torch
 import trimesh
 
-import eden as en
 from eden.engine.solvers.nedo import NedoColliderContact, NedoOptions, create_nedo_scene
 from eden.engine.solvers.nedo.materials import NedoRigid
 from eden.engine.solvers.nedo.network import NetworkTopology
@@ -39,16 +38,7 @@ from tests.engine.solvers.nedo.rigid_examples import (
 RTOL = 1.0e-6
 
 
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cpu():
-    """Initialize Genesis on the CPU in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cpu, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_cpu")
 
 
 def _relative_error(mine, recorded) -> float:

@@ -32,7 +32,6 @@ import pytest
 import quadrants as qd
 import torch
 
-import eden as en
 from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoJointsInfo
 from eden.engine.solvers.nedo.rigid_forces import NedoRigidForcePass, RigidForceTerms
 from eden.engine.solvers.nedo.rigid_model import (
@@ -58,16 +57,7 @@ TERM_TOLERANCE = 1.0e-5
 DISTANCE_KE, DISTANCE_KD = 1.0e5, 0.0
 
 
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cpu():
-    """Initialize Genesis on the CPU in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cpu, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_cpu")
 
 
 # ----------------------------------------------------------------------------------------------------------------

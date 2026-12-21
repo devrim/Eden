@@ -52,19 +52,19 @@ from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
 
 from eden.engine.solvers.nedo.collision.box_box import (
     func_box_box_contacts,
-    func_cross,
-    func_dot,
-    func_length,
     func_mat_t_vec,
     func_mat_vec,
-    func_normalize,
     func_rot_columns,
     func_row3,
 )
 from eden.engine.solvers.nedo.data import BODIES
 from eden.engine.solvers.nedo.forces import func_projected_isotropic_friction
 from eden.engine.solvers.nedo.rigid_geom import (  # noqa: F401
+    func_cross,
+    func_dot,
     func_identity_tf,
+    func_length,
+    func_normalize,
     func_quat_mul,
     func_quat_rotate,
     func_quat_rotate_inv,

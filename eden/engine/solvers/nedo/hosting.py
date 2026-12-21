@@ -52,8 +52,7 @@ if TYPE_CHECKING:
     from genesis.options.morphs import Morph
     from genesis.options.surfaces import Surface
 
-    from eden.engine.solvers.nedo.entity import NedoEntity
-    from eden.engine.solvers.nedo.rigid_entity import NedoRigidEntity
+    from eden.engine.solvers.nedo.entity import NedoEntity, NedoRigidEntity
 
 _SOLVER_NAME = "NeDO solver"
 _NEDO_MATERIAL_BASES = (nedo_materials.NedoMaterial, nedo_materials.NedoRigid)

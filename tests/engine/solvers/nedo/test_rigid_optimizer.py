@@ -26,7 +26,6 @@ import quadrants as qd
 import torch
 from genesis.utils.data import DataKind, iter_data
 
-import eden as en
 from eden.engine.solvers.nedo.checkpoint import RIGID_WEIGHTS, fetch_nedo_weights, load_nedo_checkpoint
 from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology
 from eden.engine.solvers.nedo.rigid_optimizer import NedoRigidOptimizer
@@ -42,16 +41,7 @@ START_LOG_SCALE = float(np.float32(math.log(1.0e-4)))
 CARRY_RADIUS = math.log(1.0e8)
 
 
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cpu():
-    """Initialize Genesis on the CPU in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cpu, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_cpu")
 
 
 @pytest.fixture(scope="module")

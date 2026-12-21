@@ -1489,7 +1489,7 @@ def test_sdf_box_edge_normal_and_mesh_deep_interior_and_face_normal(tmp_path):
         _d, n = func_sdf_box(qd.Vector([0.0, 1.0, 1.0], dt=qd.f32), qd.f32(1.0), qd.f32(1.0), qd.f32(1.0))
         for k in qd.static(range(3)):
             out_n[k] = n[k]
-        cp = func_triangle_closest_point(
+        cp, _ = func_triangle_closest_point(
             qd.Vector([0.0, 0.0, 0.0], dt=qd.f32),
             qd.Vector([0.0, 0.0, 0.0], dt=qd.f32),
             qd.Vector([0.0, 1.0, 0.0], dt=qd.f32),

@@ -24,7 +24,6 @@ import pytest
 import quadrants as qd
 import torch
 
-import eden as en
 from eden.engine.solvers.nedo import NedoColliderContact, NedoOptions, create_nedo_scene, rigid_model
 from eden.engine.solvers.nedo.checkpoint import DEFORMABLE_WEIGHTS
 from eden.engine.solvers.nedo.materials import NedoRigid
@@ -52,16 +51,7 @@ STEP_ONE_POSITION, STEP_ONE_ANGLE = 1.0e-5, 1.0e-5
 MARGIN = 0.0025
 
 
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cpu():
-    """Initialize Genesis on the CPU in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cpu, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_cpu")
 
 
 def _recording(name: str, file: str) -> dict[str, torch.Tensor]:

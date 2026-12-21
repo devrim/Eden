@@ -22,8 +22,14 @@ given by its half extents.
 """
 
 import quadrants as qd
+from genesis.utils.misc import qd_isfinite
 
 from eden.engine.solvers.nedo.rigid_geom import (
+    func_cross,
+    func_dot,
+    func_length,
+    func_length_sq,
+    func_normalize,
     func_quat_inverse,
     func_quat_mul,
     func_quat_rotate,
@@ -49,41 +55,8 @@ def func_v2(x, y):
 
 
 @qd.func
-def func_length(v):
-    """Warp's ``length`` of a 3-vector."""
-    return qd.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-
-
-@qd.func
-def func_length_sq(v):
-    """Warp's ``length_sq`` of a 3-vector: ``dot(v, v)``."""
-    return v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
-
-
-@qd.func
-def func_dot(a, b):
-    """Warp's ``dot`` of 3-vectors: the products summed left to right."""
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-@qd.func
 def func_dot2(a, b):
     return a[0] * b[0] + a[1] * b[1]
-
-
-@qd.func
-def func_cross(a, b):
-    return qd.Vector([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dt=qd.f32)
-
-
-@qd.func
-def func_normalize(v):
-    """Warp's ``normalize``: ``v / |v|``, or 0 for a zero vector."""
-    length = func_length(v)
-    out = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
-    if length > qd.f32(0.0):
-        out = v / length
-    return out
 
 
 @qd.func
@@ -110,12 +83,6 @@ def func_rot_columns(q):
     c1 = func_quat_rotate(q, qd.Vector([0.0, 1.0, 0.0], dt=qd.f32))
     c2 = func_quat_rotate(q, qd.Vector([0.0, 0.0, 1.0], dt=qd.f32))
     return c0, c1, c2
-
-
-@qd.func
-def func_is_finite(x):
-    """Warp's ``isfinite``: false for an infinity or a NaN."""
-    return qd.abs(x) <= qd.f32(3.4028234663852886e38)
 
 
 @qd.func
@@ -835,7 +802,7 @@ def func_mpr_raycast(half_a, half_b, q_b, p_b, extend, normal):
                 qd.f32(1e-7) * tolerance,
                 qd.f32(0.0),
             )
-            if not separated or not func_is_finite(gap) or gap < qd.f32(0.0):
+            if not separated or not qd_isfinite(gap) or gap < qd.f32(0.0):
                 break
             pb = pb - translation * direction
             physical_delta = pa - pb
@@ -864,7 +831,7 @@ def func_mpr_raycast(half_a, half_b, q_b, p_b, extend, normal):
                 pa = center + qd.f32(0.5) * ray_depth * direction
                 pb = center - qd.f32(0.5) * ray_depth * direction
             if (
-                func_is_finite(depth)
+                qd_isfinite(depth)
                 and depth >= qd.f32(0.0)
                 and physical_length <= qd.abs(penetration - extend) + accuracy
                 and qd.abs(func_length_sq(separating_normal) - qd.f32(1.0)) <= qd.f32(1e-4)

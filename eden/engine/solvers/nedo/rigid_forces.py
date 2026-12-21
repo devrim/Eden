@@ -41,8 +41,8 @@ bits.
 Layout and order
 ----------------
 The bodies' arrays are the S3.2 structs of :mod:`eden.engine.solvers.nedo.data`: :class:`NedoBodies` (state, the
-iterate is ``q``), :class:`NedoBodiesInfo` and :class:`NedoJointsInfo`. Poses are Newton transforms of 7 float32
-``(px, py, pz, qx, qy, qz, qw)``; velocities and wrenches are ``(linear, angular)`` in the world frame, the linear
+iterate is ``q``), :class:`NedoBodiesInfo` and :class:`NedoJointsInfo`. Poses are 7-vectors
+``(px, py, pz, qw, qx, qy, qz)`` using Eden's canonical ``(w, x, y, z)`` quaternion order; velocities and wrenches are ``(linear, angular)`` in the world frame, the linear
 velocity that of the centre of mass and the torque about it. Every per-environment array has the environment last.
 
 The force pass is two loops: one thread per (joint, environment) writes the wrench of the joint on its child into
@@ -108,7 +108,11 @@ from genesis.utils.data import ENVS, Config, Data, DataKind, field
 
 from eden.engine.solvers.nedo.data import BODIES, JOINTS, NedoBodies, NedoBodiesInfo, NedoJointsInfo
 from eden.engine.solvers.nedo.optimizer import INITIALIZATIONS
+from eden.engine.solvers.nedo.rigid_geom import func_cross as func_rb_cross
+from eden.engine.solvers.nedo.rigid_geom import func_dot as func_rb_dot
 from eden.engine.solvers.nedo.rigid_geom import func_identity_tf
+from eden.engine.solvers.nedo.rigid_geom import func_length as func_rb_length
+from eden.engine.solvers.nedo.rigid_geom import func_normalize as func_rb_normalize
 from eden.engine.solvers.nedo.rigid_geom import func_quat_inverse as func_rb_quat_inverse
 from eden.engine.solvers.nedo.rigid_geom import func_quat_mul as func_rb_quat_mul
 from eden.engine.solvers.nedo.rigid_geom import func_quat_normalize as func_rb_quat_normalize
@@ -120,6 +124,7 @@ from eden.engine.solvers.nedo.rigid_geom import func_tf_point as func_rb_tf_poin
 from eden.engine.solvers.nedo.rigid_geom import func_tf_pos as func_rb_pos
 from eden.engine.solvers.nedo.rigid_geom import func_tf_pose as func_rb_pose
 from eden.engine.solvers.nedo.rigid_geom import func_tf_quat as func_rb_quat
+from eden.engine.solvers.nedo.rigid_geom import func_vec_to_skew as func_rb_skew
 from eden.engine.solvers.nedo.rigid_model import (
     JOINT_BALL,
     JOINT_DISTANCE,
@@ -210,35 +215,10 @@ class RigidForceTerms(Config):
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# Vector, quaternion and transform operations (quaternions are wxyz, backed by eden.engine.solvers.nedo.rigid_geom).
+# Matrix and rotation operations (vector, quaternion and transform ops are imported from rigid_geom).
 # Every float literal is wrapped in qd.f32: a bare literal takes Genesis' precision, and at precision 64 it would
-# precision, and at precision 64 it would promote the arithmetic around it to float64.
+# promote the arithmetic around it to float64.
 # ----------------------------------------------------------------------------------------------------------------
-
-
-@qd.func
-def func_rb_dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-@qd.func
-def func_rb_cross(a, b):
-    return qd.Vector([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dt=qd.f32)
-
-
-@qd.func
-def func_rb_length(v):
-    return qd.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-
-
-@qd.func
-def func_rb_normalize(v):
-    """Warp's ``normalize``: ``v / |v|``, the zero vector for a zero vector."""
-    length = func_rb_length(v)
-    out = qd.Vector.zero(qd.f32, 3)
-    if length > 0.0:
-        out = v / length
-    return out
 
 
 @qd.func
@@ -282,16 +262,6 @@ def func_rb_identity_minus_outer(a):
 
 
 @qd.func
-def func_rb_skew(v):
-    return qd.Matrix([[qd.f32(0.0), -v[2], v[1]], [v[2], qd.f32(0.0), -v[0]], [-v[1], v[0], qd.f32(0.0)]], dt=qd.f32)
-
-
-@qd.func
-def func_rb_quat_dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
-
-
-@qd.func
 def func_rb_axis_angle(q):
     """Axis-angle of a wxyz quaternion: the unit axis (negated for ``w < 0``) and ``2 atan2(|v|, |w|)``."""
     v = qd.Vector([q[1], q[2], q[3]], dt=qd.f32)
@@ -309,7 +279,7 @@ def func_rb_quat_velocity(q_now, q_prev, dt):
     """
     q1 = func_rb_quat_normalize(q_now)
     q0 = func_rb_quat_normalize(q_prev)
-    if func_rb_quat_dot(q1, q0) < 0.0:
+    if q1.dot(q0) < qd.f32(0.0):
         q0 = -q0
     dq = func_rb_quat_normalize(func_rb_quat_mul(q1, func_rb_quat_inverse(q0)))
     axis, angle = func_rb_axis_angle(dq)

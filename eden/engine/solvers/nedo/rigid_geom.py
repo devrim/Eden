@@ -13,7 +13,48 @@ from genesis.utils.geom import (
     qd_rotvec_to_quat,
     qd_transform_by_quat_fast,
     qd_transform_by_trans_quat_fast,
+    qd_vec_to_skew,
 )
+
+
+@qd.func
+def func_length(v):
+    """Warp's ``length``. ``Vector.norm`` is avoided: at Genesis precision 64 it computes in float64."""
+    return qd.sqrt(v.norm_sqr())
+
+
+@qd.func
+def func_normalize(v):
+    """Warp's ``normalize``: ``v / |v|``, or 0 for a zero vector."""
+    length = func_length(v)
+    out = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
+    if length > qd.f32(0.0):
+        out = v / length
+    return out
+
+
+@qd.func
+def func_dot(a, b):
+    """Float32 dot product of two 3-vectors."""
+    return a.dot(b)
+
+
+@qd.func
+def func_cross(a, b):
+    """Float32 cross product of two 3-vectors."""
+    return a.cross(b)
+
+
+@qd.func
+def func_length_sq(v):
+    """Squared length ``dot(v, v)`` of a float32 3-vector."""
+    return v.norm_sqr()
+
+
+@qd.func
+def func_vec_to_skew(v):
+    """Float32 3x3 skew-symmetric matrix of 3-vector ``v``."""
+    return qd.cast(qd_vec_to_skew(v), qd.f32)
 
 
 @qd.func

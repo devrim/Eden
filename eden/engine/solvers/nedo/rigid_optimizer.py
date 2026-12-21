@@ -70,12 +70,12 @@ import genesis as gs
 import numpy as np
 import quadrants as qd
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
+from genesis.utils.misc import qd_isfinite
 
 from eden.engine.solvers.nedo.data import BODIES
 from eden.engine.solvers.nedo.optimizer import (
     HISTORY_AT_STEP_START,
     func_nedo_at_least,
-    func_nedo_is_finite,
     func_nedo_soft_clip,
 )
 from eden.engine.solvers.nedo.rigid_geom import (
@@ -227,23 +227,13 @@ _SCRATCH_LAYOUT = _row_major(
 # Functions
 # ----------------------------------------------------------------------------------------------------------------
 #
-# Quaternions are Newton's and Warp's, ``(x, y, z, w)``. Each function is written in the operation order of the Warp
-# function it ports, so that the CPU results round as the PR's.
+# Quaternions are Eden's canonical ``(w, x, y, z)`` (backed by ``rigid_geom``).
 
 
 @qd.func
 def func_nedo_rigid_is_free(inv_mass: qd.template(), i_n):
     """A body the optimizer moves: positive effective inverse mass (``body_inv_mass_effective``)."""
     return inv_mass[i_n] > qd.f32(0.0)
-
-
-@qd.func
-def func_nedo_rigid_cross(a, b):
-    """``a x b`` as ``wp.cross``."""
-    return qd.Vector(
-        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
-        dt=qd.f32,
-    )
 
 
 @qd.func
@@ -506,12 +496,8 @@ def func_nedo_rigid_evaluate_update(
             func_quat_rotate(q, qd.exp(scratch.new_log_scale[i_g, i_b, 1]) * func_nedo_rigid_part(direction, 1)),
         )
         scratch.proposed[i_n, i_b] = proposed
-        finite = True
-        for c in qd.static(range(VECTOR_SIZE)):
-            if not func_nedo_is_finite(proposed[c]):
-                finite = False
         update = qd.Vector.zero(qd.f32, VECTOR_SIZE)
-        if finite and free:
+        if qd_isfinite(proposed) and free:
             update = proposed
         scratch.update[i_n, i_b] = update
 
@@ -599,9 +585,8 @@ def func_nedo_rigid_commit(
             scratch.direction[i_n, i_b] = direction
         g = scratch.gradient[i_n, i_b]
         flag = 0
-        for c in qd.static(range(VECTOR_SIZE)):
-            if not (func_nedo_is_finite(g[c]) and func_nedo_is_finite(direction[c]) and func_nedo_is_finite(p[c])):
-                flag = 1
+        if not (qd_isfinite(g) and qd_isfinite(direction) and qd_isfinite(p)):
+            flag = 1
         scratch.body_flag[i_n, i_b] = flag
     # 2. group flag, log step scale
     for i in range(qd.static(sizes.groups * sizes.envs)):
@@ -609,7 +594,7 @@ def func_nedo_rigid_commit(
         i_b = i % sizes.envs
         flag = 0
         for i_s in qd.static(range(SCALE_SIZE)):
-            if not func_nedo_is_finite(scratch.new_log_scale[i_g, i_b, i_s]):
+            if not qd_isfinite(scratch.new_log_scale[i_g, i_b, i_s]):
                 flag = 1
         for k in range(graph.group_ptr[i_g], graph.group_ptr[i_g + 1]):
             flag = qd.max(flag, scratch.body_flag[graph.group_bodies[k], i_b])

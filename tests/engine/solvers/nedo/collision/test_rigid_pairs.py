@@ -25,7 +25,6 @@ import pytest
 import quadrants as qd
 import torch
 
-import eden as en
 from eden.engine.solvers.nedo.collision.rigid_pairs import (
     NEWTON_BOX,
     NEWTON_CAPSULE,
@@ -49,16 +48,7 @@ FRICTION_EPSILON = 1.0e-2
 RECORD_KEYS = ("point0", "point1", "offset0", "offset1", "normal", "margin0", "margin1")
 
 
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cpu():
-    """Initialize Genesis on the CPU in single precision with fast math off (debug), then leave it as the suite's
-    session fixture (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cpu, precision="32", seed=0, debug=True, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_cpu_debug")
 
 
 # ----------------------------------------------------------------------------------------------------------------
