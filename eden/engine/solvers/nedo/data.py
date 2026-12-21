@@ -13,14 +13,6 @@ the arrays through ``NedoSolver.data`` as it does a stock solver's:
 
 The body-particle contact records are declared with the contact detection (``collision/colliders.py``).
 
-NeDO bodies (stage 3, spec section 12) have structs of their own, allocated only in a scene holding at least one
-NeDO body, so that a particle-only scene allocates, passes and launches nothing for them: the state
-:class:`NedoBodies` (``NedoSolver.nedo_bodies``) and the model :class:`NedoRigidInfo` (``NedoSolver.nedo_rigid_info``),
-filled from the host model :class:`~eden.engine.solvers.nedo.rigid_model.NedoRigidModel`. They keep Newton's layouts,
-so that a kernel ported from Newton reads them as Newton's arrays: a pose is a Newton transform of 7 float32 ``(px, py,
-pz, qx, qy, qz, qw)`` (quaternion xyzw, unlike Genesis' wxyz), a body velocity or wrench is 6 float32 ``(linear,
-angular)`` in the world frame, the linear velocity that of the centre of mass and the torque about it.
-
 The element structs of the model (triangles, tetrahedra, bending edges, springs, the graph of the network and the
 rest frames) and the per-iteration buffers of the stepper are declared by the modules that read them (``model.py``,
 ``forces.py``, ``optimizer.py``, ``stepper.py``) and registered with ``NedoSolver.register_struct``.

@@ -33,7 +33,6 @@ from eden.engine.solvers.nedo.checkpoint import fetch_nedo_weights
 from eden.engine.solvers.nedo.collision.truncation import NedoTruncationState
 from eden.engine.solvers.nedo.data import NedoParticles, NedoParticlesInfo
 from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements, func_nedo_forces
-from eden.engine.solvers.nedo.morphs import quat_rotate
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoClothSpec, NedoSoftGrid
 from eden.engine.solvers.nedo.stepper import (
     NedoLearnedStepper,
@@ -42,6 +41,7 @@ from eden.engine.solvers.nedo.stepper import (
     func_nedo_finalize,
     func_nedo_pin,
 )
+from eden.utils.geom import transform_by_quat
 from tests.engine.solvers.nedo.reference_contact import (
     detect_self_contact,
     p4_prepare_pass,
@@ -107,7 +107,7 @@ def tet_block_placement(k: int) -> tuple[tuple[float, ...], tuple[float, ...]]:
     half_angle = f32(0.5 + 0.3 * k) * f32(0.5)
     quat = np.array([np.cos(half_angle, dtype=f32), *(axis * np.sin(half_angle, dtype=f32))], f32)
     half = np.full((1, 3), f32(0.5 * 6 * 0.025), f32)
-    corner = np.array([(-0.2, 0.2)[k], 0.0, 0.3], f32) - quat_rotate(quat, half)[0]
+    corner = np.array([(-0.2, 0.2)[k], 0.0, 0.3], f32) - transform_by_quat(half, quat)[0]
     return tuple(map(float, corner)), tuple(map(float, quat))
 
 
