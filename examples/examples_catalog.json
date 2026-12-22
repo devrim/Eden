@@ -1404,6 +1404,18 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/instruments",
+    "path": "examples/recipes/physics/instruments.py",
+    "tier": "recipe",
+    "purpose": "Play a double-headed drum, acoustic guitar or harp and export the vibrating 3D geometry.",
+    "capabilities": [
+      "solver.vibration"
+    ],
+    "hardware": "cpu",
+    "run": "uv run python examples/recipes/physics/instruments.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/ipc_objects_falling",
     "path": "examples/recipes/physics/ipc_objects_falling.py",
     "tier": "recipe",

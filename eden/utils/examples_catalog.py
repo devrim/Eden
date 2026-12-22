@@ -130,6 +130,8 @@ EXCLUDE = frozenset(
         "examples/recipes/physics/_aero_video.py",
         "examples/recipes/physics/_open_flow_video.py",
         "examples/recipes/physics/_strong_video.py",
+        "examples/recipes/physics/_instrument_assets.py",
+        "examples/recipes/physics/_instrument_video.py",
         "examples/recipes/physics/_resonance_video.py",
         "examples/recipes/physics/_vibration_video.py",
         "examples/recipes/physics/_tunnel_models.py",

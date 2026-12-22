@@ -16,6 +16,8 @@ class Surface:
     points: np.ndarray
     weights: np.ndarray
     basis: Callable[[np.ndarray], np.ndarray]
+    vertices: np.ndarray | None = None
+    faces: np.ndarray | None = None
 
     def at(self, points):
         """Rows map DOFs to displacements. The transpose distributes point loads by virtual work."""
@@ -118,26 +120,77 @@ def drumhead(*, radius=0.165, tension=2400.0, areal_density=0.35, rings=12):
         theta = np.arange(6 * j) * np.pi / (3 * j)
         circles.append(radius * j / rings * np.column_stack([np.cos(theta), np.sin(theta)]))
     mesh = Delaunay(np.vstack(circles))
-    tri = mesh.simplices
+    free = len(mesh.points) - len(circles[-1])
+    return _triangles(mesh, free, tension, areal_density)
+
+
+def mesh_plate(interior, rim, *, rigidity, areal_density, hole=None):
+    """Thin plate approximation on a planar point cloud with a clamped outer polygon.
+
+    The rim and optional guided hole must be ordered loops. Uses a squared
+    lumped FEM Laplacian bending energy with rigidity in N m. Coordinates
+    are in m. Boundaries must be sampled finely enough to be Delaunay edges.
+    """
+    from shapely import Polygon, contains_xy
+
+    _positive(rigidity=rigidity, areal_density=areal_density)
+    inner = [] if hole is None else [hole]
+    polygon = Polygon(rim, inner)
+    if not polygon.is_valid or not polygon.area:
+        raise ValueError("Provide a simple rim enclosing the optional hole.")
+    mesh = Delaunay(np.vstack([interior, *inner, rim]))
+    center = mesh.points[mesh.simplices].mean(1)
+    active = contains_xy(polygon, *center.T)
+    faces = mesh.simplices[active]
+    edges, counts = np.unique(
+        np.sort(np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1), axis=0, return_counts=True
+    )
+    start = len(interior)
+    boundary = []
+    for loop in [*inner, rim]:
+        idx = np.arange(start, start + len(loop))
+        boundary.extend(tuple(sorted(pair)) for pair in zip(idx, np.roll(idx, 1)))
+        start += len(loop)
+    if set(map(tuple, edges[counts == 1])) != set(boundary) or len(np.unique(faces)) != len(mesh.points):
+        raise ValueError("Refine boundary loops and keep interior points inside the plate and away from edges.")
+    return _triangles(mesh, len(mesh.points) - len(rim), rigidity, areal_density, active=active, bending=True)
+
+
+def _triangles(mesh, free, scale, areal_density, *, active=None, bending=False):
+    if active is None:
+        active = np.ones(len(mesh.simplices), dtype=bool)
+    tri = mesh.simplices[active]
     nodes = mesh.points[tri]
     # Rows of the inverse affine map are the first two barycentric gradients.
-    inv = mesh.transform[:, :2, :]
+    inv = mesh.transform[active, :2, :]
     grad = np.concatenate([inv, -inv.sum(1, keepdims=True)], axis=1)
     area = 0.5 / abs(np.linalg.det(inv))
     k = np.zeros((len(mesh.points),) * 2)
     m = np.zeros_like(k)
     indices = (tri[:, :, None], tri[:, None, :])
-    np.add.at(k, indices, tension * area[:, None, None] * (grad @ grad.transpose(0, 2, 1)))
+    np.add.at(k, indices, area[:, None, None] * (grad @ grad.transpose(0, 2, 1)))
     np.add.at(m, indices, areal_density * area[:, None, None] * (1 + np.eye(3)) / 12)
-    free = len(k) - len(circles[-1])
+    if bending:
+        # Include boundary rows to penalize slope at both the clamped rim
+        # and the guided hole, whose vertical displacement is unconstrained.
+        lumped = m.sum(1) / areal_density
+        k = k.T @ (k / lumped[:, None])
+    k *= scale
 
     def basis(xy):
         cell = mesh.find_simplex(xy)
-        if (cell < 0).any():
-            raise ValueError("Point outside the triangulated drumhead. Move it inside the rim.")
-        uv = np.einsum("nij,nj->ni", inv[cell], xy - mesh.transform[cell, 2])
+        # A vertex on the hole can be assigned to either adjacent triangle.
+        for i in np.flatnonzero((cell >= 0) & ~active[cell]):
+            for candidate in np.flatnonzero(active):
+                uv = mesh.transform[candidate, :2] @ (xy[i] - mesh.transform[candidate, 2])
+                if uv.min() >= -1e-10 and uv.sum() <= 1 + 1e-10:
+                    cell[i] = candidate
+                    break
+        if (cell < 0).any() or not active[cell].all():
+            raise ValueError("Point outside the triangulated surface. Move it inside the rim.")
+        uv = np.einsum("nij,nj->ni", mesh.transform[cell, :2], xy - mesh.transform[cell, 2])
         a = np.zeros((len(xy), len(k)))
-        a[np.arange(len(xy))[:, None], tri[cell]] = np.column_stack([uv, 1 - uv.sum(1)])
+        a[np.arange(len(xy))[:, None], mesh.simplices[cell]] = np.column_stack([uv, 1 - uv.sum(1)])
         return a[:, :free]
 
-    return Surface(k[:free, :free], m[:free, :free], nodes.mean(1), area, basis)
+    return Surface(k[:free, :free], m[:free, :free], nodes.mean(1), area, basis, mesh.points, tri)

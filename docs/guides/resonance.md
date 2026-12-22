@@ -51,6 +51,62 @@ Rayleigh integral and a rear port monopole 12 cm behind the center feed two virt
 The pressure model is approximate. There is no exterior scattering, room response or radiation loading.
 
 This is a small-motion model with prescribed strikes and one-way string input. The cavity assumes
-spatially uniform pressure, most accurate below the first internal standing wave. It omits higher
+spatially uniform pressure, most accurate below the first internal standing wave. This single-head example omits higher
 air modes, a second drumhead and nonlinear tension changes. Refine the mesh and raise the mode count
 to check convergence for high notes. Dense assembly and full audio-rate modal storage target short clips.
+
+## Play three 3D instruments
+
+```bash
+uv run python examples/recipes/physics/instruments.py --case drum --video
+uv run python examples/recipes/physics/instruments.py --case guitar --video
+uv run python examples/recipes/physics/instruments.py --case harp --video
+```
+
+These examples generate original instrument geometry locally. They run on CPU, including the
+string solver. For the articulated harp performance, append
+`--input renders/vibration/vibration_harp.npz` to the harp command. With no input the string
+instruments play a sequence of individual releases. The six guitar strings use standard open
+tuning. Each independent response is shifted in time before driving the shared board.
+
+Open the animated GLB under `renders/instruments` in a viewer supporting morph targets.
+The MP4 includes the synchronized stereo mix. Use `-r` instead of `--video` to produce the
+GLB, WAV and NPZ without FFmpeg. Each GLB uses up to eight singular vectors per deforming
+mesh to compress the motion. The video uses the full sampled displacement. For visibility
+strings move at four times scale and the surface gain is printed in the video. Colors show
+opposite directions of motion. The NPZ contains unscaled forces, microphone and cavity pressures,
+and sampled modal coordinates. The 50 Hz animation samples peak motion in each interval and
+cannot resolve audio-rate oscillations.
+
+### How the geometry participates
+
+- The drum uses two triangulated membranes separated by 15 cm, tensioned at 2400 and
+  1700 N/m. Both use outward displacement, so equal and opposite displacements conserve
+  volume. A sealed uniform air spring couples the heads. Both radiate as sheets of
+  monopoles with distinct propagation delays. The inset looks up at the lower head.
+- The guitar soundboard uses its own triangular mesh, including the waist and soundhole.
+  A squared discrete Laplacian approximates bending. The rim is clamped and the hole edge
+  can move vertically with a slope penalty. The port radiates from the hole center.
+- The harp uses the rectangular orthotropic plate and eight bridge loads. The string
+  axes are mapped into the 3D frame. The frame, shell, neck and fittings remain rigid.
+  The models describe transverse dynamics on surfaces embedded in 3D. They omit solid
+  elasticity of the frame and feedback from the bridge to the strings.
+
+### Nonlinear stick contact
+
+```python
+from eden.extensions.acoustics import Cavity, drumhead, render_body, solve_modes, strike
+
+modes = solve_modes(drumhead(), Cavity(0.013, 0), rear=drumhead(tension=1700), depth=0.15, count=120)
+point = [0.095, 0.0]
+hit = strike(modes, point, 48000, speed=1.0, mass=0.004)
+response = render_body(modes, [point], hit.force[:, None])
+lower_center = response.coordinates @ modes.rear.at([[0, 0]])[0]
+```
+
+The tip is a free effective mass moving along the surface normal. Its repulsive Hertz force
+depends on the evolving overlap to the power 3/2 and a rate loss. Each 48 kHz step solves
+one scalar equation for the endpoint overlap using the exact modal response to a held force.
+The stick receives the opposite impulse. Use the same damping for contact and audio replay.
+The two example strikes start separately from rest with the same incident speed. Gravity,
+rotation, tangential friction and hand forces are omitted.
