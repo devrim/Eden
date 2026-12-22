@@ -16,7 +16,7 @@ import quadrants as qd
 import torch
 from genesis.constants import link_ref_frame
 from genesis.engine.entities.rigid_entity import RigidLink
-from genesis.engine.render_context import ArrayRef, DynamicMesh, Shape, ShapeRoles
+from genesis.engine.render_context import ArrayRef, DynamicMesh, ScopedRenderContext, Shape, ShapeRoles
 from genesis.engine.solvers.base_solver import GravityMixin, TimeBasedMixin
 from genesis.engine.solvers.kinematic_solver import KinematicScopedRenderContext, KinematicSolver
 from genesis.engine.solvers.rigid.abd.accessor import (
@@ -3824,7 +3824,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._is_contacts_recorded = False
 
 
-class MochiScopedRenderContext(KinematicScopedRenderContext):
+# Genesis registers the context by its generic owner. Inheriting only the kinematic context
+# would replace the renderer for every KinematicSolver when this module is imported.
+class MochiScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext[MochiSolver]):
     """The visual geoms of the MochiSolver's rigid bodies, posed by their link as a kinematic solver's are, and the
     surfaces of its deformable bodies.
 
