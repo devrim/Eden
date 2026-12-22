@@ -913,7 +913,12 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             for geom in link.geoms:
                 if geom.type == gs.GEOM_TYPE.PLANE or not (geom.contype or geom.conaffinity):
                     continue
-                pos, normal, weight = build_geom_samples(geom, options.boundary_element_type)
+                pos, normal, weight = build_geom_samples(
+                    geom,
+                    options.boundary_element_type,
+                    subsampling_density=geom.entity.material.boundary_subsampling_density,
+                    subsampling_strategy=geom.entity.material.boundary_subsampling_strategy,
+                )
                 samples_pos.append(pos)
                 samples_normal.append(normal)
                 samples_weight.append(weight)
@@ -1139,13 +1144,24 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     verts, sample_bary, weight = self._rod_samples(entity)
                 elif entity.contact_skin is not None:
                     verts, sample_bary, weight, normal_rest = build_skin_samples(
-                        entity.contact_skin, entity.init_positions, entity.elems, bary, ref_weights
+                        entity.contact_skin,
+                        entity.init_positions,
+                        entity.elems,
+                        bary,
+                        ref_weights,
+                        subsampling_density=entity.material.boundary_subsampling_density,
+                        subsampling_strategy=entity.material.boundary_subsampling_strategy,
                     )
                     skin_samples_idx.append(n_samples + np.arange(len(weight), dtype=gs.np_int))
                     skin_samples_normal.append(normal_rest)
                 else:
                     verts, sample_bary, weight = build_soft_samples(
-                        entity.init_positions, entity.surface_triangles, bary, ref_weights
+                        entity.init_positions,
+                        entity.surface_triangles,
+                        bary,
+                        ref_weights,
+                        subsampling_density=entity.material.boundary_subsampling_density,
+                        subsampling_strategy=entity.material.boundary_subsampling_strategy,
                     )
                 samples_verts.append(verts + entity.v_start)
                 samples_bary.append(sample_bary)
@@ -2282,14 +2298,19 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
         if self.has_soft:
             if soft_post_stage:
-                kernel_soft_post_stage(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
+                kernel_soft_post_stage(
+                    self.mochi_state, self.soft_info, self.soft_state, self.rigid_config, self.mochi_config
+                )
             if self.n_rod_elems > 0:
-                kernel_rod_post_stage(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
+                kernel_rod_post_stage(
+                    self.mochi_state, self.soft_info, self.soft_state, self.rigid_config, self.mochi_config
+                )
         if self.mochi_config.use_sleeping:
             kernel_update_sleep(
                 len(self._entities),
                 self.dyn_state,
                 self.dyn_info,
+                self.rigid_info,
                 self.mochi_info,
                 self.mochi_state,
                 self.soft_info,
@@ -2297,6 +2318,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.island_state,
                 self.rigid_config,
                 self.has_soft,
+                self.n_rod_elems > 0,
             )
         self._forward_kinematics()
         self._is_contacts_recorded = False
@@ -2520,6 +2542,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.soft_info,
                     self.soft_state,
                     self.rigid_config,
+                    self.mochi_config,
                     assem_obj,
                     assem_res,
                     assem_dres,
@@ -2668,7 +2691,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 if self.has_soft:
                     kernel_soft_apply_increment(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
                     if self.n_rod_elems > 0:
-                        kernel_rod_apply_increment(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
+                        kernel_rod_apply_increment(
+                            self.mochi_state, self.soft_info, self.soft_state, self.rigid_config, self.mochi_config
+                        )
                 self._forward_kinematics(with_velocity=False)
                 self._assemble(assem_res=True, assem_dres=False, skip_ls_done=True)
                 kernel_linesearch_decide(
@@ -2731,7 +2756,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     f"Mochi Newton solve failed during strong AERO coupling ({' and '.join(reasons)}). "
                     "Check `n_newton_iterations`, `newton_abs_tol`, precision, and timestep."
                 )
-            kernel_soft_post_stage(self.mochi_state, self.soft_info, state, self.rigid_config)
+            kernel_soft_post_stage(self.mochi_state, self.soft_info, state, self.rigid_config, self.mochi_config)
             return (
                 qd_to_torch(state.verts_pos, transpose=True, copy=True),
                 qd_to_torch(state.verts_vel, transpose=True, copy=True),

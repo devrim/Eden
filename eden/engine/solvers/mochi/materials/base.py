@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from genesis.engine.materials.base import Material
 from genesis.typing import NonNegativeFloat, PositiveFloat, ValidFloat
@@ -84,3 +84,11 @@ class Base[EntityT: "Entity"](Material[EntityT]):
     Set to 0 for an abrupt cutoff. Default is 0.1."""
     has_gravity: StrictBool = True
     contact_layer: str = "default"
+    boundary_subsampling_density: Annotated[ValidFloat, Field(gt=0.0, le=1.0)] = 1.0
+    """Fraction in (0, 1] of boundary collision triangles kept as active contact samples. Active samples are
+    reweighted by ``total_area / active_area`` so the subsampled surface integrates the full surface area without
+    extra sink-in. Default is 1.0 (no subsampling)."""
+    boundary_subsampling_strategy: Literal["uniform", "area_proportional"] = "uniform"
+    """Strategy for selecting active boundary faces when ``boundary_subsampling_density < 1.0``: ``"uniform"``
+    (deterministic jittered stratified sampling across consecutive face windows) or ``"area_proportional"``
+    (deterministic A-Res weighted reservoir sampling proportional to face area). Default is ``"uniform"``."""
