@@ -1607,6 +1607,19 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/vibrating_asset",
+    "path": "examples/recipes/physics/vibrating_asset.py",
+    "tier": "recipe",
+    "purpose": "Excite a GLB surface with native Genesis collisions or a two-way sphere contact.",
+    "capabilities": [
+      "solver.vibration",
+      "solver.rigid"
+    ],
+    "hardware": "gpu",
+    "run": "uv run python examples/recipes/physics/vibrating_asset.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/vibration",
     "path": "examples/recipes/physics/vibration.py",
     "tier": "recipe",
