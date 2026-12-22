@@ -152,6 +152,12 @@ class MochiConfig(Config):
     max_friction_anchors_per_sample: int
     # any spherical joint present (3x3 rotational joint friction Hessian blocks are compiled only then)
     has_spherical_joints: bool
+    # any articulated LBS skin or blended outer skin present
+    has_skinned: bool
+    # any nested soft actor attached in an articulated actor's skinned frame
+    has_nested_soft: bool
+    # any outer skin blended over nested soft actor vertices
+    has_blended_skin: bool
 
 
 # =========================================== collision geometry ===========================================
