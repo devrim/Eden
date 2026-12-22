@@ -6120,14 +6120,20 @@ Disabling either the layer pair or the entity pair suspends link overrides. Re-e
 A tetrahedral solid collider only detects samples inside its volume. Positive thresholds stop at the surface,
 and negative thresholds delay activation by the specified depth in the rest shape.</p>
 <h3 id="solver-options">Solver options<a class="headerlink" href="#solver-options" title="Permanent link">&para;</a></h3>
-<p><code>MochiOptions</code> carries the Newton loop (<code>n_newton_iterations</code>, default 4; <code>newton_abs_tol</code>, <code>newton_rel_tol</code>), the
-line search, the linear solver (<code>linear_solver</code>: <code>"auto"</code>, <code>"ldlt"</code> or <code>"pcg"</code>), the time integrator
+<p><code>MochiOptions</code> carries the Newton loop (<code>n_newton_iterations</code>, default 4; <code>newton_abs_tol</code>, <code>newton_rel_tol</code> — set <code>0</code> to
+disable the relative check), the line search (<code>linesearch_type</code>: <code>"residual_norm"</code>, <code>"armijo"</code>, <code>"wolfe_weak"</code>,
+<code>"wolfe_strong"</code>, or <code>"none"</code>; <code>linesearch_wolfe1</code>, <code>linesearch_wolfe2</code>, <code>n_linesearch_iterations</code>), the linear solver
+(<code>linear_solver</code>: <code>"auto"</code>, <code>"ldlt"</code> or <code>"pcg"</code>; <code>pcg_stopping_norm</code>: <code>"preconditioned_residual"</code> or
+<code>"residual_per_actor_weighted"</code>), the time integrator
 (<code>integrator</code>: <code>"backward_euler"</code> or <code>"bdf2"</code>), friction regularization, contact quadrature
 (<code>boundary_element_type</code>), soft joint limits (<code>joint_limit_stiffness</code>, default <code>1e4</code>), body sleeping
 (<code>use_sleeping</code>), divergence handling (<code>explosion_control</code>, default <code>True</code>) and the step kernel (<code>step_kernel</code>). The
 <a href="../../api/options/envs/">API reference</a> documents every field. With <code>explosion_control</code>, a substep whose residual
 blows up is flagged: the env is put back to its previous pose with zero velocity and the error reaches Eden's
 solver-error handling below.</p>
+<p>With <code>pcg_stopping_norm="residual_per_actor_weighted"</code>, the absolute PCG test bounds each actor's weighted
+residual by <code>pcg_abs_tol</code> before normalization. The solver divides the tolerance by the largest actor scale
+when testing the normalized norm. The relative stopping criterion can end the solve independently.</p>
 <p>The scripts in <code>examples/recipes/mochi/</code> cover each body type, articulated grasps, cloth and rods; the
 <a href="../../tasks/mochi/">Mochi tasks</a> are trainable examples.</p>
 <h2 id="solver-errors-and-recovery">Solver errors and recovery<a class="headerlink" href="#solver-errors-and-recovery" title="Permanent link">&para;</a></h2>
