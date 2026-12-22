@@ -382,9 +382,10 @@ rigid/articulated colliders to eliminate static creep), `presliding_displacement
 radius when elasto-plastic contact friction is active), `viscous_friction`, `normal_viscous_damping` (the restitution
 knob), `max_alignment_normals`, `alignment_smoothing_fraction` (default `0.1`, smoothstep transition width around
 `max_alignment_normals`), `boundary_subsampling_density` (default `1.0`; fraction in `(0, 1]` of boundary faces kept
-as active contact samples, reweighted by `total_area / active_area` so subsampled surfaces preserve total area without
-extra sink-in — unsupported on rods), `boundary_subsampling_strategy` (`"uniform"` jittered stratified sampling or
-`"area_proportional"` A-Res weighted reservoir sampling), `has_gravity` and `contact_layer`.
+as active contact samples, unsupported on rods), `boundary_subsampling_strategy`, `has_gravity` and `contact_layer`.
+Both sampling strategies preserve total area. `"uniform"` gives each face the same chance of selection and rescales
+the retained areas together. `"area_proportional"` samples by area and divides each selected area by its inclusion
+probability. Large faces selected with certainty keep their original area.
 `MochiRigidMaterialOptions` enables non-adjacent articulated self-contact by
 default (`self_contact=True`, excluding adjacent, fixed-joint/shapeless-bridged, equality-joined and MJCF-excluded link
 pairs); `MochiElasticMaterialOptions` and `MochiShellMaterialOptions` add `reorder_for_locality` (default `False`;

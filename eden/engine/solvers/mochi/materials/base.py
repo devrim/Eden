@@ -86,9 +86,8 @@ class Base[EntityT: "Entity"](Material[EntityT]):
     contact_layer: str = "default"
     boundary_subsampling_density: Annotated[ValidFloat, Field(gt=0.0, le=1.0)] = 1.0
     """Fraction in (0, 1] of boundary collision triangles kept as active contact samples. Active samples are
-    reweighted by ``total_area / active_area`` so the subsampled surface integrates the full surface area without
-    extra sink-in. Default is 1.0 (no subsampling)."""
+    reweighted to preserve total surface area. Default is 1.0 (no subsampling)."""
     boundary_subsampling_strategy: Literal["uniform", "area_proportional"] = "uniform"
     """Strategy for selecting active boundary faces when ``boundary_subsampling_density < 1.0``: ``"uniform"``
-    (deterministic jittered stratified sampling across consecutive face windows) or ``"area_proportional"``
-    (deterministic A-Res weighted reservoir sampling proportional to face area). Default is ``"uniform"``."""
+    (equal inclusion probabilities in face order) or ``"area_proportional"``
+    (area-based inclusion probabilities with inverse-probability weights). Default is ``"uniform"``."""

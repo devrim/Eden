@@ -225,12 +225,47 @@ def mesh_bandwidth(elems: np.ndarray) -> int:
     return int((elems_arr.max(axis=1) - elems_arr.min(axis=1)).max())
 
 
+def _ordered_pivotal_sample(probabilities: np.ndarray, count: int, rng: np.random.Generator) -> np.ndarray:
+    """Round inclusion probabilities summing to count to a fixed-size sample, preserving each marginal.
+
+    Combine neighboring fractional entries until one becomes 0 or 1. Carry the other forward, so the number
+    selected in any prefix differs from its expected count by less than one. Independent pair draws avoid a
+    shared periodic offset on ring and grid meshes.
+    """
+    selected = probabilities >= 1.0
+    fractional = np.flatnonzero((probabilities > 0.0) & ~selected)
+    if not fractional.size:
+        return np.flatnonzero(selected)
+
+    carry = fractional[0]
+    a = probabilities[carry]
+    for i, u in zip(fractional[1:], rng.random(len(fractional) - 1)):
+        b = probabilities[i]
+        if a + b < 1.0:
+            # The survivor carries the entire probability of the pair.
+            if u * (a + b) < b:
+                carry = i
+            a += b
+        else:
+            # Select one face now. The survivor carries the excess above one.
+            if u * ((1.0 - a) + (1.0 - b)) < 1.0 - b:
+                selected[carry] = True
+                carry = i
+            else:
+                selected[i] = True
+            a = a + b - 1.0
+
+    # The remaining probability is zero or one up to rounding.
+    selected[carry] = np.count_nonzero(selected) < count
+    return np.flatnonzero(selected)
+
+
 def subsample_surface_faces(
     areas: np.ndarray,
     density: float,
     strategy: Literal["uniform", "area_proportional"] = "uniform",
     seed: int = SUBSAMPLING_SEED,
-) -> tuple[np.ndarray | None, float]:
+) -> tuple[np.ndarray | None, float | np.ndarray]:
     """Select an active subset of boundary faces and compute the area-preserving weight scale.
 
     Parameters
@@ -240,10 +275,9 @@ def subsample_surface_faces(
     density : float
         Target fraction of faces to retain, in ``(0, 1]``. When ``1.0``, returns ``(None, 1.0)`` without subsampling.
     strategy : {"uniform", "area_proportional"}, optional
-        - ``"uniform"``: deterministic jittered stratified sampling — picks one face at random from each
-          consecutive window of roughly ``1 / density`` faces, avoiding periodic aliasing on ring/grid meshes.
-        - ``"area_proportional"``: deterministic A-Res weighted reservoir sampling (Efraimidis & Spirakis 2006)
-          with selection probability proportional to face area.
+        - ``"uniform"``: equal inclusion probabilities, stratified in face order.
+        - ``"area_proportional"``: inclusion probabilities proportional to area, capped at one.
+          Selected faces are weighted by inverse inclusion probability.
     seed : int, optional
         Deterministic RNG seed. Default is ``21`` (upstream SuperDex ``kSubsamplingSeed``).
 
@@ -251,8 +285,8 @@ def subsample_surface_faces(
     -------
     active_idx : np.ndarray | None
         Sorted indices of active faces, or ``None`` when all faces are active.
-    area_scale : float
-        Multiplicative weight scale ``total_area / active_area`` so active samples integrate the whole surface area.
+    area_scale : float or np.ndarray
+        Multiply the selected areas by this scalar or aligned vector to recover the total surface area.
     """
     if not (0.0 < density <= 1.0):
         raise ValueError(f"`boundary_subsampling_density` must lie in (0, 1], got {density}.")
@@ -268,22 +302,29 @@ def subsample_surface_faces(
         return None, 1.0
 
     rng = np.random.default_rng(seed)
-    if strategy == "uniform":
-        # Jittered stratified sampling: one random pick from each consecutive window [win_start, win_end).
-        active_idx = np.empty(n_active, dtype=np.int64)
-        win_start = 0
-        for i in range(n_active):
-            win_end = ((i + 1) * n_faces) // n_active
-            active_idx[i] = int(rng.integers(win_start, win_end))
-            win_start = win_end
+    if strategy == "area_proportional":
+        positive = np.flatnonzero(areas_arr > 0.0)
+        if positive.size <= n_active:
+            # All positive faces fit. Pad the budget with zero-weight faces without dividing by zero.
+            padding = np.flatnonzero(areas_arr == 0.0)[: n_active - positive.size]
+            return np.sort(np.concatenate((positive, padding))), 1.0
+
+        # Find the area represented by one draw. Faces above that threshold are certain selections
+        # and retain their own area. Each remaining draw represents an equal share of the rest.
+        # Sum smallest first so removing very large faces cannot erase the smaller ones by cancellation.
+        ordered = np.sort(areas_arr[positive])
+        remaining = np.cumsum(ordered)[-n_active:]
+        threshold = np.min(remaining / np.arange(1, n_active + 1))
+        probabilities = np.minimum(areas_arr / threshold, 1.0)
+        active_idx = _ordered_pivotal_sample(probabilities, n_active, rng)
+        return active_idx, 1.0 / probabilities[active_idx]
+
+    if n_faces % n_active == 0:
+        # Preserve the seeded one-per-window draw when every window has equal width.
+        width = n_faces // n_active
+        active_idx = np.arange(n_active, dtype=np.int64) * width + rng.integers(width, size=n_active)
     else:
-        # A-Res weighted reservoir sampling: top n_active faces by log(u_i) / area_i.
-        u = rng.uniform(np.finfo(np.float64).tiny, 1.0, size=n_faces)
-        positive = areas_arr > 0.0
-        safe_areas = np.where(positive, areas_arr, 1.0)
-        keys = np.where(positive, np.log(u) / safe_areas, -np.inf)
-        top = np.argsort(-keys, kind="stable")[:n_active]
-        active_idx = np.sort(top).astype(np.int64)
+        active_idx = _ordered_pivotal_sample(np.full(n_faces, n_active / n_faces), n_active, rng)
 
     total_area = float(areas_arr.sum())
     active_area = float(areas_arr[active_idx].sum())

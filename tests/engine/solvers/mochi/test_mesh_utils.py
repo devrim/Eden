@@ -14,7 +14,10 @@ from eden.engine.solvers.mochi import (
     reorder_for_locality,
 )
 from eden.engine.solvers.mochi import materials as mochi_materials
+from eden.engine.solvers.mochi.contact import TRIANGLE_QUADRATURES
 from eden.engine.solvers.mochi.mesh_utils import subsample_surface_faces
+from eden.engine.solvers.mochi.mochi_soft_entity import ContactSkin
+from eden.engine.solvers.mochi.soft import build_skin_samples, build_soft_samples
 from eden.options.materials import (
     MochiElasticMaterialOptions,
     MochiRigidMaterialOptions,
@@ -205,15 +208,60 @@ def test_uniform_subsampling_samples_every_column_of_periodic_grid():
 
 
 def test_area_proportional_subsampling_favors_large_faces_and_preserves_area():
-    """Area-proportional (A-Res) subsampling favors large triangles and preserves total surface area."""
+    """Area-proportional subsampling favors large triangles and preserves total surface area."""
     # 10 large triangles (area 10.0) and 100 tiny triangles (area 0.01).
     areas = np.concatenate([np.full(10, 10.0), np.full(100, 0.01)])
     active, scale = subsample_surface_faces(areas, density=0.1, strategy="area_proportional")
     assert active is not None
     assert len(active) == 11
-    # Almost all 10 large triangles should be picked.
-    assert (active < 10).sum() >= 9
-    assert np.isclose(areas[active].sum() * scale, areas.sum(), rtol=1e-12)
+    # The ten large faces exceed the sampling threshold and must retain their full area.
+    assert (active < 10).sum() == 10
+    weights = areas[active] * scale
+    np.testing.assert_allclose(weights[:10], 10.0)
+    assert np.isclose(weights.sum(), areas.sum(), rtol=1e-12)
+
+
+def test_uniform_fractional_windows_do_not_favor_a_periodic_column():
+    # Two samples per three faces. Rounding each window down used to select every first face.
+    areas = np.ones(3000)
+    active, scale = subsample_surface_faces(areas, 2 / 3)
+    assert len(active) == 2000 and np.all(np.diff(active) > 0)
+    counts = np.bincount(active % 3, weights=areas[active] * scale)
+    np.testing.assert_allclose(counts, 1000.0, rtol=0.08)
+
+
+def test_area_proportional_balances_equal_patches_with_different_tessellations():
+    # Two patches of equal area. The second has ten times as many triangles.
+    areas = np.repeat([1.0, 0.1], [1000, 10000])
+    active, scale = subsample_surface_faces(areas, 0.05, "area_proportional")
+    assert len(active) == 550 and np.all(np.diff(active) > 0)
+    weights = areas[active] * scale
+    np.testing.assert_allclose([weights[active < 1000].sum(), weights[active >= 1000].sum()], 1000.0)
+    repeated, repeated_scale = subsample_surface_faces(areas, 0.05, "area_proportional")
+    np.testing.assert_array_equal(active, repeated)
+    np.testing.assert_array_equal(scale, repeated_scale)
+
+
+def test_area_proportional_quadrature_on_soft_faces_and_embedded_skin():
+    # The large face always carries its own area. One of the two small faces represents both.
+    verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0.1]])
+    faces = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 1]])
+    tets = np.array([[0, 1, 2, 3]])
+    bary, weights = TRIANGLE_QUADRATURES["P1Q3"]
+    _, _, surface = build_soft_samples(verts, faces, bary, weights, 2 / 3, "area_proportional")
+    _, _, skin, _ = build_skin_samples(
+        ContactSkin(verts, faces), verts, tets, bary, weights, 2 / 3, "area_proportional"
+    )
+    for samples in (surface, skin):
+        np.testing.assert_allclose(samples.reshape(2, 3).sum(axis=1), [0.5, 0.1])
+
+
+@pytest.mark.parametrize("areas", [[0.0, 1.0, 0.0, 0.0], [0.0] * 4])
+def test_area_proportional_pads_zero_area_faces_without_division(areas):
+    areas = np.asarray(areas)
+    active, scale = subsample_surface_faces(areas, 0.5, "area_proportional")
+    assert len(active) == 2 and np.all(np.diff(active) > 0)
+    assert (areas[active] * scale).sum() == areas.sum()
 
 
 def test_subsampling_and_sleep_option_validation():

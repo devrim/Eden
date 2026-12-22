@@ -76,7 +76,7 @@ CONSERVATIVE_MAX_ACCEL = 400.0
 def build_geom_samples(geom, quadrature, subsampling_density=1.0, subsampling_strategy="uniform"):
     """Quadrature points of the collision triangles of a geom, expressed in the link frame, with their area weights
     and outward normals. When ``subsampling_density < 1.0``, a deterministic subset of faces is selected and its
-    quadrature weights are scaled by ``total_area / active_area`` so the active samples integrate the whole surface.
+    quadrature weights account for the sampling strategy and preserve total area.
     Returns (positions, normals, weights).
     """
     bary, ref_weights = TRIANGLE_QUADRATURES[quadrature]

@@ -152,7 +152,7 @@ def build_soft_samples(
 ):
     """Boundary contact samples of a tetrahedral or shell mesh: for each active boundary triangle, the quadrature
     points as barycentric coordinates with their rest area weights. When ``subsampling_density < 1.0``, a
-    deterministic subset of faces is selected and its weights are scaled by ``total_area / active_area``.
+    deterministic subset of faces is selected and its weights are adjusted to preserve total area.
 
     Returns the four sample vertices (the triangle, its first vertex repeated), their weights (the barycentric
     coordinates, then zero) and the sample weights, the layout shared by every kind of contact sample.
@@ -185,7 +185,7 @@ def build_skin_samples(
 
     Every active skin triangle carries the quadrature points of `build_soft_samples`, each expressed by the
     barycentric coordinates of the tetrahedron it lies in (extrapolated linearly from the nearest tetrahedron outside
-    the mesh). When ``subsampling_density < 1.0``, active faces are reweighted by ``total_area / active_area``.
+    the mesh). When ``subsampling_density < 1.0``, active faces are reweighted to preserve total area.
     Returns the four sample vertices, their weights, the rest area weights and the rest normals pulled back to the edge
     frame of the tetrahedron, m = Dm^T n, so that the deformed normal is the direction of cof(Ds) m.
     """

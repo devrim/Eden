@@ -641,10 +641,10 @@ class MochiMaterialOptions(MaterialOptions):
     contact_layer: str = "default"
     """Contact layer name; pairs of layers are switched with ``env.mochi_solver.enable_layer_contact``."""
     boundary_subsampling_density: float = Field(default=1.0, gt=0.0, le=1.0)
-    """Fraction in (0, 1] of boundary collision triangles kept as active contact samples, reweighted by
-    ``total_area / active_area`` to preserve total surface area. Default is 1.0 (no subsampling)."""
+    """Fraction in (0, 1] of boundary collision triangles kept as active contact samples, reweighted
+    to preserve total surface area. Default is 1.0 (no subsampling)."""
     boundary_subsampling_strategy: Literal["uniform", "area_proportional"] = "uniform"
-    """Boundary face subsampling strategy: ``"uniform"`` (jittered stratified) or ``"area_proportional"`` (A-Res)."""
+    """Boundary faces are sampled with equal probabilities or by area with inverse-probability weights."""
 
     def model_post_init(self, context):
         super().model_post_init(context)
