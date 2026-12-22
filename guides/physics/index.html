@@ -6103,10 +6103,22 @@ set. <code>env.mochi_solver</code> returns it, and raises if no entity of the sc
 </table>
 <p>All four share the contact fields of <code>MochiMaterialOptions</code>: <code>friction</code> (default <code>0.5</code>, combined per pair as the
 geometric mean), <code>penalty_coefficient</code> (<code>1e9</code> Pa/m), <code>penalty_smoothing_half_distance</code> (<code>5e-3</code> m),
-<code>penalty_threshold</code> (<code>1e-3</code> m), <code>friction_falloff_vel</code>, <code>viscous_friction</code>, <code>normal_viscous_damping</code> (the
-restitution knob), <code>max_alignment_normals</code>, <code>has_gravity</code> and <code>contact_layer</code>. Contact between two layers is
-switched at runtime with <code>env.mochi_solver.enable_layer_contact(layer_a, layer_b, is_enabled)</code>, and the contact
-parameters of a built entity with its <code>set_contact_params(...)</code>.</p>
+<code>penalty_threshold</code> (<code>1e-3</code> m; negative values delay activation to penetration), <code>friction_falloff_vel</code>,
+<code>viscous_friction</code>, <code>normal_viscous_damping</code> (the restitution knob), <code>max_alignment_normals</code>,
+<code>alignment_smoothing_fraction</code> (default <code>0.1</code>, smoothstep transition width around <code>max_alignment_normals</code>),
+<code>has_gravity</code> and <code>contact_layer</code>. <code>MochiRigidMaterialOptions</code> enables non-adjacent articulated self-contact by
+default (<code>self_contact=True</code>, excluding adjacent, fixed-joint/shapeless-bridged, equality-joined and MJCF-excluded link
+pairs); <code>MochiShellMaterialOptions</code> adds <code>membrane_collapse_barrier_scale</code> (<code>1e-3</code>) and
+<code>membrane_strain_stiffening_scale</code> (<code>0.0</code>); <code>MochiRodMaterialOptions</code> adds <code>axial_collapse_barrier_scale</code> (<code>1e-3</code>).
+Contact between two layers or two rigid links is switched at runtime with
+<code>env.mochi_solver.enable_layer_contact(layer_a, layer_b, is_enabled)</code> /
+<code>env.mochi_solver.enable_link_contact(link_a, link_b, is_enabled)</code> (or <code>entity.set_link_contact_enabled(...)</code>), and
+the contact parameters of a built entity with its <code>set_contact_params(...)</code>.</p>
+<p>For self-contact, fixed joints and welds form a single body. The solver skips shapeless bodies when determining
+adjacency. Pass links from the same solver or their global indices to <code>enable_link_contact</code>.
+Disabling either the layer pair or the entity pair suspends link overrides. Re-enabling both restores them.
+A tetrahedral solid collider only detects samples inside its volume. Positive thresholds stop at the surface,
+and negative thresholds delay activation by the specified depth in the rest shape.</p>
 <h3 id="solver-options">Solver options<a class="headerlink" href="#solver-options" title="Permanent link">&para;</a></h3>
 <p><code>MochiOptions</code> carries the Newton loop (<code>n_newton_iterations</code>, default 4; <code>newton_abs_tol</code>, <code>newton_rel_tol</code>), the
 line search, the linear solver (<code>linear_solver</code>: <code>"auto"</code>, <code>"ldlt"</code> or <code>"pcg"</code>), the time integrator

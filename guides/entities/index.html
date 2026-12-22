@@ -7318,8 +7318,9 @@ consequences shape a manipulation scene:</p>
 <li><strong>The activation band is the collider's.</strong> A shell or a rod touches through its mid-surface or centreline, so a
   plane lets it lie on that surface; give the plane <code>penalty_threshold=radius</code> and a cable lies on top. The same
   band stops a robot's fingertips that far up; jaws feel a thin body's thickness only through their own band
-  (<code>MochiRigidMaterialOptions.penalty_threshold</code> on the robot). <code>set_contact_enabled(other, False)</code> switches a
-  pair off.</li>
+  (<code>MochiRigidMaterialOptions.penalty_threshold</code> on the robot). <code>set_contact_enabled(other, False)</code> switches an entity
+  pair off, and <code>set_link_contact_enabled(link_a, link_b, enabled)</code> overrides individual link pairs on an articulated
+  <code>MochiRigidEntity</code> (whose non-adjacent self-contact is enabled by default via <code>self_contact=True</code>).</li>
 <li><strong>Every collision triangle is three samples</strong>, so a finely tessellated primitive is expensive
   (<code>eden.tasks.mochi.common.yam_mochi_file</code> drops the YAM's fingertip spheres for this reason).</li>
 <li><strong>Friction below <code>friction_falloff_vel</code> grows with the slip</strong> (0.01 m/s by default), so a part under a steady
