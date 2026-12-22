@@ -6062,10 +6062,11 @@ set. <code>env.mochi_solver</code> returns it, and raises if no entity of the sc
 <li><strong>Rasterizer or Nyx only.</strong> The solver refuses a scene whose renderer is the ray tracer or the batch renderer. Use
   the rasterizer, or render through a Nyx camera (<code>examples/recipes/mochi/_nyx.py</code> is the bridge). See
   <a href="../sensors-and-rendering/">Sensors and rendering</a>.</li>
-<li><strong>Options refused at validation.</strong> A <code>MochiRigidMaterialOptions</code> entity rejects <code>default_dofs_frictionloss</code>,
-  <code>default_dofs_force_limits</code> and the constraint-solver (sol params) fields, since the solver clamps no drive force,
-  models no joint friction loss and has no constraint solver. Support-surface fields, <code>visualize_contact=True</code>,
-  <code>GroupedEntityOptions</code> and <code>TerrainOptions</code> are refused with a Mochi material too.</li>
+<li><strong>Options refused at validation.</strong> A <code>MochiRigidMaterialOptions</code> entity rejects <code>default_dofs_force_limits</code> and the
+  constraint-solver (sol params) fields, since the solver clamps no drive force and has no constraint solver.
+  (<code>default_dofs_frictionloss</code> is supported on revolute, prismatic, and spherical joints via elasto-plastic dry joint
+  friction; nonzero friction on free joints or non-isotropic spherical friction is rejected.) Support-surface fields,
+  <code>visualize_contact=True</code>, <code>GroupedEntityOptions</code> and <code>TerrainOptions</code> are refused with a Mochi material too.</li>
 <li><strong>Per-env DOF properties</strong> are <code>MochiOptions.batch_dofs_info</code> (default <code>False</code>), not <code>EnvOptions.batch_dofs_info</code>,
   which configures the rigid solver only.</li>
 </ul>
@@ -6104,9 +6105,11 @@ set. <code>env.mochi_solver</code> returns it, and raises if no entity of the sc
 <p>All four share the contact fields of <code>MochiMaterialOptions</code>: <code>friction</code> (default <code>0.5</code>, combined per pair as the
 geometric mean), <code>penalty_coefficient</code> (<code>1e9</code> Pa/m), <code>penalty_smoothing_half_distance</code> (<code>5e-3</code> m),
 <code>penalty_threshold</code> (<code>1e-3</code> m; negative values delay activation to penetration), <code>friction_falloff_vel</code>,
-<code>viscous_friction</code>, <code>normal_viscous_damping</code> (the restitution knob), <code>max_alignment_normals</code>,
-<code>alignment_smoothing_fraction</code> (default <code>0.1</code>, smoothstep transition width around <code>max_alignment_normals</code>),
-<code>has_gravity</code> and <code>contact_layer</code>. <code>MochiRigidMaterialOptions</code> enables non-adjacent articulated self-contact by
+<code>prefer_elasto_plastic_friction</code> (default <code>False</code>; enables stateful per-contact stick-slip anchor friction against
+rigid/articulated colliders to eliminate static creep), <code>presliding_displacement</code> (<code>1e-4</code> m; elastic presliding
+radius when elasto-plastic contact friction is active), <code>viscous_friction</code>, <code>normal_viscous_damping</code> (the restitution
+knob), <code>max_alignment_normals</code>, <code>alignment_smoothing_fraction</code> (default <code>0.1</code>, smoothstep transition width around
+<code>max_alignment_normals</code>), <code>has_gravity</code> and <code>contact_layer</code>. <code>MochiRigidMaterialOptions</code> enables non-adjacent articulated self-contact by
 default (<code>self_contact=True</code>, excluding adjacent, fixed-joint/shapeless-bridged, equality-joined and MJCF-excluded link
 pairs); <code>MochiShellMaterialOptions</code> adds <code>membrane_collapse_barrier_scale</code> (<code>1e-3</code>) and
 <code>membrane_strain_stiffening_scale</code> (<code>0.0</code>); <code>MochiRodMaterialOptions</code> adds <code>axial_collapse_barrier_scale</code> (<code>1e-3</code>).
@@ -6125,7 +6128,9 @@ disable the relative check), the line search (<code>linesearch_type</code>: <cod
 <code>"wolfe_strong"</code>, or <code>"none"</code>; <code>linesearch_wolfe1</code>, <code>linesearch_wolfe2</code>, <code>n_linesearch_iterations</code>), the linear solver
 (<code>linear_solver</code>: <code>"auto"</code>, <code>"ldlt"</code> or <code>"pcg"</code>; <code>pcg_stopping_norm</code>: <code>"preconditioned_residual"</code> or
 <code>"residual_per_actor_weighted"</code>), the time integrator
-(<code>integrator</code>: <code>"backward_euler"</code> or <code>"bdf2"</code>), friction regularization, contact quadrature
+(<code>integrator</code>: <code>"backward_euler"</code> or <code>"bdf2"</code>), friction regularization (<code>max_friction_anchors_per_sample</code>, default 4,
+for elasto-plastic contact anchors; <code>joint_friction_presliding_displacement</code>, default <code>1e-4</code> m/rad, for elasto-plastic
+dry joint friction via <code>default_dofs_frictionloss</code> / <code>set_dofs_frictionloss</code>), contact quadrature
 (<code>boundary_element_type</code>), soft joint limits (<code>joint_limit_stiffness</code>, default <code>1e4</code>), body sleeping
 (<code>use_sleeping</code>), divergence handling (<code>explosion_control</code>, default <code>True</code>) and the step kernel (<code>step_kernel</code>). The
 <a href="../../api/options/envs/">API reference</a> documents every field. With <code>explosion_control</code>, a substep whose residual

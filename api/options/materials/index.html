@@ -5036,6 +5036,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiMaterialOptions.prefer_elasto_plastic_friction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;prefer_elasto_plastic_friction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiMaterialOptions.presliding_displacement" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;presliding_displacement
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#eden.options.materials.MochiMaterialOptions.viscous_friction" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9090,6 +9112,28 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;friction_falloff_vel
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiMaterialOptions.prefer_elasto_plastic_friction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;prefer_elasto_plastic_friction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiMaterialOptions.presliding_displacement" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;presliding_displacement
       
     </span>
   </a>
@@ -15388,7 +15432,58 @@ the surface. Taken from the collider side of a pair.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Sliding speed (m/s) below which Coulomb friction is regularized.</p>
+        <p>Sliding speed (m/s) below which velocity-regularized Coulomb friction is regularized.</p>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h5 id="eden.options.materials.MochiMaterialOptions.prefer_elasto_plastic_friction" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">prefer_elasto_plastic_friction</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.materials.MochiMaterialOptions.prefer_elasto_plastic_friction" class="headerlink" title="Permanent link">&para;</a></h5>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">prefer_elasto_plastic_friction</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></span> <span class="o">=</span> <span class="kc">False</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Prefer elasto-plastic Coulomb friction (zero resting creep) against rigid colliders; active when both bodies
+of a contact pair prefer it.</p>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h5 id="eden.options.materials.MochiMaterialOptions.presliding_displacement" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">presliding_displacement</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.materials.MochiMaterialOptions.presliding_displacement" class="headerlink" title="Permanent link">&para;</a></h5>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">presliding_displacement</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#float">float</a></span> <span class="o">=</span> <span class="mf">0.0001</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Presliding displacement (m) of elasto-plastic Coulomb friction.</p>
 
     </div>
 
@@ -15581,8 +15676,8 @@ around <code>max_alignment_normals</code>. Set to 0 for an abrupt cutoff. Taken 
 <code>coup_*</code> / <code>gravity_compensation</code> / <code>needs_coup</code> fields do not exist here (Genesis rejects
 them on <code>Mochi.Rigid</code>; gravity is switched per body with <code>has_gravity</code>). Entities carrying
 this material build as :class:<code>~eden.entities.mochi.MochiRigidEntity</code>, which keeps the whole
-rigid-entity API (DOFs, PD control, IK, <code>attach_to</code>) minus force ranges, friction loss and
-constraint-solver parameters, which the solver never reads. Inherits shared contact
+rigid-entity API (DOFs, PD control, dry joint friction loss, IK, <code>attach_to</code>) minus force ranges
+and constraint-solver parameters, which the solver never reads. Inherits shared contact
 parameters (<code>friction</code>, <code>penalty_coefficient</code>, <code>has_gravity</code>, <code>contact_layer</code>, etc.)
 from :class:<code>MochiMaterialOptions</code>.</p>
 
