@@ -10,14 +10,14 @@ comes near them or their state is set (see MochiOptions.use_sleeping).
 Ported from Project SuperDex v1.2.0 (`mochi_physics/src/mochi_sleep.cpp`):
 Sleep is decided per island node (an entity) and environment using a steady-state rest window heuristic:
 1. Speed check: every dynamic body in the island must have been solved without diverging, and no point of its
-   geometry may move faster than `sleep_max_speed` (or `sleep_rounding_noise_steps * eps * max_abs_coord / dt` to
-   tolerate floating-point rounding noise far from the origin). Shapeless dynamic links with mass are judged by the
+   geometry may move faster than `sleep_max_speed` after filtering per-axis rounding noise
+   (`sleep_rounding_noise_steps * eps * abs(coord) / dt`). Shapeless dynamic links with mass are judged by the
    motion of their mass (CoM + finite-rotation velocity at their radius of gyration); rods add twist speed at their
    twist radius of gyration.
 2. Net displacement check: the first rest step of a window records each body's rest pose. Once consecutive rest steps
    satisfy both `sleep_min_steps` (>= 2) and `sleep_min_time`, the island sleeps only if no point moved farther than
-   `sleep_max_displacement` (or `sleep_rounding_noise_steps * eps * max_abs_coord`) from its rest pose. Slow creep
-   below `sleep_max_speed` exceeds `sleep_max_displacement` over the window and restarts the window instead of freezing.
+   `sleep_max_displacement` from its rest pose after filtering per-axis rounding noise
+   (`sleep_rounding_noise_steps * eps * abs(coord)`). Slow creep exceeding the displacement limit restarts the window.
 3. Parking at rest: when an island goes to sleep, its velocities are zeroed immediately and its multistep integration
    history is parked at its frozen pose so a later wake starts cleanly without stale BDF2 history.
 
@@ -94,12 +94,18 @@ def func_wake_islands(
 
 
 @qd.func
-def _vec3_max_abs(v):
-    return qd.max(qd.abs(v[0]), qd.max(qd.abs(v[1]), qd.abs(v[2])))
+def _above_rounding_noise(motion, position, noise_per_m):
+    # A large offset along one axis cannot introduce coordinate rounding on another.
+    # Keep the Euclidean speed/displacement threshold for all remaining components.
+    result = motion
+    for k in qd.static(range(3)):
+        if qd.abs(motion[k]) <= noise_per_m * qd.abs(position[k]):
+            result[k] = 0.0
+    return result
 
 
 @qd.func
-def _link_speed_and_rounding(
+def _link_speed(
     i_l: int,
     i_b: int,
     dyn_state: DynState,
@@ -107,12 +113,13 @@ def _link_speed_and_rounding(
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     rigid_config: qd.template(),
+    noise_per_m,
 ):
-    """Return ``(speed, max_abs_coord, is_shapeless_mass)`` for a dynamic link.
+    """Return ``(speed, is_shapeless_mass)`` for a dynamic link.
 
     Shapeless links with positive mass are judged by the motion of their mass (CoM speed plus finite-rotation speed
     at the radius of gyration); shaped links (and massless shapeless links, whose local box is the origin) are judged
-    by the maximum speed over the 8 corners of their local sample AABB.
+    by the maximum speed over the 8 corners of their local geometry AABB.
     """
     EPS = mochi_info.EPS[None]
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
@@ -129,21 +136,17 @@ def _link_speed_and_rounding(
     is_shapeless_mass = (not has_samples) and (mass > 0.0)
 
     speed = gs.qd_float(0.0)
-    max_abs = gs.qd_float(0.0)
     if is_shapeless_mass:
         S = mochi_info.links.second_moment[i_l]
         AS = FR @ S
         rot_speed_sq = gs.qd_float(0.0)
         for r, c in qd.static(qd.ndrange(3, 3)):
             rot_speed_sq += FR[r, c] * AS[r, c]
-        speed = v_com.norm() + qd.sqrt(qd.abs(rot_speed_sq) / mass)
         com_world = pos + R @ com_local
-        tr_S = S[0, 0] + S[1, 1] + S[2, 2]
-        gyr_radius = qd.sqrt(qd.abs(tr_S) / mass)
-        max_abs = _vec3_max_abs(com_world) + gyr_radius
+        speed = _above_rounding_noise(v_com, com_world, noise_per_m).norm() + qd.sqrt(qd.abs(rot_speed_sq) / mass)
     else:
-        lo = mochi_info.links.samples_aabb_min[i_l]
-        hi = mochi_info.links.samples_aabb_max[i_l]
+        lo = mochi_info.links.sleep_aabb_min[i_l]
+        hi = mochi_info.links.sleep_aabb_max[i_l]
         max_speed_sq = gs.qd_float(0.0)
         for corner in qd.static(range(8)):
             p = qd.Vector(
@@ -155,15 +158,11 @@ def _link_speed_and_rounding(
                 dt=gs.qd_float,
             )
             v_p = v_com + FR @ (p - com_local)
-            max_speed_sq = qd.max(max_speed_sq, v_p.norm_sqr())
+            motion = _above_rounding_noise(v_p, pos + R @ p, noise_per_m)
+            max_speed_sq = qd.max(max_speed_sq, motion.norm_sqr())
         speed = qd.sqrt(max_speed_sq)
-        center = 0.5 * (lo + hi)
-        half = 0.5 * (hi - lo)
-        w_center = pos + R @ center
-        w_half = qd.abs(R) @ half
-        max_abs = _vec3_max_abs(qd.abs(w_center) + w_half)
 
-    return speed, max_abs, is_shapeless_mass
+    return speed, is_shapeless_mass
 
 
 @qd.func
@@ -176,6 +175,7 @@ def _link_displacement(
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     rigid_config: qd.template(),
+    noise_per_m,
 ):
     """Largest displacement [m] of a dynamic link since its recorded rest pose."""
     EPS = mochi_info.EPS[None]
@@ -192,15 +192,15 @@ def _link_displacement(
         com_local = dyn_info.links.inertial_pos[I_l]
         com_now = pos + R @ com_local
         com_rest = rest_pos + R_rest @ com_local
-        com_dist = (com_now - com_rest).norm()
+        com_dist = _above_rounding_noise(com_now - com_rest, com_now, noise_per_m).norm()
         q_rel = gu.qd_quat_mul(gu.qd_inv_quat(rest_quat), quat)
         rotvec = gu.qd_quat_to_rotvec(q_rel)
         inertia = mochi_info.links.inertia[i_l]
         moment = rotvec.dot(inertia @ rotvec)
         disp = com_dist + qd.sqrt(qd.abs(moment) / mochi_info.links.mass[i_l])
     else:
-        lo = mochi_info.links.samples_aabb_min[i_l]
-        hi = mochi_info.links.samples_aabb_max[i_l]
+        lo = mochi_info.links.sleep_aabb_min[i_l]
+        hi = mochi_info.links.sleep_aabb_max[i_l]
         max_disp_sq = gs.qd_float(0.0)
         for corner in qd.static(range(8)):
             p = qd.Vector(
@@ -211,7 +211,8 @@ def _link_displacement(
                 ],
                 dt=gs.qd_float,
             )
-            d = (pos + R @ p) - (rest_pos + R_rest @ p)
+            world = pos + R @ p
+            d = _above_rounding_noise(world - (rest_pos + R_rest @ p), world, noise_per_m)
             max_disp_sq = qd.max(max_disp_sq, d.norm_sqr())
         disp = qd.sqrt(max_disp_sq)
     return disp
@@ -266,19 +267,25 @@ def func_update_sleep(
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
         i_n = island_state.links_node[i_l]
         if i_n >= 0 and mochi_info.links.is_dynamic[i_l] and not island_state.nodes_is_asleep[i_n, i_b]:
-            speed, max_abs, is_shapeless_mass = _link_speed_and_rounding(
-                i_l, i_b, dyn_state, dyn_info, mochi_info, mochi_state, rigid_config
+            speed, is_shapeless_mass = _link_speed(
+                i_l, i_b, dyn_state, dyn_info, mochi_info, mochi_state, rigid_config, rounding_speed_per_m
             )
-            speed_tol = qd.max(max_speed, rounding_speed_per_m * max_abs)
             # Negated <= so NaN fails the check.
-            if not (speed >= 0.0 and speed <= speed_tol):
+            if not (speed >= 0.0 and speed <= max_speed):
                 island_state.nodes_is_restless[i_n, i_b] = True
             elif island_state.nodes_has_rest_pose[i_n, i_b]:
                 disp = _link_displacement(
-                    i_l, i_b, is_shapeless_mass, dyn_state, dyn_info, mochi_info, mochi_state, rigid_config
+                    i_l,
+                    i_b,
+                    is_shapeless_mass,
+                    dyn_state,
+                    dyn_info,
+                    mochi_info,
+                    mochi_state,
+                    rigid_config,
+                    rounding_disp_per_m,
                 )
-                disp_tol = qd.max(max_disp, rounding_disp_per_m * max_abs)
-                if not (disp <= disp_tol):
+                if not (disp <= max_disp):
                     island_state.nodes_exceeded_disp[i_n, i_b] = True
 
     # 2. Judge deformable vertices (solids, shells, rods) and rod twist/frame axes.
@@ -291,15 +298,13 @@ def func_update_sleep(
             i_n = n_rigid_entities + i_e
             if not island_state.nodes_is_asleep[i_n, i_b]:
                 pos = soft_state.verts_pos[i_v, i_b]
-                max_abs = _vec3_max_abs(pos)
-                speed = soft_state.verts_vel[i_v, i_b].norm()
-                speed_tol = qd.max(max_speed, rounding_speed_per_m * max_abs)
-                if not (speed >= 0.0 and speed <= speed_tol):
+                speed = _above_rounding_noise(soft_state.verts_vel[i_v, i_b], pos, rounding_speed_per_m).norm()
+                if not (speed >= 0.0 and speed <= max_speed):
                     island_state.nodes_is_restless[i_n, i_b] = True
                 elif island_state.nodes_has_rest_pose[i_n, i_b]:
-                    disp = (pos - soft_state.verts_rest_pose[i_v, i_b]).norm()
-                    disp_tol = qd.max(max_disp, rounding_disp_per_m * max_abs)
-                    if not (disp <= disp_tol):
+                    delta = pos - soft_state.verts_rest_pose[i_v, i_b]
+                    disp = _above_rounding_noise(delta, pos, rounding_disp_per_m).norm()
+                    if not (disp <= max_disp):
                         island_state.nodes_exceeded_disp[i_n, i_b] = True
 
         if qd.static(has_rod):
@@ -317,27 +322,29 @@ def func_update_sleep(
                     v = soft_info.rod_elems_v[i_r]
                     p0 = soft_state.verts_pos[v[0], i_b]
                     p1 = soft_state.verts_pos[v[1], i_b]
-                    max_abs = qd.max(_vec3_max_abs(p0), _vec3_max_abs(p1))
                     twist_radius = qd.sqrt(
                         qd.max(soft_info.entities_rot_inertia[i_e], 0.0) / qd.max(soft_info.entities_rho[i_e], EPS)
                     )
                     seg_speed = qd.max(
-                        soft_state.verts_vel[v[0], i_b].norm(), soft_state.verts_vel[v[1], i_b].norm()
+                        _above_rounding_noise(soft_state.verts_vel[v[0], i_b], p0, rounding_speed_per_m).norm(),
+                        _above_rounding_noise(soft_state.verts_vel[v[1], i_b], p1, rounding_speed_per_m).norm(),
                     ) + twist_radius * qd.abs(soft_state.rod_elems_twist_vel[i_r, i_b])
-                    speed_tol = qd.max(max_speed, rounding_speed_per_m * max_abs)
-                    if not (seg_speed >= 0.0 and seg_speed <= speed_tol):
+                    if not (seg_speed >= 0.0 and seg_speed <= max_speed):
                         island_state.nodes_is_restless[i_n, i_b] = True
                     elif island_state.nodes_has_rest_pose[i_n, i_b]:
                         v_disp = qd.max(
-                            (p0 - soft_state.verts_rest_pose[v[0], i_b]).norm(),
-                            (p1 - soft_state.verts_rest_pose[v[1], i_b]).norm(),
+                            _above_rounding_noise(
+                                p0 - soft_state.verts_rest_pose[v[0], i_b], p0, rounding_disp_per_m
+                            ).norm(),
+                            _above_rounding_noise(
+                                p1 - soft_state.verts_rest_pose[v[1], i_b], p1, rounding_disp_per_m
+                            ).norm(),
                         )
                         axis_disp = (
                             twist_radius
                             * (soft_state.rod_elems_axis[i_r, i_b] - soft_state.rod_elems_rest_axis[i_r, i_b]).norm()
                         )
-                        disp_tol = qd.max(max_disp, rounding_disp_per_m * max_abs)
-                        if not (v_disp + axis_disp <= disp_tol):
+                        if not (v_disp + axis_disp <= max_disp):
                             island_state.nodes_exceeded_disp[i_n, i_b] = True
 
     # 3. Advance per-node rest windows and decide island sleep transitions.

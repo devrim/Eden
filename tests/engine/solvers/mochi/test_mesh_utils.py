@@ -368,3 +368,10 @@ def test_reordered_soft_solid_and_shell_match_physics_and_visual_mesh(tmp_path, 
     assert bw_sh1 < bw_sh0, f"Expected reordered shell bandwidth ({bw_sh1}) < original ({bw_sh0})."
     assert_allclose(com_s1, com_s0, atol=1e-6)
     assert_allclose(com_sh1, com_sh0, atol=1e-6)
+
+
+def test_uniform_subsampling_preserves_area_when_selected_face_is_degenerate():
+    areas = np.array([0.0, 1.0])
+    active, scale = subsample_surface_faces(areas, 0.5)
+    np.testing.assert_array_equal(active, [1])
+    assert areas[active].sum() * scale == areas.sum()

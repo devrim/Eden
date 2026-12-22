@@ -432,3 +432,48 @@ def test_sleeping_articulated_with_shapeless_mass_link_and_rod(tmp_path, show_vi
         scene.step()
     assert not bool(scene.mochi_solver.island_state.nodes_is_asleep.to_numpy()[arm_node, 0])
     assert abs(float(tensor_to_array(arm.get_dofs_position())[0]) - float(arm_q_frozen[0])) > 1e-3
+
+
+@pytest.mark.precision("64")
+def test_sleeping_subsampled_spinner_stays_awake(show_viewer):
+    """The sole contact sample lies on the spin axis while the cube corners move."""
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=0.01, gravity=(0.0, 0.0, 0.0)),
+        mochi_options=MochiOptions(
+            boundary_element_type="P1Q1", use_sleeping=True, sleep_min_steps=3, sleep_min_time=0.0
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(size=(0.1, 0.1, 0.1)),
+        material=mochi_materials.Rigid(boundary_subsampling_density=0.001),
+    )
+    scene.build()
+    assert scene.mochi_solver.n_samples == 1
+    axis = scene.mochi_solver.mochi_info.samples.pos.to_numpy()[0]
+    box.set_dofs_velocity([0.0, 0.0, 0.0, *(axis / np.linalg.norm(axis))])
+    for _ in range(6):
+        scene.step()
+    assert not scene.mochi_solver.island_state.nodes_is_asleep.to_numpy()[0, 0]
+    assert np.linalg.norm(tensor_to_array(box.get_dofs_velocity())[3:]) > 0.9
+
+
+@pytest.mark.precision("32")
+@pytest.mark.parametrize("speed_limit", [2e-5, 0.01])
+def test_sleeping_cross_axis_creep_stays_awake(show_viewer, speed_limit):
+    """A distant X coordinate must not hide Z motion in either the speed or displacement check."""
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=0.01, gravity=(0.0, 0.0, 0.0)),
+        mochi_options=MochiOptions(use_sleeping=True, sleep_max_speed=speed_limit),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(1000.0, 0.0, 0.0)),
+        material=mochi_materials.Rigid(penalty_coefficient=1e6),
+    )
+    scene.build()
+    box.set_dofs_velocity([0.0, 0.0, 0.001, 0.0, 0.0, 0.0])
+    for _ in range(40):
+        scene.step()
+    assert not scene.mochi_solver.island_state.nodes_is_asleep.to_numpy()[0, 0]
+    assert float(tensor_to_array(box.get_pos())[2]) > 0.00035

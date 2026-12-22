@@ -416,7 +416,8 @@ dry joint friction via `default_dofs_frictionloss` / `set_dofs_frictionloss`), c
 (`boundary_element_type`), soft joint limits (`joint_limit_stiffness`, default `1e4`), steady-state island sleeping
 (`use_sleeping`, default `False`; `sleep_min_steps`, default 20; `sleep_min_time`, default `0.2` s; `sleep_max_speed`,
 default `2e-5` m/s; `sleep_max_displacement`, default `1e-6` m; `sleep_rounding_noise_steps`, default `8.0` — checks
-both per-step speed and net window displacement with rounding-noise tolerance so slow creep stays awake while settled
+both per-step speed and net window displacement with a separate rounding tolerance for each world axis.
+Rigid links use full collision bounds even when contact samples are subsampled. Slow creep stays awake while settled
 rigid stacks, articulated robots with shapeless mass links, deformables, and rods sleep and clear multistep history),
 divergence handling (`explosion_control`, default `True`) and the step kernel (`step_kernel`). The
 [API reference](../api/options/envs.md) documents every field. With `explosion_control`, a substep whose residual

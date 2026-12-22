@@ -193,6 +193,9 @@ class MochiLinksInfo:
     sample_end: qd.Tensor
     samples_aabb_min: qd.Tensor
     samples_aabb_max: qd.Tensor
+    # Link-frame bounds of the full collision geometry, independent of contact sampling.
+    sleep_aabb_min: qd.Tensor
+    sleep_aabb_max: qd.Tensor
     # Node range of the link's contact-sample hierarchy (depth-first order, see sample_tree.py).
     tree_start: qd.Tensor
     tree_end: qd.Tensor
@@ -210,6 +213,8 @@ def get_mochi_links_info(solver):
         tree_start=V(dtype=gs.qd_int, shape=(n_links_,)),
         tree_end=V(dtype=gs.qd_int, shape=(n_links_,)),
         sample_end=V(dtype=gs.qd_int, shape=(n_links_,)),
+        sleep_aabb_min=V(dtype=gs.qd_vec3, shape=(n_links_ if solver._options.use_sleeping else 1,)),
+        sleep_aabb_max=V(dtype=gs.qd_vec3, shape=(n_links_ if solver._options.use_sleeping else 1,)),
         samples_aabb_min=V(dtype=gs.qd_vec3, shape=(n_links_,)),
         samples_aabb_max=V(dtype=gs.qd_vec3, shape=(n_links_,)),
     )

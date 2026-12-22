@@ -287,5 +287,11 @@ def subsample_surface_faces(
 
     total_area = float(areas_arr.sum())
     active_area = float(areas_arr[active_idx].sum())
+    if active_area == 0.0 and total_area > 0.0:
+        # A uniform draw can land entirely on degenerate faces. Keep the sample count and sorted indices.
+        replacement = np.argmax(areas_arr)
+        active_idx[0] = replacement
+        active_idx.sort()
+        active_area = float(areas_arr[replacement])
     area_scale = (total_area / active_area) if active_area > 0.0 else 1.0
     return active_idx, area_scale
