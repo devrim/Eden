@@ -25,6 +25,8 @@ from eden._logging import LOG_THEME_ENV_VAR
 from eden.utils.cli.audit import audit_command
 from eden.utils.cli.dataset import _run_datagen, _run_lerobot_convert
 from eden.utils.cli.devices import (
+    _configure_g1_mode,
+    _run_g1_mode,
     _run_gello_calibrate,
     _run_gello_leader,
     _run_metaquest_bridge,
@@ -333,6 +335,19 @@ COMMANDS: tuple[Command, ...] = (
                 "after 'monitor' for options)",
                 handler=_run_wuji_monitor,
                 forwards_extra=True,
+            ),
+        ),
+    ),
+    Command(
+        "g1",
+        "Unitree G1 robot commands",
+        subcommands=(
+            Command(
+                "mode",
+                "Show the G1's onboard motion mode, release it for low-level control ('eden g1 mode dev'), or hand "
+                "the motors back to it ('eden g1 mode ai'); the robot confirms the change",
+                handler=_run_g1_mode,
+                configure=_configure_g1_mode,
             ),
         ),
     ),

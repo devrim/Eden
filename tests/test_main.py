@@ -66,6 +66,7 @@ class TestCommandTable:
             "datagen",
             "examples",
             "skills",
+            "g1",
             "gello",
             "lerobot",
             "metaquest",
