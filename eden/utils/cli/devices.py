@@ -47,6 +47,13 @@ def _run_wuji_monitor(extra_args: list[str]) -> None:
 
 
 def _configure_g1_mode(parser: argparse.ArgumentParser) -> None:
+    def interface_name(value: str) -> str:
+        if not value.strip():
+            raise argparse.ArgumentTypeError(
+                "Provide a nonblank interface name or omit --interface for auto-detection."
+            )
+        return value
+
     # Only the full --yes flag can skip the operator prompt.
     parser.allow_abbrev = False
     parser.add_argument(
@@ -57,6 +64,7 @@ def _configure_g1_mode(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--interface",
+        type=interface_name,
         help="Network interface the robot is on (default: GS_UNITREE_NETWORK_INTERFACE, else the first wired one up).",
     )
     parser.add_argument("--timeout", type=float, default=5.0, help="Seconds to wait for each answer (default 5).")

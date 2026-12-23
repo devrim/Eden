@@ -96,6 +96,14 @@ class TestCommandTable:
 
 
 class TestDispatch:
+    @pytest.mark.parametrize("flags", [("--interface", ""), ("--interface=",), ("--interface", "  ")])
+    def test_g1_rejects_blank_interface_before_connecting(self, monkeypatch, capsys, flags):
+        from eden.extensions.deployment.utils import unitree_sdk2
+
+        monkeypatch.setattr(unitree_sdk2, "init_unitree_channel", lambda _: pytest.fail("Unexpected DDS connection"))
+        assert _run_main(monkeypatch, "g1", "mode", "dev", *flags, "--yes") == 2
+        assert "nonblank interface name" in capsys.readouterr().err
+
     @pytest.mark.parametrize("flags", [("--dry-run", "--yes"), ("--y",), ("--ye",)])
     def test_g1_rejects_unknown_args_before_contacting_the_robot(self, monkeypatch, capsys, flags):
         from eden.extensions.deployment.utils import unitree_sdk2
