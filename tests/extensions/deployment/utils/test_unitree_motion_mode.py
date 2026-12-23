@@ -25,18 +25,18 @@ class _Robot:
         self.known = known
         self.release_calls = 0
 
-    def CheckMode(self):  # noqa: N802 -- the SDK's spelling
+    def CheckMode(self):
         if self.check_code:
             return self.check_code, None
         return 0, {"form": "0", "name": self.mode}
 
-    def ReleaseMode(self):  # noqa: N802
+    def ReleaseMode(self):
         self.release_calls += 1
         if self.release_calls >= self.releases_needed:
             self.mode = ""
         return 0, None
 
-    def SelectMode(self, name):  # noqa: N802
+    def SelectMode(self, name):
         if name not in self.known:
             return 7002, None
         self.mode = name
@@ -93,3 +93,12 @@ def test_select_enters_the_named_mode():
 def test_selecting_a_mode_the_robot_does_not_have_raises_with_the_mode_it_is_in():
     with pytest.raises(RuntimeError, match=r"did not enter the onboard motion mode 'walk' \(SDK code 7002\).*none"):
         select_motion_mode(_Robot(""), "walk", sleep=_no_sleep)
+
+
+@pytest.mark.parametrize("result", [{}, {"name": None}, {"name": False}, {"name": 0}, []])
+def test_malformed_reply_cannot_confirm_develop_mode(result, monkeypatch):
+    robot = _Robot("ai")
+    monkeypatch.setattr(robot, "CheckMode", lambda: (0, result))
+    with pytest.raises(RuntimeError, match="Invalid motion-mode response"):
+        release_motion_mode(robot, sleep=_no_sleep)
+    assert robot.release_calls == 0

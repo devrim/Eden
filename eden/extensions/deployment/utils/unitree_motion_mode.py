@@ -50,7 +50,12 @@ def read_motion_mode(client: Any) -> str | None:
             f"DDS domain; `{_MODE_COMMAND}` repeats the query. Do not skip this check: low-level control "
             "under a running onboard controller shakes every joint."
         )
-    return result.get("name") or None
+    if not isinstance(result, dict) or not isinstance(result.get("name"), str):
+        raise RuntimeError(  # noqa: TRY004 -- malformed SDK reply, not a caller argument
+            f"Invalid motion-mode response {result!r}. Expected a string 'name' (empty for develop mode). "
+            f"Cannot confirm controller state. Retry with `{_MODE_COMMAND}`."
+        )
+    return result["name"] or None
 
 
 def release_motion_mode(

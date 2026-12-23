@@ -443,12 +443,6 @@ def main():
 
     cmd = next(c for c in COMMANDS if c.name == args.command)
 
-    # Forwarding commands and groups parse leftover args themselves; for everyone
-    # else, unknown args are a user error (so typos like `eden view r --collison`
-    # aren't silently dropped) — mirrors argparse's parse_args behavior.
-    if extra_args and not cmd.consumes_extra:
-        parser.error(f"unrecognized arguments: {' '.join(extra_args)}")
-
     _dispatch(cmd, args, extra_args, parsers)
 
 

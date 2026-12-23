@@ -111,4 +111,10 @@ def _run_g1_mode(args: argparse.Namespace) -> None:
         release_motion_mode(client)
     else:
         select_motion_mode(client, wanted)
-    print(f"Confirmed by the robot: onboard motion mode is now {describe(read_motion_mode(client))}")
+    final = read_motion_mode(client)
+    if final != wanted:
+        raise RuntimeError(
+            f"Expected {describe(wanted)}, but the robot now reports {describe(final)}. "
+            "Check the active mode with `eden g1 mode` before continuing."
+        )
+    print(f"Confirmed by the robot: onboard motion mode is now {describe(final)}")

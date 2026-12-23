@@ -55,7 +55,7 @@ class TestCommandTable:
 
     def test_exactly_these_commands_forward_leftover_args(self):
         """Hand-maintained on purpose: a new name here means a command now swallows typos instead of rejecting them."""
-        assert {c.name for c in m.COMMANDS if c.consumes_extra} == {
+        assert {c.name for c in m.COMMANDS if c.forwards_extra or c.subcommands} == {
             "audit",
             "train",
             "inference",
@@ -96,6 +96,13 @@ class TestCommandTable:
 
 
 class TestDispatch:
+    def test_g1_rejects_unknown_args_before_contacting_the_robot(self, monkeypatch, capsys):
+        from eden.extensions.deployment.utils import unitree_sdk2
+
+        monkeypatch.setattr(unitree_sdk2, "init_unitree_channel", lambda _: pytest.fail("Unexpected DDS connection"))
+        assert _run_main(monkeypatch, "g1", "mode", "dev", "--dry-run", "--yes") == 2
+        assert "unrecognized arguments: --dry-run" in capsys.readouterr().err
+
     def test_a_group_without_a_subcommand_prints_its_help_and_exits_zero(self, monkeypatch, capsys):
         assert _run_main(monkeypatch, "gello") == 0
         assert "gello subcommands" in capsys.readouterr().out

@@ -18,14 +18,14 @@ class _Robot:
     def __init__(self, mode: str) -> None:
         self.mode = mode
 
-    def CheckMode(self):  # noqa: N802 -- the SDK's spelling
+    def CheckMode(self):
         return 0, {"form": "0", "name": self.mode}
 
-    def ReleaseMode(self):  # noqa: N802
+    def ReleaseMode(self):
         self.mode = ""
         return 0, None
 
-    def SelectMode(self, name):  # noqa: N802
+    def SelectMode(self, name):
         self.mode = name
         return 0, None
 
@@ -95,3 +95,21 @@ def test_asking_for_the_mode_it_is_already_in_changes_nothing_and_does_not_promp
     robot = run("", "dev")
     assert not hasattr(robot, "exit")
     assert "Already there" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("initial", "target"), [("ai", "dev"), ("", "ai")])
+def test_reverted_mode_is_not_reported_as_success(run, monkeypatch, capsys, initial, target):
+    check = _Robot.CheckMode
+    observed_change = False
+
+    def revert_after_first_confirmation(robot):
+        nonlocal observed_change
+        if observed_change:
+            robot.mode = initial
+        observed_change = robot.mode != initial
+        return check(robot)
+
+    monkeypatch.setattr(_Robot, "CheckMode", revert_after_first_confirmation)
+    with pytest.raises(RuntimeError, match="robot now reports"):
+        run(initial, target, "--yes")
+    assert "Confirmed by the robot" not in capsys.readouterr().out
