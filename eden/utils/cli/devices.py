@@ -47,6 +47,8 @@ def _run_wuji_monitor(extra_args: list[str]) -> None:
 
 
 def _configure_g1_mode(parser: argparse.ArgumentParser) -> None:
+    # Only the full --yes flag can skip the operator prompt.
+    parser.allow_abbrev = False
     parser.add_argument(
         "target",
         nargs="?",
@@ -108,7 +110,7 @@ def _run_g1_mode(args: argparse.Namespace) -> None:
             raise SystemExit("Not confirmed; the mode is unchanged.")
 
     if wanted is None:
-        release_motion_mode(client)
+        release_motion_mode(client, expected_mode=current)
     else:
         select_motion_mode(client, wanted)
     final = read_motion_mode(client)

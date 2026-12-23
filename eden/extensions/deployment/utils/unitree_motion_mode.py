@@ -61,18 +61,29 @@ def read_motion_mode(client: Any) -> str | None:
 def release_motion_mode(
     client: Any,
     *,
+    expected_mode: str | None = None,
     attempts: int = 5,
     settle_s: float = 0.5,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[str]:
     """Release the onboard mode and confirm none is left; returns the names released (empty if none was active).
 
+    When expected_mode is set, only release that mode, including on retries.
     The motors stop holding the moment the release succeeds, so the robot has to be supported.
     """
     released: list[str] = []
     codes: list[int] = []
-    mode = read_motion_mode(client)
-    while mode is not None:
+    while True:
+        mode = read_motion_mode(client)
+        if mode is None and codes:
+            return released
+        if expected_mode is not None and mode != expected_mode:
+            raise RuntimeError(
+                f"Onboard mode changed from {expected_mode!r} to {mode!r}. "
+                f"Stopping release requests. Check the robot with `{_MODE_COMMAND}` before retrying."
+            )
+        if mode is None:
+            return released
         if len(codes) == attempts:
             raise RuntimeError(
                 f"The robot's onboard motion mode {mode!r} is still active after {attempts} release request(s) "
@@ -85,8 +96,6 @@ def release_motion_mode(
         if mode not in released:
             released.append(mode)
         sleep(settle_s)
-        mode = read_motion_mode(client)
-    return released
 
 
 def select_motion_mode(

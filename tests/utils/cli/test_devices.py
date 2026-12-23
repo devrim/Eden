@@ -113,3 +113,12 @@ def test_reverted_mode_is_not_reported_as_success(run, monkeypatch, capsys, init
     with pytest.raises(RuntimeError, match="robot now reports"):
         run(initial, target, "--yes")
     assert "Confirmed by the robot" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("new_mode", ["other", ""])
+def test_release_refuses_a_changed_mode_after_confirmation(run, monkeypatch, new_mode):
+    modes = iter(["ai", new_mode])
+    monkeypatch.setattr(_Robot, "CheckMode", lambda self: (0, {"name": next(modes)}))
+    monkeypatch.setattr(_Robot, "ReleaseMode", lambda self: pytest.fail("Unexpected release"))
+    with pytest.raises(RuntimeError, match="Onboard mode changed"):
+        run("ai", "dev", answer="yes")

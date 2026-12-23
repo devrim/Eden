@@ -102,3 +102,15 @@ def test_malformed_reply_cannot_confirm_develop_mode(result, monkeypatch):
     with pytest.raises(RuntimeError, match="Invalid motion-mode response"):
         release_motion_mode(robot, sleep=_no_sleep)
     assert robot.release_calls == 0
+
+
+def test_retry_does_not_release_a_different_mode():
+    robot = _Robot("ai", releases_needed=2)
+
+    def change_mode(_seconds):
+        robot.mode = "other"
+
+    with pytest.raises(RuntimeError, match="Onboard mode changed"):
+        release_motion_mode(robot, expected_mode="ai", sleep=change_mode)
+    assert robot.release_calls == 1
+    assert robot.mode == "other"
